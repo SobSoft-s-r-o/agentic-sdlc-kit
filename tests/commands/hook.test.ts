@@ -8,6 +8,7 @@ import {
   DEFAULT_DEADLINE_MS,
   effectiveMode,
   GIT_TIMEOUT_MS,
+  PROMPT_DEADLINE_MS,
   registerHookCommand,
   runHook,
   SLOW_EVENT_DEADLINE_MS,
@@ -183,6 +184,12 @@ describe('the time the hook may take', () => {
     expect(SLOW_EVENT_DEADLINE_MS).toBeGreaterThan(DEFAULT_DEADLINE_MS);
     // session-start and prompt get 30 s from the harness (HOOK_TIMEOUT_S).
     expect(2 * 2 * GIT_TIMEOUT_MS + SLOW_EVENT_DEADLINE_MS).toBeLessThan(30_000);
+  });
+
+  it('gives the prompt, which reads a task and writes an approval, the longest deadline that still fits its harness timeout', () => {
+    expect(PROMPT_DEADLINE_MS).toBe(20_000);
+    expect(PROMPT_DEADLINE_MS).toBeGreaterThan(SLOW_EVENT_DEADLINE_MS);
+    expect(2 * 2 * GIT_TIMEOUT_MS + PROMPT_DEADLINE_MS).toBeLessThan(30_000);
   });
 
   it('git calls stay bounded: a cwd and a project dir outside any checkout, one edited file in a checkout, at most 4 calls', async () => {
@@ -1783,15 +1790,43 @@ describe('runHook prompt: owner approvals', () => {
       expect(jsonLines('prompts.jsonl')).toHaveLength(1);
     });
 
-    it('says so when the deadline passes between the read and the write', async () => {
+    it('says the outcome is unknown when the deadline passes during the write: never "not recorded"', async () => {
       tracker.seedTask(publishedPlan());
       vi.spyOn(tracker, 'writeState').mockReturnValue(new Promise(() => undefined));
       const exit = vi.fn();
 
       const result = await run('claude', 'prompt', { stdin: claudePrompt('/approve'), deadlineMs: 100, exit });
 
-      expect(contextLines(result.stdout)).toEqual([OFFLINE]);
+      const lines = contextLines(result.stdout);
+      expect(lines).toEqual([
+        'sdlc: the approval for #5 may or may not have been recorded (GitHub did not answer in time); check with `sdlc status` and do not ask the owner again until you have.',
+      ]);
+      expect(lines[0]).not.toContain('not recorded');
       expect(exit).toHaveBeenCalledWith(0);
+    });
+
+    it('uses PROMPT_DEADLINE_MS for the prompt event: a task read that takes 8 s still records the approval', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        tracker.seedTask(publishedPlan());
+        const getTask = tracker.getTask.bind(tracker);
+        const slowRead = vi.spyOn(tracker, 'getTask').mockImplementationOnce(
+          issue => new Promise(resolve => setTimeout(() => resolve(getTask(issue)), 8_000)),
+        );
+        const exit = vi.fn();
+
+        // Neither the 8 s read nor the deadline of the hook starts before the hook asks for the task.
+        const pending = run('claude', 'prompt', { stdin: claudePrompt('/approve'), exit });
+        await vi.waitFor(() => expect(slowRead).toHaveBeenCalled());
+        await vi.advanceTimersByTimeAsync(8_000);
+        const result = await pending;
+
+        expect(contextLines(result.stdout)).toEqual(["sdlc: recorded the owner's approve for #5 (planning) from this prompt."]);
+        expect((await stateOf()).stages.planning?.approval).toMatchObject({ source: 'prompt' });
+        expect(exit).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('names the failure of any other tracker error', async () => {

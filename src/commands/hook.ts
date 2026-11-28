@@ -100,7 +100,8 @@ export interface HookContext {
   spawnSync?(root: string): void;
   /**
    * How long all the task reads of one hook may take in total; defaults to `DEFAULT_DEADLINE_MS`
-   * before a tool call and to `SLOW_EVENT_DEADLINE_MS` for session start and prompt.
+   * before a tool call, to `SLOW_EVENT_DEADLINE_MS` for session start and to `PROMPT_DEADLINE_MS`
+   * for the prompt.
    */
   deadlineMs?: number;
   /**
@@ -131,10 +132,23 @@ export interface HookContext {
  */
 export const DEFAULT_DEADLINE_MS = 3000;
 /**
- * The same for session start and prompt, which the harness lets run 30 s (`HOOK_TIMEOUT_S`) and
- * which have a task to read and an approval to write, not just a verdict to give.
+ * The same for session start, which the harness lets run 30 s (`HOOK_TIMEOUT_S`) and which has a
+ * task to read, not just a verdict to give.
  */
 export const SLOW_EVENT_DEADLINE_MS = 6000;
+/**
+ * The same for the prompt, which reads a task and may then write an owner's approval (a comment and
+ * the state of the task: several GitHub calls). A deadline that ends during that write leaves the
+ * hook not knowing whether it landed, so the prompt gets most of its 30 s (`HOOK_TIMEOUT_S`): this
+ * plus the worst case of two git calls for each of two directories stays below it.
+ */
+export const PROMPT_DEADLINE_MS = 20000;
+/** The deadline each event gets when the context names none. */
+const DEADLINE_MS: Record<HookEventName, number> = {
+  'pre-tool': DEFAULT_DEADLINE_MS,
+  'session-start': SLOW_EVENT_DEADLINE_MS,
+  prompt: PROMPT_DEADLINE_MS,
+};
 /** Longest one git call of the hook may take; the real context kills a slower git (see `createGitRunner`). */
 export const GIT_TIMEOUT_MS = 2000;
 /** How long a cached task state, read while edits were allowed, is trusted. */
@@ -520,6 +534,9 @@ const NO_TASK_FOR_APPROVAL = 'sdlc: no task on this branch; the approval was not
 const BARE_CANCEL = 'sdlc: approval not recorded: /cancel needs a reason on the same line, as in "/cancel no longer needed".';
 const READ_ONLY_APPROVAL = 'sdlc: read-only run; the approval was not recorded.';
 const GITHUB_UNREACHABLE = 'sdlc: could not reach GitHub; approval not recorded, ask again or approve by comment';
+/** The deadline passed while the approval was being written: it may have landed, so it is never called "not recorded". */
+export const APPROVAL_OUTCOME_UNKNOWN = (issue: number): string =>
+  `sdlc: the approval for #${issue} may or may not have been recorded (GitHub did not answer in time); check with \`sdlc status\` and do not ask the owner again until you have.`;
 
 /**
  * The owner's command in the prompt of the human, recorded as the owner's decision. `undefined`
@@ -535,6 +552,8 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
   const { issue } = env.checkout;
   if (issue === undefined) return NO_TASK_FOR_APPROVAL;
 
+  // Set just before the write: a deadline that ends before it left GitHub untouched, one that ends after it may not have.
+  let writing = false;
   try {
     const ctx = commandContextOf(env);
     let loaded: LoadedTask;
@@ -571,6 +590,7 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
 
     // The one write of this prompt (the comment and the state of the task): a read-only run stops before it.
     if (env.ctx.readOnly === true) return READ_ONLY_APPROVAL;
+    writing = true;
     await applyApproval(
       ctx,
       issue,
@@ -580,7 +600,7 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
     );
     return `sdlc: recorded the owner's ${action} for #${issue}${target} from this prompt.`;
   } catch (error) {
-    if (timedOut(error)) return GITHUB_UNREACHABLE;
+    if (timedOut(error)) return writing ? APPROVAL_OUTCOME_UNKNOWN(issue) : GITHUB_UNREACHABLE;
     return `sdlc: approval not recorded: ${oneLine(reasonOf(error))}`;
   }
 }
@@ -684,7 +704,7 @@ function skip(ctx: Pick<HookContext, 'out' | 'err'>, harness: HookHarness | unde
 
 /** Runs one hook event: reads the payload, applies the rules and prints the answer. Always resolves to 0. */
 export async function runHook(harness: HookHarness, event: HookEventName, ctx: HookContext): Promise<0> {
-  const deadline = deadlineOf(ctx.deadlineMs ?? (event === 'pre-tool' ? DEFAULT_DEADLINE_MS : SLOW_EVENT_DEADLINE_MS));
+  const deadline = deadlineOf(ctx.deadlineMs ?? DEADLINE_MS[event]);
   try {
     const text = await answer(harness, event, ctx, deadline);
     if (text !== '') ctx.out(text);
