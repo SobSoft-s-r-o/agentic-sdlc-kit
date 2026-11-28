@@ -4,7 +4,7 @@ version: 1
 harnesses: [claude]
 mode: observe
 # main until the first npm release exists; set v0.3.0 (or later) once it is published. "sdlc doctor" checks it.
-kit_ref: main
+kit_ref: v0.3.0
 github:
   repo: SobSoft-s-r-o/agentic-sdlc-kit
   default_branch: main

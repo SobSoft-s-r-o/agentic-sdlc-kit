@@ -19,7 +19,7 @@ Consequences to know:
 `sdlc.config.yaml` was started with `sdlc config suggest --write` and edited:
 
 - `harnesses: [claude]` and `mode: observe`: hooks warn and record gaps on the task instead of blocking.
-- `kit_ref: main`: no npm release exists yet, so the generated commands use the git form `npx -y github:SobSoft-s-r-o/agentic-sdlc-kit#main`. Set `v0.3.0` after the first publish (the release tags `v0.1.0` and `v0.2.0` were never on npm).
+- `kit_ref: v0.3.0`: the first version on npm, so the generated commands use `npx -y agentic-sdlc-kit@0.3.0`. Bump it with each release and run `sdlc upgrade` (the release tags `v0.1.0` and `v0.2.0` were never on npm).
 - `stack.actions: false`: the reconcile workflow needs the `SDLC_TOKEN` secret, which does not exist yet, so `init` does not render `.github/workflows/sdlc-reconcile.yml`.
 - `quality_gate: [npm run typecheck, npm test, npm run build]`: the suggestion only found `npm test`.
 - `stack.graphify: false`: this repository ships no `graphify-out/` knowledge graph, so the generated `CLAUDE.md` has no graphify section. The managed files were re-rendered with `sdlc upgrade` after this change.
