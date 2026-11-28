@@ -49,7 +49,7 @@ import {
 } from '../hooks/types.js';
 import type { GitRunner } from '../install/provision.js';
 import { queuedCounts } from '../outbox/outbox.js';
-import type { TrackedTask, Tracker } from '../tracker/types.js';
+import { StateChangedError, type TrackedTask, type Tracker } from '../tracker/types.js';
 import { applyApproval } from './approve.js';
 import { CommandError, loadTask, trackerStep, type CommandContext, type LoadedTask } from './context.js';
 import { DeadlineError, deadlineOf, isMissingTaskError, oneLine, type Deadline } from './githook.js';
@@ -144,7 +144,7 @@ export const SLOW_EVENT_DEADLINE_MS = 6000;
  */
 export const PROMPT_DEADLINE_MS = 20000;
 /** The deadline each event gets when the context names none. */
-const DEADLINE_MS: Record<HookEventName, number> = {
+export const DEADLINE_MS: Record<HookEventName, number> = {
   'pre-tool': DEFAULT_DEADLINE_MS,
   'session-start': SLOW_EVENT_DEADLINE_MS,
   prompt: PROMPT_DEADLINE_MS,
@@ -534,9 +534,32 @@ const NO_TASK_FOR_APPROVAL = 'sdlc: no task on this branch; the approval was not
 const BARE_CANCEL = 'sdlc: approval not recorded: /cancel needs a reason on the same line, as in "/cancel no longer needed".';
 const READ_ONLY_APPROVAL = 'sdlc: read-only run; the approval was not recorded.';
 const GITHUB_UNREACHABLE = 'sdlc: could not reach GitHub; approval not recorded, ask again or approve by comment';
-/** The deadline passed while the approval was being written: it may have landed, so it is never called "not recorded". */
+/** The deadline passed, or a call failed, while the approval was being written: it may have landed, so it is never called "not recorded". */
 export const APPROVAL_OUTCOME_UNKNOWN = (issue: number): string =>
   `sdlc: the approval for #${issue} may or may not have been recorded (GitHub did not answer in time); check with \`sdlc status\` and do not ask the owner again until you have.`;
+/** The state of the task was saved, then a step after it failed: the approval stands and `sdlc reconcile` finishes the sync. */
+const APPROVAL_RECORDED_NOT_SYNCED = (issue: number, step: string): string =>
+  `sdlc: the approval for #${issue} was recorded, but the step after it (${step}) failed; run \`sdlc reconcile\` to finish syncing and do not ask the owner again.`;
+
+/** The steps of `applyApproval` that run once the state comment is written (see `saveAndSync`). */
+const STEPS_AFTER_STATE_SAVED: ReadonlySet<string> = new Set(['syncFields', 'setIssueOpen']);
+
+/**
+ * The line for an approval whose write began and failed. What the failure says about GitHub decides
+ * it: a step after the state was saved means it stands; a timeout, or a failed state write, leaves
+ * the outcome unknown; only a refusal that happened before anything was written is "not recorded"
+ * (a transition the state machine refuses, a state that changed under the write, a cancel report
+ * that could not be posted, which comes before the state write).
+ */
+function failedWriteLine(issue: number, error: unknown): string {
+  if (error instanceof CommandError && STEPS_AFTER_STATE_SAVED.has(error.step)) {
+    return APPROVAL_RECORDED_NOT_SYNCED(issue, error.step);
+  }
+  const refusedBeforeWriting =
+    !(error instanceof CommandError) || error.step === 'postComment' || error.cause instanceof StateChangedError;
+  if (timedOut(error) || !refusedBeforeWriting) return APPROVAL_OUTCOME_UNKNOWN(issue);
+  return `sdlc: approval not recorded: ${oneLine(reasonOf(error))}`;
+}
 
 /**
  * The owner's command in the prompt of the human, recorded as the owner's decision. `undefined`
@@ -600,7 +623,8 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
     );
     return `sdlc: recorded the owner's ${action} for #${issue}${target} from this prompt.`;
   } catch (error) {
-    if (timedOut(error)) return writing ? APPROVAL_OUTCOME_UNKNOWN(issue) : GITHUB_UNREACHABLE;
+    if (writing) return failedWriteLine(issue, error);
+    if (timedOut(error)) return GITHUB_UNREACHABLE;
     return `sdlc: approval not recorded: ${oneLine(reasonOf(error))}`;
   }
 }

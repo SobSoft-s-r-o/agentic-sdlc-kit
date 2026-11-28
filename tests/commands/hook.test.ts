@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  APPROVAL_OUTCOME_UNKNOWN,
+  DEADLINE_MS,
   DEFAULT_DEADLINE_MS,
   effectiveMode,
   GIT_TIMEOUT_MS,
@@ -189,7 +191,18 @@ describe('the time the hook may take', () => {
   it('gives the prompt, which reads a task and writes an approval, the longest deadline that still fits its harness timeout', () => {
     expect(PROMPT_DEADLINE_MS).toBe(20_000);
     expect(PROMPT_DEADLINE_MS).toBeGreaterThan(SLOW_EVENT_DEADLINE_MS);
+    // The prompt event has no edited file: the cwd and the project directory, two git calls each at most
+    // (4 * 2000 = 8000 ms), then GitHub: 8000 + 20000 = 28000 ms, within the 30 s of the harness.
+    expect(2 * 2 * GIT_TIMEOUT_MS + PROMPT_DEADLINE_MS).toBe(28_000);
     expect(2 * 2 * GIT_TIMEOUT_MS + PROMPT_DEADLINE_MS).toBeLessThan(30_000);
+  });
+
+  it('gives each event its own default deadline: pre-tool the shortest, session start the middle one, prompt the longest', () => {
+    expect(DEADLINE_MS).toEqual({
+      'pre-tool': DEFAULT_DEADLINE_MS,
+      'session-start': SLOW_EVENT_DEADLINE_MS,
+      prompt: PROMPT_DEADLINE_MS,
+    });
   });
 
   it('git calls stay bounded: a cwd and a project dir outside any checkout, one edited file in a checkout, at most 4 calls', async () => {
@@ -1803,6 +1816,60 @@ describe('runHook prompt: owner approvals', () => {
       ]);
       expect(lines[0]).not.toContain('not recorded');
       expect(exit).toHaveBeenCalledWith(0);
+    });
+
+    it.each([
+      ['syncFields', '/approve'],
+      ['setIssueOpen', '/cancel no longer needed'],
+    ] as const)(
+      'says the approval was recorded, and to run reconcile, when %s fails after the state was saved',
+      async (step, prompt) => {
+        tracker.seedTask(publishedPlan());
+        tracker.failNext(step);
+
+        const result = await run('claude', 'prompt', { stdin: claudePrompt(prompt) });
+
+        const lines = contextLines(result.stdout);
+        expect(lines).toEqual([
+          `sdlc: the approval for #5 was recorded, but the step after it (${step}) failed; run \`sdlc reconcile\` to finish syncing and do not ask the owner again.`,
+        ]);
+        expect(lines[0]).not.toContain('not recorded');
+        // The line is true: the state comment holds the decision.
+        expect((await stateOf()).status).not.toBe('paused');
+      },
+    );
+
+    it('says the approval was recorded when the deadline passes during the step after the state was saved', async () => {
+      tracker.seedTask(publishedPlan());
+      vi.spyOn(tracker, 'syncFields').mockReturnValue(new Promise(() => undefined));
+      const exit = vi.fn();
+
+      const result = await run('claude', 'prompt', { stdin: claudePrompt('/approve'), deadlineMs: 100, exit });
+
+      expect(contextLines(result.stdout)[0]).toMatch(/^sdlc: the approval for #5 was recorded, but the step after it \(syncFields\) failed;/);
+      expect((await stateOf()).stages.planning?.approval).toMatchObject({ source: 'prompt' });
+      expect(exit).toHaveBeenCalledWith(0);
+    });
+
+    it('says the outcome is unknown when the state write fails with an error that does not say it was refused', async () => {
+      tracker.seedTask(publishedPlan());
+      vi.spyOn(tracker, 'writeState').mockRejectedValue(new GhError(['api', 'comments'], 'HTTP 502', 'gh failed'));
+
+      const result = await run('claude', 'prompt', { stdin: claudePrompt('/approve') });
+
+      const lines = contextLines(result.stdout);
+      expect(lines).toEqual([APPROVAL_OUTCOME_UNKNOWN(5)]);
+      expect(lines[0]).not.toContain('not recorded');
+    });
+
+    it('keeps "not recorded" when the cancel report cannot be posted, which comes before the state write', async () => {
+      tracker.seedTask(publishedPlan());
+      tracker.failNext('postComment');
+
+      const result = await run('claude', 'prompt', { stdin: claudePrompt('/cancel no longer needed') });
+
+      expect(contextLines(result.stdout)[0]).toMatch(/^sdlc: approval not recorded: postComment failed for #5: /);
+      expect((await stateOf()).status).toBe('paused');
     });
 
     it('uses PROMPT_DEADLINE_MS for the prompt event: a task read that takes 8 s still records the approval', async () => {
