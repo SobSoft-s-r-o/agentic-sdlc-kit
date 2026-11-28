@@ -98,8 +98,8 @@ npm needs the package to exist before it can trust a workflow, so the owner publ
 
 1. Make a clean checkout of the version's tag: a fresh clone, then `git checkout v<version>`, with no local edits or stray files.
 2. `npm ci` (it also builds `dist/`).
-3. `npm publish --provenance=false` (npm asks for a one-time password).
-4. `npm trust github agentic-sdlc-kit --file release.yml --repo SobSoft-s-r-o/agentic-sdlc-kit --allow-publish`. This needs npm 11.15.0 or newer.
+3. `npm publish --provenance=false`. npm asks for a second factor: with an authenticator app it takes a one-time password; with a security key or passkey only, run it as `npx -y npm@11 publish --provenance=false --auth-type=web` from an interactive terminal and approve the link it prints in the browser (npm 10 asks for a one-time password it has no way to get).
+4. `npm trust github agentic-sdlc-kit --file release.yml --repo SobSoft-s-r-o/agentic-sdlc-kit --allow-publish`. This needs npm 11.15.0 or newer, and takes `--auth-type=web` the same way.
 5. In the package settings on npmjs.com, enable "Require two-factor authentication and disallow tokens".
 
-The tag of the first version can be pushed before the manual publish: its `release` run fails at the publish step, and re-running it after step 3 turns it green, because the version is then skipped. From then on, every release is a pushed tag, as above.
+The tag of the first version can be pushed before the manual publish: its `release` run fails at the publish step, and re-running it after step 3 turns it green, because the version is then skipped. npm marks the trust configuration as pending until the workflow has published once, and drops it if that does not happen within a few days (the package settings show the deadline), so release the next version from a tag soon after the bootstrap. From then on, every release is a pushed tag, as above.
