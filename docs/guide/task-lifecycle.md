@@ -1,0 +1,132 @@
+# Task lifecycle
+
+This page follows one real task from request to deployment. It covers what the agent runs at each step, what appears on GitHub, where it stops for you, and how the task closes. It ends with the routes of all built-in task types.
+
+The task: *"Add a multiply function"* to a small calculator, type `feature`, deployed to a target named `web`.
+
+> **About the demo.** To keep the demo self-contained, one GitHub account played both roles: the agent's work and the owner's approvals and merge. So the screenshots show the same login everywhere. In a real setup, the agent writes under its own account listed under `agents:`, and you approve and merge under yours. See [Owner and agent accounts](control-and-safety.md#owner-and-agent-accounts).
+
+## The route at a glance
+
+```mermaid
+flowchart LR
+  R([Request]) --> IN[intake]
+  IN --> BR[brainstorming]
+  BR -->|"publish --needs-approval<br/>⏸ owner: /approve"| PL[planning]
+  PL -->|"publish --needs-approval<br/>⏸ owner: /approve"| IM[implementation]
+  IM --> VE[verification]
+  VE --> RV[review]
+  RV -->|"PR + review handoff<br/>⏸ owner: merge"| DE[delivery]
+  DE -->|"owner deploys<br/>deploy record"| DONE([Done])
+```
+
+The phases only move forward. Each one is started with `stage start` and its result posted with `stage publish`. A result that needs your decision is published with `--needs-approval`. The task then **pauses** and waits on you, and the agent must not start the next phase.
+
+## 1. The request becomes a task
+
+You ask your agent for the change in plain words. Before it brainstorms, diagnoses or edits anything, the agent creates the task. It picks the type itself, and you can correct it with `sdlc task set-type`. It then makes a worktree for the task and starts the first phase:
+
+![task new, worktree start, stage start brainstorming, stage publish --needs-approval](../images/task-lifecycle-01-start.png)
+
+- `task new` creates the issue with the labels `sdlc:task` and `type:feature`, writes the state comment, and puts a card on the board.
+- `worktree start 3` creates `.worktrees/3-add-a-multiply-function` on the branch `task/3-add-a-multiply-function` from freshly fetched `main`. The task's work stays out of your main checkout.
+- `stage start` moves the card to In progress and sets the Phase field.
+
+## 2. Design, then wait for you
+
+The agent works out the design (with Superpowers, the brainstorming skill) and publishes it on the issue as one readable comment:
+
+![The design on the issue: Goal, Decision, Alternatives, Scope, Criteria, Approval; the card is Paused](../images/task-lifecycle-05-design-comment.png)
+
+With `--needs-approval`, the task is now **Paused, waiting on Owner**. It appears in the board's *Waiting on owner* view:
+
+![The board while the design waits for approval: the task sits in Paused](../images/board-02-paused.png)
+
+## 3. You approve
+
+You read the design and approve it in one of two ways:
+
+- **Comment `/approve`** as the first line of a comment on the issue. The agent records it with `sdlc approve 3 approve --comment-url <url>`, or `reconcile` picks it up by itself.
+- **Type `/approve` as the first line of your next prompt** in the agent's session. The prompt hook records it on the task of the current branch. This is the way to approve when the agent's `gh` runs under your own account, because then a comment cannot be told apart from the agent approving itself.
+
+Then the same happens for the plan:
+
+![approve, planning published with --needs-approval, approved again, implementation started](../images/task-lifecycle-02-approved.png)
+
+Only a login listed under `owners` counts. In `enforce`, a comment from a login listed under `agents`, or from the PR's author, is refused; in `observe` it is recorded as unverified. An edited comment never counts. An approval must be newer than what it approves. Publishing a phase again creates a new revision and voids its earlier approval.
+
+## 4. Implement, verify, hand over
+
+With the plan approved, the agent implements in the worktree. It writes the test first, then the code, in small commits. It runs the quality gate from the config, publishes the verification result, opens the pull request and hands it over:
+
+![commit, verification with the quality gate, review, pull request, review handoff](../images/task-lifecycle-03-handoff.png)
+
+The PR body links the task without closing it, and states the scope and targets:
+
+```text
+Related to #3
+Scope: final
+Targets: web
+```
+
+`Fixes`, `Closes` and `Resolves` are never used: the kit closes the issue itself when the task really ends. `Scope: partial` marks one PR of several. `review handoff` moves the task to **In review, waiting on Owner**.
+
+![The pull request: Related to #3, Scope: final, Targets: web](../images/task-lifecycle-06-feature-pr.png)
+
+![The board with the task In review](../images/board-03-in-review.png)
+
+## 5. You merge, you deploy
+
+You review the PR and merge it. The agent never merges, unless `merge_policy: agent_on_request` is set and you ask it to in that turn. `reconcile` notices the merge. A `feature` ends on a deploy, so the task now moves to **Awaiting deployment** with `web` as a pending target:
+
+![The board with the task Awaiting deployment](../images/board-04-awaiting-deployment.png)
+
+You deploy, or confirm the deploy in the current turn. Then the deployment is recorded with `sdlc deploy record`, which creates a GitHub deployment for the target's environment, posts a delivery report and closes the issue:
+
+![reconcile after the merge, deploy record, reconcile again, worktree finish](../images/task-lifecycle-04-delivered.png)
+
+With `deploy.via: actions`, a successful deployment of your own workflow is picked up by the reconcile workflow instead.
+
+![The issue timeline: the card moved to In review, then Awaiting deployment, then the Delivered report; the issue is Done](../images/task-lifecycle-07-delivered-issue.png)
+
+Finally `worktree finish 3`, run from the main checkout, removes the task's worktree and branch. It never forces anything. It refuses while there are uncommitted changes, an ignored `.env` file, no merged PR, or when you run it from inside the worktree.
+
+## What the agent keeps up to date along the way
+
+- `sdlc task checkpoint <issue> --current "<step>" --next "<step>"` after every step. It updates the Current step and Next step fields without adding comments.
+- A work index file next to the plan, which the agent re-reads after a restart or context compaction.
+- Gaps: each rule broken (or blocked) is recorded on the task.
+
+## Routes of the built-in types
+
+| Type | Phases | Ends when |
+|---|---|---|
+| `feature` | intake → brainstorming → planning → implementation → verification → review → delivery | the final PR is merged **and** every target is deployed |
+| `bugfix` | intake → **debugging** → planning → implementation → verification → review → delivery | the final PR is merged and deployed |
+| `tooling` | intake → brainstorming → planning → implementation → verification → review → delivery | the final PR is merged |
+| `production-data` | same as `tooling`; needs `backup` and `dry_run` evidence before review | merged **and** you confirm with `/ran` that you ran the script |
+| `artifact` | intake → brainstorming → creation → review → delivery | the final PR is merged, or you `/accept` the attached result |
+| `analysis` | intake → analysis → delivery | you `/accept` the published result |
+| `spike` | intake → exploration → delivery | you `/accept` the published result |
+
+`feature` and `bugfix` need at least one deploy target in the config. Custom types can be defined under `task_types.custom` (see [Configuration](configuration.md#task-types)).
+
+## Owner commands
+
+| Command | Where | What it does |
+|---|---|---|
+| `/approve` | issue comment, PR comment, or first line of a prompt | approves the current published phase |
+| `/approve type <id>` | comment only | approves changing to a type that ends on less |
+| `/accept` | same | accepts the result of an `analysis`, `spike` or `artifact` |
+| `/ran` | same | confirms you ran a `production-data` script |
+| `/cancel <reason>` | same | ends the task |
+
+Put the command on the first line of a plain comment, not in a review. A command on a PR counts only while the PR body links that one task and has not been edited since.
+
+## Other moves
+
+- `sdlc task reopen <issue>` reopens a done task.
+- `sdlc task checkpoint <issue> --status blocked --waiting-on external` marks a task blocked.
+- A task split across several PRs uses `Scope: partial` on all but the last.
+
+Next: [The board](board.md)

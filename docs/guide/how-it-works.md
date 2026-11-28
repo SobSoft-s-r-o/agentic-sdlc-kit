@@ -1,0 +1,95 @@
+# How it works
+
+This page explains the parts of the kit and how they fit together: the `sdlc` CLI, the config file, the task state on GitHub, the board, the two kinds of hooks, reconcile, and the offline queue. No part needs a server of its own. Everything lives in your repository and on GitHub.
+
+## The picture
+
+```mermaid
+flowchart LR
+  subgraph Session["Agent session (Claude Code, Codex, Gemini CLI)"]
+    A[Agent] -->|tool calls| HH["Harness hooks<br/>session-start · prompt · pre-tool"]
+    A -->|runs| CLI["sdlc CLI"]
+  end
+  O[Owner] -->|"/approve, merge, deploy"| GH
+  CLI -->|gh| GH
+  subgraph GH["GitHub"]
+    I["Issue + hidden state comment"]
+    B["Projects v2 board"]
+    PR["Pull requests"]
+    D["Deployments"]
+  end
+  HH -->|reads task, records gaps| CLI
+  G["Git hooks<br/>pre-commit · pre-push · post-merge · post-checkout"] -->|secret guard, branch rules, reconcile| CLI
+  W["Reconcile workflow (GitHub Actions)"] -->|merges, comments, deployments| GH
+  C[(sdlc.config.yaml)] --> CLI
+```
+
+## `sdlc`, the CLI
+
+`sdlc` is the only thing that writes task state. The agent runs it at every step: `task new`, `stage start`, `stage publish`, `review handoff`, `deploy record`, and so on. It talks to GitHub through the GitHub CLI (`gh`), so it acts as whatever account `gh` is logged in as. It reads `sdlc.config.yaml` at the root of the repository. Every command accepts `--json` and exits non-zero on failure. The [CLI reference](cli-reference.md) lists them all.
+
+Installed as a dev dependency, it runs as `npx --no-install sdlc <command>`. Before installation it runs as `npx -y agentic-sdlc-kit@<version> <command>`.
+
+## `sdlc.config.yaml`
+
+One file holds every choice the kit needs. It covers which agents work here, the board, the mode, the enabled task types, deploy targets, the quality gate, owners and agent accounts, the merge policy, MCP servers, models and the language. `init` and `upgrade` render the instruction files, hooks and agent roles from it. You change the config, not the generated files: edits between the managed markers are overwritten. See [Configuration](configuration.md).
+
+## A task on GitHub
+
+Each task is one GitHub issue with:
+
+- **labels**: `sdlc:task` and `type:<type>`;
+- **one hidden state comment**, a JSON document that `sdlc` edits in place. It ends with *"Managed by agentic-sdlc-kit. Do not edit."* It holds the type, status, phase, who the task waits on, a summary, the current and next step, the PRs, each phase's revisions and approvals, deploy targets, evidence and the recorded gaps;
+- **one readable comment per published phase**, such as "Brainstorming — revision 1", in a fixed order: Goal, Decision, Alternatives, Scope, Criteria, Approval;
+- **a card on the board**, whose fields are a projection of the state.
+
+![The board's side panel for a task: the state comment (JSON) on the left, the projected fields on the right](../images/board-05-item-fields.png)
+
+The state is the source of truth. The board is a view of it, which `sdlc` updates on every write and `reconcile` repairs if someone moves a card by hand.
+
+## The board
+
+`init` creates a GitHub Projects (v2) board, or uses an existing one. It adds the fields Phase, Task type, Waiting on, Summary, Current step, Next step, Pending targets, Agent, Last update, Start and Target date. It adds the statuses Ready, Blocked, Paused, In review and Awaiting deployment, and the views Board, In flight, Awaiting deployment and Waiting on owner. See [The board](board.md).
+
+## Git hooks
+
+`init` points `core.hooksPath` at `.sdlc/githooks`. The hooks call `sdlc githook <name>`:
+
+| Hook | What it does |
+|---|---|
+| `pre-commit` | The **secret guard** scans staged lines and file names, and blocks in every mode. In `enforce` it also refuses commits on the default branch. |
+| `pre-push` | Scans the pushed commits for secrets, which catches a `--no-verify` commit. In `enforce` it refuses pushes to the default branch and pushes of a `task/<n>-…` branch whose task is not tracked. |
+| `post-merge` | After a merge on the default branch, starts `sdlc reconcile` in the background (log: `.sdlc/cache/reconcile.log`). |
+| `post-checkout` | Prints the task of the branch you switched to, for example `task #12: In progress · Planning · next: Write the plan`. |
+
+`core.hooksPath` is local git config, so every clone sets it once. Hooks that were already in `.git/hooks` keep running: the kit's hook calls them after its own step.
+
+## Harness hooks
+
+For each configured harness, `init` writes the hook settings: `.claude/settings.json`, `.codex/hooks.json` or `.gemini/settings.json`. It also writes a launcher, `.sdlc/hooks/run.sh`, which runs `sdlc hook <harness> <event>` and always exits 0.
+
+- **Session start.** The agent is told the task of its branch, the mode and the next step. Queued writes are synced in the background. For example: `sdlc: mode enforce. Task #3 "Add a multiply function": task #3: Done · Delivery · next: —.`
+- **Prompt.** If the first line of your prompt is `/approve`, `/accept`, `/ran` or `/cancel <reason>`, the hook records it as your decision on the task of the current branch.
+- **Pre-tool.** Every edit, shell command and subagent dispatch is checked against the rules (listed in [Control and safety](control-and-safety.md)). `enforce` blocks a breach, `observe` warns, and both record a gap on the task.
+
+The hooks **fail open**: an error of their own lets the action through, with `sdlc: hook skipped: <reason>`. They are a referee for an agent that follows the rules, not a sandbox. The hard guarantees come from branch protection and from merging being yours. The [threat model](../threat-model.md) spells this out.
+
+## Reconcile
+
+`sdlc reconcile` brings the state, the board and the issues in line with what happened on GitHub. That covers merged PRs, owner comments (`/approve` and the rest), and successful deployments. It is idempotent: a second run reports `0 action(s)`.
+
+It runs from three places:
+
+1. The **reconcile workflow** `.github/workflows/sdlc-reconcile.yml` (when `stack.actions` is on). It runs when a pull request from the repository is closed, on issue comments that start with `/`, on successful deployment statuses, on published releases, when an issue is closed or reopened, hourly, and by hand (`workflow_dispatch`). It needs the `SDLC_TOKEN` secret.
+2. The **post-merge git hook**, in the background, after you pull a merge.
+3. **By hand**, or by the agent after a merge or deployment.
+
+## Offline queue
+
+If GitHub cannot be reached, these commands are queued in `.sdlc/cache/outbox.jsonl` instead of failing: `stage start`, `stage publish`, `evidence add`, `review handoff`, `approve` and `task checkpoint`. Gaps recorded by the hooks wait in `.sdlc/cache/gaps.jsonl`. `sdlc sync` replays both. Session start and `sdlc status` show `Queued for sync: <n> write(s), <m> gap(s)` while something waits. `task new` and `deploy record` are never queued.
+
+## Roles and the Superpowers route
+
+The generated instructions give the agent a set of roles, rendered as subagents for harnesses that have them. The roles are analyst, architect, developer, tester, reviewer, final reviewer, security reviewer, diagnostician, release manager, docs writer and scout. Each has a model tier: `deep`, `standard` or `fast`. With `stack.superpowers` on, the instructions also name the [Superpowers](https://github.com/obra/superpowers) skills to use at each phase: brainstorming, writing plans, systematic debugging, subagent-driven development, code review, and verification before completion. The outcome of each skill is published as the phase result.
+
+Next: [Installation](installation.md)

@@ -1,0 +1,65 @@
+# CLI reference
+
+Every `sdlc` command in one line each, with the options you will use most. For the full set, run `sdlc <command> --help`.
+
+**How to run it.** After installation, as a dev dependency: `npx --no-install sdlc <command>`. Before installation, or without the dependency: `npx -y agentic-sdlc-kit@<version> <command>`. Plain `sdlc` works after `npm install --global agentic-sdlc-kit`.
+
+**Common to all commands.** `--json` prints machine-readable output. `--config <path>` reads another config file. A failure exits non-zero. The commands use `gh`, so they act as the account `gh` is logged in as.
+
+## Tasks
+
+| Command | What it does |
+|---|---|
+| `task new --type <id> --title "<t>" --summary "<s>" [--body "<b>"]` | Create a task: issue, labels, state comment, board card, first phase |
+| `task new --issue <n> --type <id> [--summary "<s>"]` | Adopt an existing issue as a task |
+| `task set-type <issue> <type> [--comment-url <url>]` | Change the type of a task that is not done. A type that ends on less needs an owner `/approve type <id>` in `enforce` |
+| `task checkpoint <issue> --current "<step>" --next "<step>" [--agent <harness/role>] [--waiting-on owner\|agent\|external\|none] [--status in_progress\|blocked]` | Record progress on the board without adding a comment |
+| `task reopen <issue>` | Reopen a done task |
+
+## Phases, evidence, review
+
+| Command | What it does |
+|---|---|
+| `stage start <issue> <phase>` | Start a phase of the task's type. Phases only move forward |
+| `stage publish <issue> <phase> --file <summary.md> [--needs-approval]` | Post the phase result as an issue comment and record a revision. With `--needs-approval` the task pauses until the owner approves |
+| `evidence add <issue> --kind backup\|dry_run --ref "<link>"` | Record evidence a type requires before review (`production-data`) |
+| `review handoff <issue> --pr <n> [--targets a,b]` | Link the PR and move the task to In review, waiting on the owner |
+| `approve <issue> approve\|accept\|ran\|cancel --comment-url <url> [--phase <p>] [--reason "<r>"]` | Record an owner decision from the owner's comment. `--unverified` is accepted only in `observe` mode |
+
+## Delivery and state
+
+| Command | What it does |
+|---|---|
+| `deploy record --target <name> --sha <sha> [--verify "<cmd>"]` | Record a deployment that already happened: a GitHub deployment, a delivery report, and Done once every target is deployed. `--target` and `--sha` are required; the commit must be on the default branch |
+| `reconcile [--issue <n>] [--dry-run] [--all]` | Apply merges, owner comments and deployments to the state, the board and the issues. Idempotent |
+| `status [--stale-days <n>] [--all]` | Read-only overview: tasks by status, what waits on the owner, stale tasks, untracked issues, pending reconcile changes, the sync queue, orphan worktrees |
+| `sync [--dry-run]` | Replay commands queued while GitHub was unreachable, and record the gaps the hooks logged. Exit 0 done, 75 still offline, 1 a command failed for good |
+
+## Worktrees and board
+
+| Command | What it does |
+|---|---|
+| `worktree start <issue> [--dry-run]` | Create `.worktrees/<issue>-<slug>` on `task/<issue>-<slug>` from the fetched default branch |
+| `worktree finish <issue> [--dry-run]` | After the merge, from the main checkout: fast-forward the default branch when it can, remove the worktree, delete the branch. Never forced |
+| `board ensure` | Create the board, or add its missing fields, options and views. Add-only |
+
+## Install and maintenance
+
+| Command | What it does |
+|---|---|
+| `doctor [--preflight]` | Check the machine and the installation, with a fix per failure. `--preflight` needs no config |
+| `config suggest [--write]` | Print a config detected from the repository. `--write` creates the file when there is none |
+| `config validate` | Check the config: `Config OK` or the issues |
+| `config set mode observe\|enforce [--dry-run]` | Switch the mode. Owners only; the hooks block an agent from running it |
+| `init [--dry-run] [--skip-github] [--overwrite-modified]` | Install the managed files, git hooks, board, labels, branch and push protection. Commits nothing; idempotent |
+| `upgrade [--dry-run] [--overwrite-modified]` | Re-render the managed files from the installed kit version. Never touches GitHub |
+| `uninstall [--dry-run]` | Remove the managed files and the git hooks path. Keeps your config, custom roles and edits. GitHub is left alone |
+
+## Called for you
+
+| Command | Called by |
+|---|---|
+| `githook <name>` | the scripts in `.sdlc/githooks` |
+| `hook <harness> <event>` | the harness hooks, through `.sdlc/hooks/run.sh`. Running it by hand is blocked as a hook spoof |
+
+Next: [FAQ and troubleshooting](faq.md)
