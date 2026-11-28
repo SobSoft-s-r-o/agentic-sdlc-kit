@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Config } from '../config/schema.js';
 import { describeCheckout, oneLine } from '../commands/githook.js';
 import { isOwner } from '../core/approvals.js';
+import type { Phase } from '../core/types.js';
 import type { ReconcileResult } from '../engine/reconcile.js';
 import type { TrackedTask } from '../tracker/types.js';
 import type { HookHarness } from './types.js';
@@ -133,4 +134,47 @@ export function isBareCancel(prompt: string): boolean {
     .map(line => line.trim())
     .find(line => line !== '');
   return first !== undefined && /^\/cancel$/i.test(first);
+}
+
+/** A decision the owner still owes on a task: what the prompt hook tells the agent about. */
+export interface WaitingDecision {
+  issue: number;
+  action: 'approve' | 'accept' | 'ran';
+  /** The phase the task is in. */
+  phase: Phase;
+  /** The revision of the stage that waits for its approval; only an `approve` has one. */
+  revision?: number;
+}
+
+/**
+ * The word the agent is told to ask the owner for when their intent is unclear. The hook cannot
+ * know the owner's language: the agent says the same word in the owner's.
+ */
+const DECISION_WORD = 'schvaľujem';
+
+/**
+ * The line that tells the agent a decision waits for the owner, on a prompt that is no owner command,
+ * and how to record it from that prompt: `promptKey` names the prompt's record, which `sdlc approve
+ * --from-prompt` looks up. The agent judges the prompt; the line says to record only with certainty.
+ */
+export function decisionReminder(waiting: WaitingDecision, promptKey: string): string {
+  const { issue, action, phase, revision } = waiting;
+  const stage = revision === undefined ? phase : `${phase} (revision ${revision})`;
+  return (
+    `sdlc: #${issue} waits for the owner's ${action} of ${stage}, prompt key ${promptKey}. ` +
+    'Record it only if this prompt gives it without conditions and you are 100 % sure: ' +
+    `run \`sdlc approve ${issue} ${action} --from-prompt ${promptKey}\` with the owner's prompt text on stdin. ` +
+    `Otherwise record nothing; if the intent is unclear, ask the owner to write "${DECISION_WORD}" (or the same word in their language).`
+  );
+}
+
+/**
+ * The line for a command that names no task while several wait for the owner: nothing is recorded,
+ * and the agent asks which one. The example names the last task, in the action it waits for.
+ */
+export function severalWaiting(waiting: WaitingDecision[]): string {
+  const list = waiting.map(({ issue, action, phase }) => `#${issue} ${action} ${phase}`).join(', ');
+  const last = waiting.at(-1);
+  const example = last === undefined ? '' : `, e.g. "/${last.action} ${last.issue}" or "${DECISION_WORD} #${last.issue}"`;
+  return `sdlc: several tasks wait for the owner (${list}); ask which one${example}.`;
 }

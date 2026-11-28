@@ -5,6 +5,7 @@ import { typeRegistry, type Config } from '../config/schema.js';
 import { APPROVAL_ACTIONS, normalizeCommentUrl, recordedRefs, type ApprovalAction } from '../core/approvals.js';
 import { editsAllowed } from '../core/edits.js';
 import { parseOwnerCommand } from '../core/ownerCommand.js';
+import { pendingDecision } from '../core/pendingDecision.js';
 import type { TaskState, TaskTypeDef } from '../core/types.js';
 import { reconcile } from '../engine/reconcile.js';
 import { emptyOutput, renderOutput } from '../hooks/output.js';
@@ -30,6 +31,7 @@ import {
 } from '../hooks/policy.js';
 import { cachedCheckoutOf, mainRootOf, realPathOf, type Checkout, type CheckoutCache } from '../hooks/resolve.js';
 import {
+  decisionReminder,
   isBareCancel,
   pendingActions,
   promptApprover,
@@ -37,6 +39,8 @@ import {
   promptRef,
   promptSha256,
   sessionContext,
+  severalWaiting,
+  type WaitingDecision,
 } from '../hooks/session.js';
 import { shellViolations } from '../hooks/shell.js';
 import {
@@ -71,7 +75,10 @@ import { DeadlineError, deadlineOf, isMissingTaskError, oneLine, type Deadline }
  * waits in the local queue. `prompt` records the prompt by its hash (never its text) and reads it for
  * an owner command: the owner's `/approve`, `/accept`, `/ran` or `/cancel <reason>` typed in a prompt
  * is recorded as an approval of source `prompt`. Only the prompt event does that, and never one from
- * a subagent. Every tracker call of these two events runs under the one shared deadline.
+ * a subagent. The command's task is the issue it names, else the task of the branch, else the one
+ * task that waits for an owner decision (`pendingDecision`), found with one scan of the board. A
+ * human prompt that is no owner command gets a reminder line instead when exactly one decision waits.
+ * Every tracker call of these two events runs under the one shared deadline.
  */
 
 /** Everything the hook touches outside its own process; the real one is built in `cli.ts`. */
@@ -509,10 +516,14 @@ async function sessionStart(env: HookEnv): Promise<HookOutcome> {
   );
 }
 
-/** Appends the prompt's hashes, never its text, to the prompt record; a record that cannot be written is skipped. */
-async function recordPrompt(env: HookEnv, prompt: string): Promise<void> {
+/**
+ * Appends the prompt's hashes, never its text, to the prompt record, and gives the record back. A
+ * record that cannot be written is skipped, and a read-only run writes none: both give `undefined`,
+ * as the prompt then has no record for `sdlc approve --from-prompt` to find.
+ */
+async function recordPrompt(env: HookEnv, prompt: string): Promise<LoggedPrompt | undefined> {
   const { event, checkout } = env;
-  if (env.ctx.readOnly === true) return;
+  if (env.ctx.readOnly === true) return undefined;
   const record: LoggedPrompt = {
     at: env.ctx.now(),
     harness: event.harness,
@@ -524,8 +535,10 @@ async function recordPrompt(env: HookEnv, prompt: string): Promise<void> {
   };
   try {
     await appendJsonLine(mainRootOf(checkout), PROMPTS_FILE, record);
+    return record;
   } catch {
     // The record is a trail, not a rule: a read-only checkout must not stop the prompt.
+    return undefined;
   }
 }
 
@@ -533,6 +546,8 @@ const isApprovalAction = (action: string): action is ApprovalAction =>
   (APPROVAL_ACTIONS as readonly string[]).includes(action);
 
 const NO_TASK_FOR_APPROVAL = 'sdlc: no task on this branch; the approval was not recorded.';
+const NO_SUCH_TASK_FOR_APPROVAL = (issue: number): string =>
+  `sdlc: #${issue} is not a tracked task; the approval was not recorded.`;
 const BARE_CANCEL = 'sdlc: approval not recorded: /cancel needs a reason on the same line, as in "/cancel no longer needed".';
 const READ_ONLY_APPROVAL = 'sdlc: read-only run; the approval was not recorded.';
 const GITHUB_UNREACHABLE = 'sdlc: could not reach GitHub; approval not recorded, ask again or approve by comment';
@@ -563,10 +578,49 @@ function failedWriteLine(issue: number, error: unknown): string {
   return `sdlc: approval not recorded: ${oneLine(reasonOf(error))}`;
 }
 
+/** What `typeRegistry` gives: the task types this config enables, by id. */
+type TypeRegistry = ReadonlyMap<string, TaskTypeDef>;
+
+/** The decision the owner owes on `task`, with what the agent needs to name it; `undefined` when none waits. */
+function waitingOf({ issue, state }: TrackedTask, types: TypeRegistry): WaitingDecision | undefined {
+  const type = types.get(state.type);
+  const action = type === undefined ? undefined : pendingDecision(state, type);
+  if (action === undefined) return undefined;
+  const revision = action === 'approve' ? state.stages[state.phase]?.revision : undefined;
+  return { issue, action, phase: state.phase, ...(revision === undefined ? {} : { revision }) };
+}
+
+/**
+ * The decisions the owner owes: the task of the branch when it has one waiting, else every task on
+ * the board that has one, by issue. The board is read with one `scanTasks` (the open tasks and the
+ * ones closed today), under the deadline of the hook; a failure is the caller's to handle.
+ */
+async function waitingDecisions(env: HookEnv, tracker: Tracker): Promise<WaitingDecision[]> {
+  const types = typeRegistry(env.cfg);
+  const { issue } = env.checkout;
+  if (issue !== undefined) {
+    try {
+      const own = waitingOf(await tracker.getTask(issue), types);
+      if (own !== undefined) return [own];
+    } catch (error) {
+      // A branch with no task of its own has nothing waiting; anything else is a read that failed.
+      if (!isMissingTaskError(error)) throw error;
+    }
+  }
+  const { tracked } = await tracker.scanTasks({ closedSince: env.ctx.now().slice(0, 10) });
+  return tracked
+    .flatMap(task => waitingOf(task, types) ?? [])
+    .sort((a, b) => a.issue - b.issue);
+}
+
+const notRecordedLine = (error: unknown): string =>
+  timedOut(error) ? GITHUB_UNREACHABLE : `sdlc: approval not recorded: ${oneLine(reasonOf(error))}`;
+
 /**
  * The owner's command in the prompt of the human, recorded as the owner's decision. `undefined`
  * when the prompt is no approval command; otherwise the line to tell the agent. Only a prompt is
- * ever read for this: what an agent writes in a tool call is never an approval.
+ * ever read for this: what an agent writes in a tool call is never an approval. The task is the one
+ * the command names, else the one of the branch, else the one task that waits for a decision.
  */
 async function promptApproval(env: HookEnv, prompt: string): Promise<string | undefined> {
   const command = parseOwnerCommand(prompt);
@@ -574,18 +628,28 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
   // `/merge` is no approval, and `/approve type <id>` approves a type change, which only a comment can record.
   if (!isApprovalAction(command.action) || command.typeId !== undefined) return undefined;
   const { action } = command;
-  const { issue } = env.checkout;
-  if (issue === undefined) return NO_TASK_FOR_APPROVAL;
+  let issue = command.issue ?? env.checkout.issue;
+  // `/cancel` answers no waiting request, so it never picks a task that merely waits: it needs one named or checked out.
+  if (issue === undefined && action === 'cancel') return NO_TASK_FOR_APPROVAL;
 
   // Set just before the write: a deadline that ends before it left GitHub untouched, one that ends after it may not have.
   let writing = false;
   try {
     const ctx = commandContextOf(env);
+    if (issue === undefined) {
+      const waiting = await waitingDecisions(env, ctx.tracker);
+      if (waiting.length > 1) return severalWaiting(waiting);
+      issue = waiting[0]?.issue;
+      if (issue === undefined) return NO_TASK_FOR_APPROVAL;
+    }
+
     let loaded: LoadedTask;
     try {
       loaded = await loadTask(ctx, issue);
     } catch (error) {
-      if (error instanceof CommandError && isMissingTaskError(error.cause)) return NO_TASK_FOR_APPROVAL;
+      if (error instanceof CommandError && isMissingTaskError(error.cause)) {
+        return command.issue === undefined ? NO_TASK_FOR_APPROVAL : NO_SUCH_TASK_FOR_APPROVAL(issue);
+      }
       throw error;
     }
     const { state } = loaded.task;
@@ -625,19 +689,50 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
     );
     return `sdlc: recorded the owner's ${action} for #${issue}${target} from this prompt.`;
   } catch (error) {
-    if (writing) return failedWriteLine(issue, error);
-    if (timedOut(error)) return GITHUB_UNREACHABLE;
-    return `sdlc: approval not recorded: ${oneLine(reasonOf(error))}`;
+    if (writing && issue !== undefined) return failedWriteLine(issue, error);
+    return notRecordedLine(error);
   }
 }
 
-/** Records the prompt, then reads it for an owner command. A prompt from a subagent is neither. */
+/**
+ * A prompt id is put in a command line in the reminder: only what is safe there is. Every id the
+ * harnesses give (a UUID, a turn id) is, and so is the time of a Gemini prompt record.
+ */
+const SAFE_PROMPT_KEY = /^[A-Za-z0-9._:+-]{1,128}$/;
+
+/**
+ * For a human prompt that is no owner command: the line telling the agent which decision waits for
+ * the owner and how to record it from this prompt, when exactly one does (the task of the branch
+ * first, else the board). Several waiting tasks give no line: the prompt names none of them, and a
+ * line each would invite the agent to guess. `undefined` when there is nothing to say, and also when
+ * the board cannot be read in time: a reminder is a courtesy, never an error.
+ */
+async function promptReminder(env: HookEnv, record: LoggedPrompt): Promise<string | undefined> {
+  // The key names this prompt's record: the harness's id, or the record's time for a harness with none.
+  const key = record.promptId ?? record.at;
+  if (!SAFE_PROMPT_KEY.test(key)) return undefined;
+  try {
+    const [only, ...others] = await waitingDecisions(env, commandContextOf(env).tracker);
+    return only === undefined || others.length > 0 ? undefined : decisionReminder(only, key);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Records the prompt, then reads it for an owner command; a prompt that is none gets the reminder of
+ * the decision that waits for the owner. A prompt from a subagent is neither recorded nor read.
+ */
 async function promptEvent(env: HookEnv): Promise<HookOutcome> {
   const { event } = env;
   if (event.inSubagent || event.prompt === undefined) return NO_OUTCOME;
-  await recordPrompt(env, event.prompt);
+  const record = await recordPrompt(env, event.prompt);
   const line = await promptApproval(env, event.prompt);
-  return line === undefined ? NO_OUTCOME : asContext(line);
+  if (line !== undefined) return asContext(line);
+  // An owner command that is no approval (`/merge`, `/approve type <id>`) has been read and left to its comment.
+  if (record === undefined || parseOwnerCommand(event.prompt) !== null) return NO_OUTCOME;
+  const reminder = await promptReminder(env, record);
+  return reminder === undefined ? NO_OUTCOME : asContext(reminder);
 }
 
 function parsePayload(text: string): unknown {

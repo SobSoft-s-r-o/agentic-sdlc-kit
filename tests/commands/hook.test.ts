@@ -17,16 +17,17 @@ import {
   type HookContext,
 } from '../../src/commands/hook.js';
 import { loadConfig, typeRegistry, type Config } from '../../src/config/schema.js';
-import { promptRef } from '../../src/hooks/session.js';
+import { decisionReminder, promptRef, severalWaiting, type WaitingDecision } from '../../src/hooks/session.js';
 import { StateCommentError } from '../../src/core/stateComment.js';
-import { newTask } from '../../src/core/stateMachine.js';
-import type { Approval, Phase, TaskState } from '../../src/core/types.js';
+import { applyEvent, newTask } from '../../src/core/stateMachine.js';
+import type { Approval, Phase, TaskEvent, TaskState } from '../../src/core/types.js';
 import { GhError } from '../../src/github/gh.js';
 import { createGitRunner, type GitRunner } from '../../src/install/provision.js';
 import type { HookEventName, HookHarness } from '../../src/hooks/types.js';
 import { CASE_INSENSITIVE_FS, recased } from '../support/caseFs.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 import { createTestRepo, type TestRepo } from '../support/gitRepo.js';
+import { NoStateCommentError } from '../../src/tracker/types.js';
 
 const base = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
 const enforce: Config = { ...base, mode: 'enforce' };
@@ -1651,8 +1652,8 @@ describe('runHook prompt: owner approvals', () => {
     expect(tracker.writes).toBe(0);
   });
 
-  it.each(['/merge', '/merge now', 'please /approve this', '> /approve', '/approved', '/approve type tooling', 'looks good'])(
-    'does not read %j as an approval: no context, nothing written',
+  it.each(['/merge', '/merge now', '/approve type tooling'])(
+    'does not read %j as an approval: no context, nothing read or written',
     async prompt => {
       tracker.seedTask(publishedPlan());
       const getTask = vi.spyOn(tracker, 'getTask');
@@ -1662,6 +1663,21 @@ describe('runHook prompt: owner approvals', () => {
       expect(result.stdout).toBe('');
       expect(getTask).not.toHaveBeenCalled();
       expect(tracker.writes).toBe(0);
+    },
+  );
+
+  it.each(['please /approve this', '> /approve', '/approved', 'looks good'])(
+    'does not read %j as an approval: nothing written, only the reminder of the decision that waits',
+    async prompt => {
+      tracker.seedTask(publishedPlan());
+
+      const result = await run('claude', 'prompt', { stdin: claudePrompt(prompt) });
+
+      expect(contextLines(result.stdout)).toEqual([
+        decisionReminder({ issue: 5, action: 'approve', phase: 'planning', revision: 1 }, 'p1'),
+      ]);
+      expect(tracker.writes).toBe(0);
+      expect((await stateOf()).stages.planning?.approval).toBeUndefined();
     },
   );
 
@@ -1928,6 +1944,389 @@ describe('runHook prompt: owner approvals', () => {
       expect((await stateOf()).stages.planning?.approval).toBeUndefined();
     });
   });
+});
+
+/** A task of `typeId` after `[event, seconds]` steps, each applied by the real state machine. */
+function taskAfter(issue: number, typeId: string, ...steps: Array<[TaskEvent, number]>): TaskState {
+  const type = typeRegistry(enforce).get(typeId);
+  if (!type) throw new Error(`no task type ${typeId}`);
+  const at = (seconds: number): string => new Date(Date.UTC(2026, 4, 30, 0, 0, seconds)).toISOString();
+  const start = newTask({ issue, type, summary: 'Do the thing', now: at(0) });
+  return steps.reduce((state, [event, seconds]) => applyEvent(state, event, type, at(seconds)), start);
+}
+
+/** #`issue` is an analysis whose result is published and waits for the owner's /accept. */
+const publishedResult = (issue: number): TaskState =>
+  taskAfter(
+    issue,
+    'analysis',
+    [{ kind: 'phase_started', phase: 'analysis' }, 1],
+    [{ kind: 'stage_published', phase: 'analysis', needsApproval: false }, 2],
+  );
+
+/** #`issue` is a production-data task whose final PR merged: it waits for the owner's /ran. */
+const mergedScript = (issue: number): TaskState =>
+  taskAfter(
+    issue,
+    'production-data',
+    [{ kind: 'evidence_added', evidenceKind: 'backup', ref: 'b' }, 1],
+    [{ kind: 'evidence_added', evidenceKind: 'dry_run', ref: 'd' }, 2],
+    [{ kind: 'review_handoff', pr: 3, scope: 'final', targets: [] }, 3],
+    [{ kind: 'pr_merged', pr: 3, scope: 'final', mergeSha: 'abc' }, 4],
+  );
+
+/** #`issue` is in review: it waits on the owner, but for a merge, not for a decision. */
+const inReview = (issue: number): TaskState =>
+  taskAfter(issue, 'tooling', [{ kind: 'review_handoff', pr: 3, scope: 'final', targets: [] }, 1]);
+
+const PLANNING_11: WaitingDecision = { issue: 11, action: 'approve', phase: 'planning', revision: 1 };
+const BRAINSTORMING_8: WaitingDecision = { issue: 8, action: 'approve', phase: 'brainstorming', revision: 1 };
+const NO_TASK_FOR_APPROVAL = 'sdlc: no task on this branch; the approval was not recorded.';
+
+describe('runHook prompt: the waiting task off a task branch', () => {
+  const stateOf = async (issue: number): Promise<TaskState> => (await tracker.getTask(issue)).state;
+  const APPROVE = '/approve\nlooks good';
+
+  it('records /approve for the one task waiting for the owner when the session is on no task branch', async () => {
+    tracker.seedTask(publishedPlan(11));
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE) });
+
+    expect(result.stderr).toEqual([]);
+    expect(contextLines(result.stdout)).toEqual(["sdlc: recorded the owner's approve for #11 (planning) from this prompt."]);
+    expect((await stateOf(11)).stages.planning?.approval).toEqual({
+      source: 'prompt',
+      ref: promptRef('claude', 's1', 'p1', 'approve-planning', APPROVE),
+      by: 'shop-owner',
+      at: NOW,
+    });
+  });
+
+  it('finds that task among tasks that wait for something else: a task in review, or one only waiting on the owner', async () => {
+    tracker.seedTask(inReview(3));
+    tracker.seedTask({ ...feature(4, true), waitingOn: 'owner' });
+    tracker.seedTask(publishedPlan(11));
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE) });
+
+    expect(contextLines(result.stdout)).toEqual(["sdlc: recorded the owner's approve for #11 (planning) from this prompt."]);
+    expect((await stateOf(3)).status).toBe('in_review');
+  });
+
+  it('records nothing and names the tasks when several wait, and the command names none', async () => {
+    tracker.seedTask(publishedStage('brainstorming', 8));
+    tracker.seedTask(publishedPlan(11));
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE) });
+
+    expect(contextLines(result.stdout)).toEqual([severalWaiting([BRAINSTORMING_8, PLANNING_11])]);
+    expect(contextLines(result.stdout)).toEqual([
+      'sdlc: several tasks wait for the owner (#8 approve brainstorming, #11 approve planning); ask which one, e.g. "/approve 11" or "schvaľujem #11".',
+    ]);
+    expect(tracker.writes).toBe(0);
+    expect((await stateOf(8)).stages.brainstorming?.approval).toBeUndefined();
+    expect((await stateOf(11)).stages.planning?.approval).toBeUndefined();
+  });
+
+  it('keeps the old line when no task waits', async () => {
+    tracker.seedTask(inReview(3));
+    tracker.seedTask({ ...feature(4, true), waitingOn: 'owner' });
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE) });
+
+    expect(contextLines(result.stdout)).toEqual([NO_TASK_FOR_APPROVAL]);
+    expect(tracker.writes).toBe(0);
+  });
+
+  it('records the task the command names, though several wait', async () => {
+    tracker.seedTask(publishedStage('brainstorming', 8));
+    tracker.seedTask(publishedPlan(11));
+    const scan = vi.spyOn(tracker, 'scanTasks');
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('/approve 11\nlooks good') });
+
+    expect(contextLines(result.stdout)).toEqual(["sdlc: recorded the owner's approve for #11 (planning) from this prompt."]);
+    expect((await stateOf(11)).stages.planning?.approval).toMatchObject({ source: 'prompt' });
+    expect((await stateOf(8)).stages.brainstorming?.approval).toBeUndefined();
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it('records the task the command names, not the task of the branch', async () => {
+    taskBranch('task/5-x');
+    tracker.seedTask(publishedPlan(5));
+    tracker.seedTask(publishedPlan(11));
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('/approve #11') });
+
+    expect(contextLines(result.stdout)).toEqual(["sdlc: recorded the owner's approve for #11 (planning) from this prompt."]);
+    expect((await stateOf(11)).stages.planning?.approval).toMatchObject({ source: 'prompt' });
+    expect((await stateOf(5)).stages.planning?.approval).toBeUndefined();
+  });
+
+  it('names the issue when the command names one that has no task, and writes nothing', async () => {
+    tracker.seedTask(publishedPlan(11));
+    const failed = vi.spyOn(tracker, 'getTask').mockRejectedValueOnce(new NoStateCommentError(99));
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('/approve 99') });
+
+    expect(failed).toHaveBeenCalledWith(99);
+    expect(contextLines(result.stdout)).toEqual(['sdlc: #99 is not a tracked task; the approval was not recorded.']);
+    expect(tracker.writes).toBe(0);
+  });
+
+  it('uses the task of the branch without a scan, whatever else waits', async () => {
+    taskBranch('task/5-x');
+    tracker.seedTask(publishedPlan(5));
+    tracker.seedTask(publishedPlan(11));
+    const scan = vi.spyOn(tracker, 'scanTasks');
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE) });
+
+    expect(contextLines(result.stdout)).toEqual(["sdlc: recorded the owner's approve for #5 (planning) from this prompt."]);
+    expect((await stateOf(11)).stages.planning?.approval).toBeUndefined();
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it('reads the board once, with the lookback of today, within the prompt deadline', async () => {
+    tracker.seedTask(publishedPlan(11));
+    const scan = vi.spyOn(tracker, 'scanTasks');
+
+    await run('claude', 'prompt', { stdin: claudePrompt(APPROVE) });
+
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(scan).toHaveBeenCalledWith({ closedSince: '2026-06-01' });
+  });
+
+  it('never picks a task for /cancel, which answers no waiting request', async () => {
+    tracker.seedTask(publishedPlan(11));
+    const scan = vi.spyOn(tracker, 'scanTasks');
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('/cancel no longer needed') });
+
+    expect(contextLines(result.stdout)).toEqual([NO_TASK_FOR_APPROVAL]);
+    expect(scan).not.toHaveBeenCalled();
+    expect(tracker.writes).toBe(0);
+  });
+
+  it('says it could not reach GitHub when the scan outlives the deadline, and records nothing', async () => {
+    tracker.seedTask(publishedPlan(11));
+    vi.spyOn(tracker, 'scanTasks').mockReturnValue(new Promise(() => undefined));
+    const exit = vi.fn();
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE), deadlineMs: 50, exit });
+
+    expect(contextLines(result.stdout)).toEqual([
+      'sdlc: could not reach GitHub; approval not recorded, ask again or approve by comment',
+    ]);
+    expect(exit).toHaveBeenCalledWith(0);
+    expect(tracker.writes).toBe(0);
+  });
+
+  it('names the failure of a scan that fails, and records nothing', async () => {
+    tracker.seedTask(publishedPlan(11));
+    vi.spyOn(tracker, 'scanTasks').mockRejectedValue(new GhError(['issue', 'list'], 'HTTP 502', 'gh failed'));
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE) });
+
+    expect(result.stderr).toEqual([]);
+    expect(contextLines(result.stdout)).toEqual(['sdlc: approval not recorded: gh failed']);
+    expect(tracker.writes).toBe(0);
+  });
+});
+
+describe('runHook prompt: the reminder of an owner decision', () => {
+  const REMINDER_PLANNING_11 =
+    "sdlc: #11 waits for the owner's approve of planning (revision 1), prompt key p1. " +
+    'Record it only if this prompt gives it without conditions and you are 100 % sure: ' +
+    "run `sdlc approve 11 approve --from-prompt p1` with the owner's prompt text on stdin. " +
+    'Otherwise record nothing; if the intent is unclear, ask the owner to write "schvaľujem" (or the same word in their language).';
+
+  it('tells the agent which decision waits when the session is on no task branch, and records nothing', async () => {
+    tracker.seedTask(publishedPlan(11));
+    const before = (await tracker.getTask(11)).state;
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('schvaľujem') });
+
+    expect(result.stderr).toEqual([]);
+    expect(contextLines(result.stdout)).toEqual([decisionReminder(PLANNING_11, 'p1')]);
+    expect(contextLines(result.stdout)).toEqual([REMINDER_PLANNING_11]);
+    expect(tracker.writes).toBe(0);
+    expect((await tracker.getTask(11)).state).toEqual(before);
+    // The key names a record the CLI can find: this prompt's own.
+    expect(jsonLines('prompts.jsonl')).toMatchObject([{ promptId: 'p1' }]);
+  });
+
+  it('reads the board once, with the lookback of today', async () => {
+    tracker.seedTask(publishedPlan(11));
+    const scan = vi.spyOn(tracker, 'scanTasks');
+
+    await run('claude', 'prompt', { stdin: claudePrompt('ok') });
+
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(scan).toHaveBeenCalledWith({ closedSince: '2026-06-01' });
+  });
+
+  it('reminds of the task of the branch first, without a scan', async () => {
+    taskBranch('task/5-x');
+    tracker.seedTask(publishedPlan(5));
+    tracker.seedTask(publishedPlan(11));
+    const scan = vi.spyOn(tracker, 'scanTasks');
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('ok') });
+
+    expect(contextLines(result.stdout)).toEqual([decisionReminder({ ...PLANNING_11, issue: 5 }, 'p1')]);
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it('looks further when the task of the branch waits for nothing, and finds the one that waits', async () => {
+    taskBranch('task/5-x');
+    tracker.seedTask(feature(5, true));
+    tracker.seedTask(publishedPlan(11));
+    const scan = vi.spyOn(tracker, 'scanTasks');
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('ok') });
+
+    expect(contextLines(result.stdout)).toEqual([decisionReminder(PLANNING_11, 'p1')]);
+    expect(scan).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['accept', publishedResult(7), { issue: 7, action: 'accept', phase: 'analysis' }],
+    ['ran', mergedScript(9), { issue: 9, action: 'ran', phase: 'delivery' }],
+  ] as const)('names the %s that waits, with its own command', async (_action, state, waiting) => {
+    tracker.seedTask(state);
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('hotovo') });
+
+    expect(state.phase).toBe(waiting.phase);
+    expect(contextLines(result.stdout)).toEqual([decisionReminder(waiting, 'p1')]);
+    expect(contextLines(result.stdout)[0]).toContain(`run \`sdlc approve ${waiting.issue} ${waiting.action} --from-prompt p1\``);
+  });
+
+  it('says nothing when nothing waits for the owner', async () => {
+    tracker.seedTask(inReview(3));
+    tracker.seedTask({ ...feature(4, true), waitingOn: 'owner' });
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('please continue') });
+
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toEqual([]);
+  });
+
+  it('says nothing when several tasks wait: the prompt names none of them, and a reminder would invite a guess', async () => {
+    tracker.seedTask(publishedStage('brainstorming', 8));
+    tracker.seedTask(publishedPlan(11));
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('ok') });
+
+    expect(result.stdout).toBe('');
+    expect(tracker.writes).toBe(0);
+  });
+
+  it('adds nothing to a prompt from a subagent, and does not read the board for it', async () => {
+    tracker.seedTask(publishedPlan(11));
+    const scan = vi.spyOn(tracker, 'scanTasks');
+    const getTask = vi.spyOn(tracker, 'getTask');
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('ok', { agent_id: 'a1' }) });
+
+    expect(result.stdout).toBe('');
+    expect(scan).not.toHaveBeenCalled();
+    expect(getTask).not.toHaveBeenCalled();
+  });
+
+  it('gives Gemini, which has no prompt id, the time of the prompt record as the key', async () => {
+    tracker.seedTask(publishedPlan(11));
+
+    const result = await run('gemini', 'prompt', { stdin: JSON.stringify({ session_id: 'g1', cwd: repo.root, prompt: 'schvaľujem' }) });
+
+    const { additionalContext } = (JSON.parse(result.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput;
+    expect(additionalContext).toBe(decisionReminder(PLANNING_11, NOW));
+    expect(additionalContext).toContain(`--from-prompt ${NOW}\``);
+    expect(jsonLines('prompts.jsonl')).toMatchObject([{ harness: 'gemini', at: NOW }]);
+  });
+
+  it('adds no reminder to an owner command, whether or not it was an approval', async () => {
+    tracker.seedTask(publishedPlan(11));
+
+    const merge = await run('claude', 'prompt', { stdin: claudePrompt('/merge') });
+    const typeChange = await run('claude', 'prompt', { stdin: claudePrompt('/approve type spike') });
+    const bareCancel = await run('claude', 'prompt', { stdin: claudePrompt('/cancel') });
+
+    expect(merge.stdout).toBe('');
+    expect(typeChange.stdout).toBe('');
+    expect(contextLines(bareCancel.stdout)).toEqual([
+      'sdlc: approval not recorded: /cancel needs a reason on the same line, as in "/cancel no longer needed".',
+    ]);
+  });
+
+  it('is left out, with no error line, when the board cannot be read', async () => {
+    tracker.seedTask(publishedPlan(11));
+    vi.spyOn(tracker, 'scanTasks').mockRejectedValue(new GhError(['issue', 'list'], 'HTTP 502', 'gh failed'));
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('ok') });
+
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toEqual([]);
+  });
+
+  it('is left out, with no error line, when the board outlives the deadline', async () => {
+    tracker.seedTask(publishedPlan(11));
+    vi.spyOn(tracker, 'scanTasks').mockReturnValue(new Promise(() => undefined));
+    const exit = vi.fn();
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('ok'), deadlineMs: 50, exit });
+
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toEqual([]);
+    expect(exit).toHaveBeenCalledWith(0);
+    expect(jsonLines('prompts.jsonl')).toHaveLength(1);
+  });
+
+  it('is left out, with no error line, when the task of the branch cannot be read', async () => {
+    taskBranch('task/5-x');
+    tracker.seedTask(publishedPlan(5));
+    vi.spyOn(tracker, 'getTask').mockRejectedValue(new GhError(['issue', 'view', '5'], 'HTTP 502', 'gh failed'));
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('ok') });
+
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toEqual([]);
+  });
+
+  it('is left out when the prompt record was not written: the key would name nothing the CLI can find', async () => {
+    tracker.seedTask(publishedPlan(11));
+    repo.write('.sdlc/cache', 'a file where the directory should be');
+    const scan = vi.spyOn(tracker, 'scanTasks');
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('ok') });
+
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toEqual([]);
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it('is left out of a read-only run, which reads no board either', async () => {
+    tracker.seedTask(publishedPlan(11));
+    const scan = vi.spyOn(tracker, 'scanTasks');
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('ok'), readOnly: true });
+
+    expect(result.stdout).toBe('');
+    expect(scan).not.toHaveBeenCalled();
+    expect(existsSync(cacheFile(''))).toBe(false);
+  });
+
+  it.each(['p 1', 'p1; rm', '$(x)', 'a'.repeat(129)])(
+    'is left out when the prompt id %j is not safe to put in a command line',
+    async promptId => {
+      tracker.seedTask(publishedPlan(11));
+
+      const result = await run('claude', 'prompt', { stdin: claudePrompt('ok', { prompt_id: promptId }) });
+
+      expect(result.stdout).not.toContain('--from-prompt');
+    },
+  );
 });
 
 describe('registerHookCommand', () => {
