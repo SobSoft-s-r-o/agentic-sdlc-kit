@@ -77,7 +77,7 @@ import { DeadlineError, deadlineOf, isMissingTaskError, oneLine, type Deadline }
  * is recorded as an approval of source `prompt`. Only the prompt event does that, and never one from
  * a subagent. The command's task is the issue it names, else the task of the branch, else the one
  * task that waits for an owner decision (`pendingDecision`), found with one scan of the board. A
- * human prompt that is no owner command gets a reminder line instead when exactly one decision waits.
+ * human prompt that is no owner command gets a reminder line for each decision that waits instead.
  * Every tracker call of these two events runs under the one shared deadline.
  */
 
@@ -591,9 +591,11 @@ function waitingOf({ issue, state }: TrackedTask, types: TypeRegistry): WaitingD
 }
 
 /**
- * The decisions the owner owes: the task of the branch when it has one waiting, else every task on
- * the board that has one, by issue. The board is read with one `scanTasks` (the open tasks and the
- * ones closed today), under the deadline of the hook; a failure is the caller's to handle.
+ * The decisions the owner owes, by issue. A task branch names its task, and resolution stops there:
+ * that task's decision, or none when it waits for nothing (or has no state comment); the board is
+ * not read for it. Off a task branch, every task on the board that has one: one `scanTasks` (the
+ * open tasks and the ones closed today), under the deadline of the hook. A read that fails is the
+ * caller's to handle.
  */
 async function waitingDecisions(env: HookEnv, tracker: Tracker): Promise<WaitingDecision[]> {
   const types = typeRegistry(env.cfg);
@@ -601,10 +603,10 @@ async function waitingDecisions(env: HookEnv, tracker: Tracker): Promise<Waiting
   if (issue !== undefined) {
     try {
       const own = waitingOf(await tracker.getTask(issue), types);
-      if (own !== undefined) return [own];
+      return own === undefined ? [] : [own];
     } catch (error) {
-      // A branch with no task of its own has nothing waiting; anything else is a read that failed.
-      if (!isMissingTaskError(error)) throw error;
+      if (isMissingTaskError(error)) return [];
+      throw error;
     }
   }
   const { tracked } = await tracker.scanTasks({ closedSince: env.ctx.now().slice(0, 10) });
@@ -701,21 +703,21 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
 const SAFE_PROMPT_KEY = /^[A-Za-z0-9._:+-]{1,128}$/;
 
 /**
- * For a human prompt that is no owner command: the line telling the agent which decision waits for
- * the owner and how to record it from this prompt, when exactly one does (the task of the branch
- * first, else the board). Several waiting tasks give no line: the prompt names none of them, and a
- * line each would invite the agent to guess. `undefined` when there is nothing to say, and also when
- * the board cannot be read in time: a reminder is a courtesy, never an error.
+ * For a human prompt that is no owner command: a line for each decision that waits for the owner,
+ * telling the agent which one it is and how to record it from this prompt (the task of the branch,
+ * else every task on the board). With several, the agent sees each issue and its command, and asks
+ * the owner which one they meant. Empty when nothing waits, and also when the board cannot be read
+ * in time: a reminder is a courtesy, never an error.
  */
-async function promptReminder(env: HookEnv, record: LoggedPrompt): Promise<string | undefined> {
+async function promptReminder(env: HookEnv, record: LoggedPrompt): Promise<string[]> {
   // The key names this prompt's record: the harness's id, or the record's time for a harness with none.
   const key = record.promptId ?? record.at;
-  if (!SAFE_PROMPT_KEY.test(key)) return undefined;
+  if (!SAFE_PROMPT_KEY.test(key)) return [];
   try {
-    const [only, ...others] = await waitingDecisions(env, commandContextOf(env).tracker);
-    return only === undefined || others.length > 0 ? undefined : decisionReminder(only, key);
+    const waiting = await waitingDecisions(env, commandContextOf(env).tracker);
+    return waiting.map(decision => decisionReminder(decision, key));
   } catch {
-    return undefined;
+    return [];
   }
 }
 
@@ -732,7 +734,7 @@ async function promptEvent(env: HookEnv): Promise<HookOutcome> {
   // An owner command that is no approval (`/merge`, `/approve type <id>`) has been read and left to its comment.
   if (record === undefined || parseOwnerCommand(event.prompt) !== null) return NO_OUTCOME;
   const reminder = await promptReminder(env, record);
-  return reminder === undefined ? NO_OUTCOME : asContext(reminder);
+  return reminder.length === 0 ? NO_OUTCOME : asContext(...reminder);
 }
 
 function parsePayload(text: string): unknown {

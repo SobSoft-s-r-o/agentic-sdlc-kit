@@ -24,10 +24,10 @@ import type { Approval, Phase, TaskEvent, TaskState } from '../../src/core/types
 import { GhError } from '../../src/github/gh.js';
 import { createGitRunner, type GitRunner } from '../../src/install/provision.js';
 import type { HookEventName, HookHarness } from '../../src/hooks/types.js';
+import { NoStateCommentError } from '../../src/tracker/types.js';
 import { CASE_INSENSITIVE_FS, recased } from '../support/caseFs.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 import { createTestRepo, type TestRepo } from '../support/gitRepo.js';
-import { NoStateCommentError } from '../../src/tracker/types.js';
 
 const base = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
 const enforce: Config = { ...base, mode: 'enforce' };
@@ -2178,16 +2178,32 @@ describe('runHook prompt: the reminder of an owner decision', () => {
     expect(scan).not.toHaveBeenCalled();
   });
 
-  it('looks further when the task of the branch waits for nothing, and finds the one that waits', async () => {
+  it('stops at the task of the branch: when it waits for nothing there is no reminder, and the board is not read', async () => {
     taskBranch('task/5-x');
     tracker.seedTask(feature(5, true));
     tracker.seedTask(publishedPlan(11));
     const scan = vi.spyOn(tracker, 'scanTasks');
+    const getTask = vi.spyOn(tracker, 'getTask');
 
     const result = await run('claude', 'prompt', { stdin: claudePrompt('ok') });
 
-    expect(contextLines(result.stdout)).toEqual([decisionReminder(PLANNING_11, 'p1')]);
-    expect(scan).toHaveBeenCalledTimes(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toEqual([]);
+    expect(scan).not.toHaveBeenCalled();
+    expect(getTask).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops at the branch when its issue has no task either: no reminder, and the board is not read', async () => {
+    taskBranch('task/5-x');
+    tracker.seedTask(publishedPlan(11));
+    vi.spyOn(tracker, 'getTask').mockRejectedValueOnce(new NoStateCommentError(5));
+    const scan = vi.spyOn(tracker, 'scanTasks');
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('ok') });
+
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toEqual([]);
+    expect(scan).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -2213,13 +2229,20 @@ describe('runHook prompt: the reminder of an owner decision', () => {
     expect(result.stderr).toEqual([]);
   });
 
-  it('says nothing when several tasks wait: the prompt names none of them, and a reminder would invite a guess', async () => {
+  it('gives one line for each task when several wait, so the agent sees every issue and asks which one', async () => {
     tracker.seedTask(publishedStage('brainstorming', 8));
     tracker.seedTask(publishedPlan(11));
+    const scan = vi.spyOn(tracker, 'scanTasks');
 
     const result = await run('claude', 'prompt', { stdin: claudePrompt('ok') });
 
-    expect(result.stdout).toBe('');
+    expect(contextLines(result.stdout)).toEqual([
+      decisionReminder(BRAINSTORMING_8, 'p1'),
+      decisionReminder(PLANNING_11, 'p1'),
+    ]);
+    expect(contextLines(result.stdout)[0]).toContain('#8 waits for the owner\'s approve of brainstorming');
+    expect(contextLines(result.stdout)[1]).toContain('#11 waits for the owner\'s approve of planning');
+    expect(scan).toHaveBeenCalledTimes(1);
     expect(tracker.writes).toBe(0);
   });
 
@@ -2324,7 +2347,8 @@ describe('runHook prompt: the reminder of an owner decision', () => {
 
       const result = await run('claude', 'prompt', { stdin: claudePrompt('ok', { prompt_id: promptId }) });
 
-      expect(result.stdout).not.toContain('--from-prompt');
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toEqual([]);
     },
   );
 });
