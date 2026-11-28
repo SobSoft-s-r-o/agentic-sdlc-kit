@@ -381,10 +381,13 @@ describe.each([
 
 describe('free-form owner approvals in the documents', () => {
   const threatModel = doc('docs/threat-model.md');
-  const faq = readme.slice(readme.indexOf('\n## FAQ'));
+  const guideFaq = doc('docs/guide/faq.md');
+  const faq = guideFaq.slice(guideFaq.indexOf('\n## Approvals'), guideFaq.indexOf('\n## Tasks and the board'));
+  const controlAndSafety = doc('docs/guide/control-and-safety.md');
+  const cliReference = doc('docs/guide/cli-reference.md');
 
-  it('the README has an FAQ that says how to approve, how to name a task, and what happens when the agent is not sure', () => {
-    expect(readme).toContain('\n## FAQ');
+  it('the guide FAQ says how to approve, how to name a task, and what happens when the agent is not sure', () => {
+    expect(guideFaq).toContain('\n## Approvals');
     for (const term of [
       'How do I approve',
       'in your own words, in any language',
@@ -400,7 +403,7 @@ describe('free-form owner approvals in the documents', () => {
     }
   });
 
-  it('the README FAQ says which task a decision goes to: a task branch names its own, any other branch reads the board', () => {
+  it('the guide FAQ says which task a decision goes to: a task branch names its own, any other branch reads the board', () => {
     for (const term of [
       'On a task branch (`task/<n>-…`) the hook looks only at that branch\'s task',
       'On any other branch, `main` included, it reads the board and takes the one task that waits for you',
@@ -411,13 +414,32 @@ describe('free-form owner approvals in the documents', () => {
     }
     // An unnamed command is not "from any branch": the first answer must not say it works on every branch.
     expect(faq).not.toContain('Both work whatever branch');
+    // The workaround of the old hook is gone: the commands are registered, and a named task is never dropped.
+    expect(guideFaq).not.toContain('leading space');
+    expect(faq).toContain('it never falls back to another task');
   });
 
-  it('the README and INSTALL.md say what the hook does with an approval typed or written in a prompt', () => {
-    for (const [name, text] of [['README.md', readme], ['INSTALL.md', install]] as const) {
-      for (const term of ['`prompt-judged`', '`--from-prompt`']) expect(text, `${name}: ${term}`).toContain(term);
+  it('the guide and INSTALL.md say what the hook does with an approval typed or written in a prompt', () => {
+    for (const [name, text] of [['docs/guide/faq.md', faq], ['docs/guide/control-and-safety.md', controlAndSafety], ['INSTALL.md', install]] as const) {
+      for (const term of ['`prompt-judged`']) expect(text, `${name}: ${term}`).toContain(term);
+    }
+    for (const [name, text] of [['README.md', readme], ['docs/guide/control-and-safety.md', controlAndSafety], ['docs/guide/cli-reference.md', cliReference], ['INSTALL.md', install]] as const) {
+      expect(text, `${name}: --from-prompt`).toContain('--from-prompt');
     }
     expect(install).toContain('in your own words');
+  });
+
+  it('control and safety states the registered commands, the judged route and the certainty rule', () => {
+    for (const term of [
+      '`prompt-judged`',
+      'register `/approve`, `/accept`, `/ran` and `/cancel` as Claude Code skills and Gemini CLI commands',
+      'the agent judges it',
+      'it is 100 % sure',
+      '`/cancel` is never resolved from the board',
+      'A comment that names another task (`/approve 12` on #11 or its PR) never counts',
+    ]) {
+      expect(controlAndSafety, term).toContain(term);
+    }
   });
 
   it('every option the outbox refuses is named in the threat model, and the README says --from-prompt is never replayed', () => {
@@ -461,7 +483,8 @@ describe('free-form owner approvals in the documents', () => {
   it('the documents quote the constants of the code: the prompt deadline and the length of the quote', () => {
     expect(threatModel).toContain(`${PROMPT_DEADLINE_MS / 1000} seconds for a prompt`);
     expect(threatModel).toContain(`the first ${QUOTE_LIMIT} characters`);
-    expect(readme).toContain(`first ${QUOTE_LIMIT} characters`);
+    expect(faq).toContain(`first ${QUOTE_LIMIT} characters`);
+    expect(controlAndSafety).toContain(`first ${QUOTE_LIMIT} characters`);
   });
 
   it('the threat model numbers the known bypasses once, in order', () => {
