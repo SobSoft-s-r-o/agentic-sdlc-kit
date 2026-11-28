@@ -4,3 +4,6 @@
 - Design: docs/superpowers/specs/2026-11-28-documentation-wiki-design.md (approach B; agent account; enforce demo).
 - Done: task created, brainstorming, design written, builder check sorted.
 - Next: owner approves design → writing-plans → creation.
+- Approval of design: recorded --unverified (owner approved in chat; prompt approval failed, see #12).
+- Plan: docs/superpowers/plans/2026-11-28-documentation-wiki.md. Phase: creation.
+- Waiting: owner authorizes the agent account via device code (gh config in scratchpad/agent-gh).
