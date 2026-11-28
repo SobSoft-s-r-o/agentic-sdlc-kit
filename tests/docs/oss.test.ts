@@ -87,12 +87,22 @@ describe('open-source files', () => {
     expect(conduct).not.toContain('[INSERT CONTACT METHOD]');
   });
 
+  const EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z][\w-]*/;
+
+  it('the address pattern catches addresses but not npm package specs', () => {
+    expect('write to someone@example.com').toMatch(EMAIL);
+    expect('a.b+c@mail.example.co.uk').toMatch(EMAIL);
+    expect('npx -y agentic-sdlc-kit@0.3.0').not.toMatch(EMAIL);
+    expect('agentic-sdlc-kit@1.0.0-rc.1').not.toMatch(EMAIL);
+  });
+
   it('no Markdown file at the root has an email address', () => {
     const documents = readdirSync(root).filter(name => name.endsWith('.md'));
     expect(documents).toEqual(expect.arrayContaining(['README.md', 'INSTALL.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', 'CHANGELOG.md']));
     for (const name of documents) {
       expect(read(name), name).not.toMatch(/@[a-z0-9-]+\.[a-z]{2,}/i);
-      expect(read(name), name).not.toMatch(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/);
+      // The last label must start with a letter: `agentic-sdlc-kit@0.3.0` is an npm package spec, not an address.
+      expect(read(name), name).not.toMatch(EMAIL);
     }
   });
 
