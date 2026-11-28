@@ -9,7 +9,7 @@ import type { CommandContext } from '../../src/commands/context.js';
 import { evidenceAdd } from '../../src/commands/evidence.js';
 import { reviewHandoff } from '../../src/commands/review.js';
 import { stagePublish, stageStart } from '../../src/commands/stage.js';
-import { taskNew } from '../../src/commands/task.js';
+import { taskNew, taskReopen } from '../../src/commands/task.js';
 import { loadConfig, typeRegistry, type Config } from '../../src/config/schema.js';
 import { STATE_MARKER } from '../../src/core/stateComment.js';
 import { applyEvent } from '../../src/core/stateMachine.js';
@@ -415,7 +415,7 @@ describe('approve --from-prompt', () => {
       const publishedAt = (await stateOf(h.tracker, issue)).resultPublishedAt!;
       await logPrompt(h, promptRecord({ at: LONG_BEFORE }));
       await expect(approve(h.ctx, issue, { action: 'accept', fromPrompt: fromPrompt() })).rejects.toThrow(
-        new RegExp(`older than the published revision \\(${publishedAt.replace(/\./g, '\\.')}\\)`),
+        new RegExp(`older than the published result \\(${publishedAt.replace(/\./g, '\\.')}\\)`),
       );
 
       await logPrompt(h, promptRecord({ promptId: 'p2', at: PROMPT_AT }));
@@ -434,7 +434,7 @@ describe('approve --from-prompt', () => {
       const issue = await mergedProductionData(h);
       await logPrompt(h, promptRecord({ at: '2026-06-01T12:00:00.000Z' }));
       await expect(approve(h.ctx, issue, { action: 'ran', fromPrompt: fromPrompt() })).rejects.toThrow(
-        /older than the published revision \(2026-06-02T00:00:00\.000Z\)/,
+        /older than the merge of the final PR \(2026-06-02T00:00:00\.000Z\)/,
       );
 
       await logPrompt(h, promptRecord({ promptId: 'p2', at: '2026-06-03T00:00:00.000Z' }));
@@ -447,28 +447,127 @@ describe('approve --from-prompt', () => {
       ]);
     });
 
-    it('cancel: no time to be later than, but a reason is needed, and it is checked before anything is posted', async () => {
-      const h = setup();
-      const issue = await newTask(h);
-      await logPrompt(h, promptRecord({ at: LONG_BEFORE }, 'cancel it, we no longer need it'));
-      const before = await snapshot(h, issue);
+    describe('cancel: later than the start of the task, and than a reopen', () => {
+      const CANCEL = 'cancel it, we no longer need it';
 
-      await expect(
-        approve(h.ctx, issue, { action: 'cancel', fromPrompt: fromPrompt('cancel it, we no longer need it') }),
-      ).rejects.toThrow('cancel needs a reason (--reason <text>)');
-      expect(await snapshot(h, issue)).toEqual(before);
+      it('refuses a prompt older than the task, saying so, and changes nothing', async () => {
+        const h = setup();
+        const issue = await pausedFeature(h);
+        const startedAt = (await stateOf(h.tracker, issue)).stages.brainstorming!.publishedAt!;
+        await logPrompt(h, promptRecord({ at: LONG_BEFORE }, CANCEL));
+        const before = await snapshot(h, issue);
 
-      const state = await approve(h.ctx, issue, {
-        action: 'cancel',
-        reason: 'No longer needed',
-        fromPrompt: fromPrompt('cancel it, we no longer need it'),
+        await expect(
+          approve(h.ctx, issue, { action: 'cancel', reason: 'No longer needed', fromPrompt: fromPrompt(CANCEL) }),
+        ).rejects.toThrow(new RegExp(`older than the start of the task \\(${startedAt.replace(/\./g, '\\.')}\\)`));
+
+        expect(await snapshot(h, issue)).toEqual(before);
+        expect(quoted(h.tracker, issue)).toEqual([]);
       });
 
-      expect(state).toMatchObject({ status: 'done', outcome: 'cancelled', cancelReason: 'No longer needed' });
-      expect(state.outcomeApproval).toMatchObject({ source: 'prompt-judged', by: OWNER, at: LONG_BEFORE });
-      const bodies = visible(h.tracker, issue).map(comment => comment.body);
-      expect(bodies[0]).toBe("Owner's cancel of the task, from the prompt:\n\n> cancel it, we no longer need it");
-      expect(bodies[1]).toMatch(/^### Cancelled/);
+      it('takes a prompt that is newer; the reason is needed and is checked before anything is posted', async () => {
+        const h = setup();
+        const issue = await pausedFeature(h);
+        await logPrompt(h, promptRecord({}, CANCEL));
+        const before = await snapshot(h, issue);
+
+        await expect(approve(h.ctx, issue, { action: 'cancel', fromPrompt: fromPrompt(CANCEL) })).rejects.toThrow(
+          'cancel needs a reason (--reason <text>)',
+        );
+        expect(await snapshot(h, issue)).toEqual(before);
+
+        const state = await approve(h.ctx, issue, {
+          action: 'cancel',
+          reason: 'No longer needed',
+          fromPrompt: fromPrompt(CANCEL),
+        });
+
+        expect(state).toMatchObject({ status: 'done', outcome: 'cancelled', cancelReason: 'No longer needed' });
+        expect(state.outcomeApproval).toMatchObject({ source: 'prompt-judged', by: OWNER, at: PROMPT_AT });
+        const [quote, report] = visible(h.tracker, issue).slice(-2).map(comment => comment.body);
+        expect(quote).toBe("Owner's cancel of the task, from the prompt:\n\n> cancel it, we no longer need it");
+        expect(report).toMatch(/^### Cancelled/);
+      });
+
+      it('counts from the earliest time recorded, not the latest: a prompt between two stages is newer than the task', async () => {
+        const h = setup();
+        const issue = await pausedFeature(h);
+        const first = (await stateOf(h.tracker, issue)).stages.brainstorming!.publishedAt!;
+        await stageStart(h.ctx, issue, 'planning');
+        await stagePublish(h.ctx, issue, 'planning', { file: summary, needsApproval: false });
+        const second = (await stateOf(h.tracker, issue)).stages.planning!.publishedAt!;
+        const between = new Date(Date.parse(first) + 1).toISOString();
+        expect(Date.parse(between)).toBeLessThan(Date.parse(second));
+        await logPrompt(h, promptRecord({ at: between }, CANCEL));
+
+        const state = await approve(h.ctx, issue, {
+          action: 'cancel',
+          reason: 'No longer needed',
+          fromPrompt: fromPrompt(CANCEL),
+        });
+
+        expect(state).toMatchObject({ status: 'done', outcome: 'cancelled' });
+      });
+
+      it('dates the task by evidence when nothing is published yet', async () => {
+        const h = setup();
+        const issue = await newTask(h, 'production-data');
+        await evidenceAdd(h.ctx, issue, { kind: 'backup', ref: 'b' });
+        const startedAt = (await stateOf(h.tracker, issue)).evidence[0]!.at;
+        await logPrompt(h, promptRecord({ at: PROMPT_AT }, CANCEL));
+
+        await expect(
+          approve(h.ctx, issue, { action: 'cancel', reason: 'No longer needed', fromPrompt: fromPrompt(CANCEL) }),
+        ).rejects.toThrow(new RegExp(`older than the start of the task \\(${startedAt.replace(/\./g, '\\.')}\\)`));
+
+        await logPrompt(h, promptRecord({ promptId: 'p2', at: '2026-06-02T00:00:00.000Z' }, CANCEL));
+        const state = await approve(h.ctx, issue, {
+          action: 'cancel',
+          reason: 'No longer needed',
+          fromPrompt: fromPrompt(CANCEL, 'p2'),
+        });
+        expect(state).toMatchObject({ status: 'done', outcome: 'cancelled' });
+      });
+
+      it('refuses a prompt written before a reopen, and takes one written after it', async () => {
+        const h = setup();
+        const issue = await pausedFeature(h);
+        await approve(h.ctx, issue, { action: 'cancel', reason: 'Not now', unverified: true });
+        await taskReopen(h.ctx, issue);
+        const { reopenedAt } = await stateOf(h.tracker, issue);
+        expect(reopenedAt).toBeDefined();
+        // Newer than the task's first publish (2026-05-15), older than the reopen (2026-06-01).
+        await logPrompt(h, promptRecord({ at: PROMPT_AT }, CANCEL));
+        const before = await snapshot(h, issue);
+
+        await expect(
+          approve(h.ctx, issue, { action: 'cancel', reason: 'No longer needed', fromPrompt: fromPrompt(CANCEL) }),
+        ).rejects.toThrow(new RegExp(`older than the reopen of the task \\(${reopenedAt!.replace(/\./g, '\\.')}\\)`));
+        expect(await snapshot(h, issue)).toEqual(before);
+
+        await logPrompt(h, promptRecord({ promptId: 'p2', at: '2026-06-02T00:00:00.000Z' }, CANCEL));
+        const state = await approve(h.ctx, issue, {
+          action: 'cancel',
+          reason: 'No longer needed',
+          fromPrompt: fromPrompt(CANCEL, 'p2'),
+        });
+        expect(state).toMatchObject({ status: 'done', outcome: 'cancelled' });
+        expect(state.outcomeApproval?.at).toBe('2026-06-02T00:00:00.000Z');
+      });
+
+      it('refuses when nothing is recorded that could date the task, and points at --comment-url', async () => {
+        const h = setup();
+        const issue = await newTask(h);
+        await logPrompt(h, promptRecord({}, CANCEL));
+        const before = await snapshot(h, issue);
+
+        await expect(
+          approve(h.ctx, issue, { action: 'cancel', reason: 'No longer needed', fromPrompt: fromPrompt(CANCEL) }),
+        ).rejects.toThrow(/nothing is recorded.*--comment-url/s);
+
+        expect(await snapshot(h, issue)).toEqual(before);
+        expect(quoted(h.tracker, issue)).toEqual([]);
+      });
     });
   });
 

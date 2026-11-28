@@ -45,8 +45,10 @@ const isUsable = (record: LoggedPrompt): boolean =>
  *   by `promptNormSha256`, so a trailing newline or CRLF does not matter but a changed word does;
  * - it is the newest record of its session, by position in the log: once the owner writes again, an
  *   earlier prompt can approve nothing;
- * - it is later than `notBefore` (the publish it approves, or the merge), as instants. `undefined`
- *   means nothing to be later than (`cancel`); a date that cannot be read refuses.
+ * - it is later than `notBefore` (what it decides on: the publish, the merge, the start of the task
+ *   or its reopen), as instants; a date that cannot be read refuses. `undefined` means nothing to be
+ *   later than: no caller passes it for a decision that can be old, `cancel` included. `what` names
+ *   `notBefore` in the refusal.
  * `records` are the lines of the prompt log, oldest first; a line that is no record is skipped.
  */
 export function provePrompt(
@@ -54,6 +56,7 @@ export function provePrompt(
   key: string,
   text: string,
   notBefore: string | undefined,
+  what = 'the published revision',
 ): { record: LoggedPrompt } | { refused: string } {
   if (!SAFE_PROMPT_KEY.test(key)) {
     return { refused: 'the prompt key is not valid: use the key from the reminder (letters, digits and . _ : + - only)' };
@@ -86,7 +89,7 @@ export function provePrompt(
 
   if (notBefore !== undefined && !isAfter(record.at, notBefore)) {
     return {
-      refused: `the prompt ${key} (${record.at}) is older than the published revision (${notBefore}); ask the owner to write the approval again`,
+      refused: `the prompt ${key} (${record.at}) is older than ${what} (${notBefore}); ask the owner to write the approval again`,
     };
   }
   return { record };
@@ -98,6 +101,8 @@ export function provePrompt(
  * prefixed `> ` so nothing in it can start a line of the comment, an owner command included. The
  * text goes through the kit's secret scanner first, whole, not only the part that is quoted (a cut
  * must not leave half a token); on a hit the quote is withheld. The allow marker does not excuse a line here.
+ * GitHub still renders markdown inside a quote, so what is quoted is made inert (`inert`): no `@name`
+ * that notifies someone, no HTML (an HTML comment could hide words from the reader of the comment).
  */
 export function quoteForIssue(text: string): string {
   const full = normalizePrompt(text);
@@ -105,9 +110,18 @@ export function quoteForIssue(text: string): string {
   if (scanAddedLines('prompt', lines, []).length > 0) return WITHHELD;
 
   const characters = Array.from(full);
-  const quoted = characters.length > QUOTE_LIMIT ? `${characters.slice(0, QUOTE_LIMIT).join('')}…` : full;
+  const cut = characters.length > QUOTE_LIMIT;
+  const quoted = `${inert(cut ? characters.slice(0, QUOTE_LIMIT).join('') : full)}${cut ? '…' : ''}`;
   return quoted
     .split('\n')
     .map(line => `> ${line}`)
     .join('\n');
 }
+
+/**
+ * `text` as it is shown in a comment without doing anything there. A zero-width joiner after every
+ * `@` ends the login a mention needs (`@acme/team` and `@octocat` notify nobody, and the text reads
+ * the same); `<` becomes `&lt;`, so no tag and no `<!-- -->` survives. Done after the cut, so the
+ * limit counts the owner's characters, not what is added to them.
+ */
+const inert = (text: string): string => text.replace(/@/g, '@\u200D').replace(/</g, '&lt;');

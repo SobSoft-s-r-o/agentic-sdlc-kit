@@ -201,21 +201,59 @@ function assertPromptIsAlone(fromPrompt: boolean, otherSource: boolean): void {
   if (fromPrompt && otherSource) throw new Error(PROMPT_IS_ALONE);
 }
 
+/** What a prompt must be later than to speak for a decision, and what to call it in the refusal. */
+interface PromptFloor {
+  at: string;
+  what: string;
+}
+
+/** The dates among `times`, as given: a missing time or one that is not a date is left out. */
+const dated = (times: readonly (string | undefined)[]): string[] =>
+  times.filter((time): time is string => msOf(time) !== undefined);
+
+/**
+ * The floor of a `cancel` by prompt. The owner can cancel at any time, so no publish speaks for it,
+ * yet a prompt written before the task existed must not be able to cancel it: a session the owner
+ * left days ago still has a newest prompt. The state has no creation stamp, so the task's start is
+ * the earliest time it records (a published stage, evidence, a type change, the result, the merge);
+ * a task reopened since is dated by the reopen if that is later. A stage published again keeps only
+ * its latest time, so the start can only come out late, which makes the floor stricter, never laxer.
+ * `undefined` when the state records no time at all (a task just created): there is nothing to show
+ * a prompt newer than.
+ */
+function cancelFloor(state: TaskState): PromptFloor | undefined {
+  const [started] = dated([
+    ...Object.values(state.stages).map(stage => stage?.publishedAt),
+    ...state.evidence.map(item => item.at),
+    ...(state.typeChanges ?? []).map(change => change.at),
+    state.resultPublishedAt,
+    state.finalMergedAt,
+  ]).sort((a, b) => Date.parse(a) - Date.parse(b));
+  const [reopened] = dated([state.reopenedAt]);
+  if (reopened !== undefined && (started === undefined || msOf(reopened)! >= msOf(started)!)) {
+    return { at: reopened, what: 'the reopen of the task' };
+  }
+  return started === undefined ? undefined : { at: started, what: 'the start of the task' };
+}
+
 /**
  * What a prompt must be later than to speak for `action`: the published stage (`approve`), the
- * published result (`accept`), the merge of the final PR (`ran`). `cancel` answers no publication,
- * so nothing. `undefined` for the others means the thing was never published or merged.
+ * published result (`accept`), the merge of the final PR (`ran`), the start or the last reopen of
+ * the task (`cancel`). `undefined` means there is nothing to date the prompt against: the thing was
+ * never published or merged, or the task has no recorded time.
  */
-function promptNotBefore(state: TaskState, action: ApprovalAction, phase: Phase): string | undefined {
+function promptFloor(state: TaskState, action: ApprovalAction, phase: Phase): PromptFloor | undefined {
+  const floor = (at: string | undefined, what: string): PromptFloor | undefined =>
+    at === undefined ? undefined : { at, what };
   switch (action) {
     case 'approve':
-      return state.stages[phase]?.publishedAt;
+      return floor(state.stages[phase]?.publishedAt, 'the published revision');
     case 'accept':
-      return state.resultPublishedAt;
+      return floor(state.resultPublishedAt, 'the published result');
     case 'ran':
-      return state.finalMergedAt;
+      return floor(state.finalMergedAt, 'the merge of the final PR');
     case 'cancel':
-      return undefined;
+      return cancelFloor(state);
   }
 }
 
@@ -254,16 +292,20 @@ async function approveFromPrompt(
   const { issue, state } = loaded.task;
   // Both are known before anything is read or posted: a refusal leaves no comment behind it.
   if (action === 'cancel' && !reason) throw new Error('cancel needs a reason (--reason <text>)');
-  const notBefore = promptNotBefore(state, action, phase);
-  if (action !== 'cancel' && notBefore === undefined) {
-    throw new ApprovalRefusedError(`nothing is published or merged for #${issue} that a prompt could ${action}`);
+  const floor = promptFloor(state, action, phase);
+  if (floor === undefined) {
+    throw new ApprovalRefusedError(
+      action === 'cancel'
+        ? `nothing is recorded for #${issue} yet that dates the task, so a prompt cannot be shown to be newer than it; record the cancel from the owner's comment (--comment-url) instead`
+        : `nothing is published or merged for #${issue} that a prompt could ${action}`,
+    );
   }
   if (ctx.repoRoot === undefined) {
     throw new ApprovalRefusedError('cannot find the prompt log: run sdlc inside the repository whose prompts these are');
   }
 
   const records = await readJsonLines<LoggedPrompt>(ctx.repoRoot, PROMPTS_FILE);
-  const proof = provePrompt(records, prompt.key, prompt.text, notBefore);
+  const proof = provePrompt(records, prompt.key, prompt.text, floor.at, floor.what);
   if ('refused' in proof) throw new ApprovalRefusedError(proof.refused);
   const { record } = proof;
   const harness = HOOK_HARNESSES.find(known => known === record.harness);

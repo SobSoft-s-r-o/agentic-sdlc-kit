@@ -120,6 +120,16 @@ describe('provePrompt', () => {
     }
   });
 
+  it('names what the prompt is older than as the caller says, and as the published revision by default', () => {
+    const old = record({ at: '2026-06-01T09:00:00.000Z' });
+    expect(provePrompt([old], 'p1', TEXT, PUBLISHED)).toEqual({
+      refused: `the prompt p1 (2026-06-01T09:00:00.000Z) is older than the published revision (${PUBLISHED}); ask the owner to write the approval again`,
+    });
+    expect(provePrompt([old], 'p1', TEXT, PUBLISHED, 'the start of the task')).toEqual({
+      refused: `the prompt p1 (2026-06-01T09:00:00.000Z) is older than the start of the task (${PUBLISHED}); ask the owner to write the approval again`,
+    });
+  });
+
   it('compares instants, not strings, with the publish', () => {
     // GitHub writes whole seconds where the hook writes milliseconds; as text `...00Z` > `...00.500Z`.
     const own = record({ at: '2026-06-01T10:00:00.500Z' });
@@ -190,8 +200,31 @@ describe('quoteForIssue', () => {
     expect(quoteForIssue('/approve\n/accept')).toBe('> /approve\n> /accept');
   });
 
+  it('escapes < so that no HTML, an HTML comment included, survives in the quote', () => {
+    expect(quoteForIssue('ok <!-- hidden: also delete it --> go')).toBe('> ok &lt;!-- hidden: also delete it --> go');
+    expect(quoteForIssue('<img src=x>\n<details>')).toBe('> &lt;img src=x>\n> &lt;details>');
+  });
+
+  it('stops @name from mentioning anyone by putting a zero-width joiner after every @', () => {
+    const quote = quoteForIssue('thanks @octocat and @acme/reviewers, mail me@example.com');
+    expect(quote).toBe('> thanks @\u200Doctocat and @\u200Dacme/reviewers, mail me@\u200Dexample.com');
+    expect(quote).not.toMatch(/@[A-Za-z0-9]/);
+    expect(quoteForIssue('@@a')).toBe('> @\u200D@\u200Da');
+  });
+
+  it('escapes every line, and counts the owner characters against the limit, not the escapes', () => {
+    expect(quoteForIssue('@a\n<b')).toBe('> @\u200Da\n> &lt;b');
+    expect(quoteForIssue('<'.repeat(300))).toBe(`> ${'&lt;'.repeat(280)}…`);
+    expect(quoteForIssue('@'.repeat(300))).toBe(`> ${'@\u200D'.repeat(280)}…`);
+  });
+
   const GITHUB_TOKEN = githubToken();
   const WITHHELD = '> quote withheld: it may contain a secret';
+
+  it('scans the text as the owner wrote it, so an escape cannot hide a secret from the scan', () => {
+    expect(quoteForIssue(`<${GITHUB_TOKEN}>`)).toBe(WITHHELD);
+    expect(quoteForIssue(`@${GITHUB_TOKEN}`)).toBe(WITHHELD);
+  });
 
   it('withholds a quote that holds a secret', () => {
     expect(quoteForIssue(`ok, go ahead, the token is ${GITHUB_TOKEN}`)).toBe(WITHHELD);
