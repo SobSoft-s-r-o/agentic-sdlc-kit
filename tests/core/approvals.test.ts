@@ -69,6 +69,16 @@ describe('parseApprovalCommands', () => {
   it('drops a /cancel without a reason', () => {
     expect(parseApprovalCommands([comment('/cancel', 'owner')], ['owner'])).toHaveLength(0);
   });
+
+  it('counts a command that names an issue as the same command, on whatever task it is read for', () => {
+    const named = comment('/approve 11', 'owner');
+    const other = comment('/accept #7', 'owner');
+    const commands = parseApprovalCommands([named, other], ['owner']);
+    expect(commands.map(c => [c.action, c.comment.id])).toEqual([
+      ['approve', named.id],
+      ['accept', other.id],
+    ]);
+  });
 });
 
 describe('validateCommentApproval', () => {
@@ -76,6 +86,13 @@ describe('validateCommentApproval', () => {
     const c = comment('/approve', 'owner');
     const { approval } = await validateCommentApproval(check({ comment: c }));
     expect(approval).toEqual({ source: 'comment', ref: c.url, by: 'owner', at: AFTER });
+  });
+
+  it('approves with a comment that names an issue, as it did before the issue was read', async () => {
+    const c = comment('/approve 11', 'owner');
+    const { approval, command } = await validateCommentApproval(check({ comment: c }));
+    expect(approval).toEqual({ source: 'comment', ref: c.url, by: 'owner', at: AFTER });
+    expect(command).toEqual({ action: 'approve', issue: 11 });
   });
 
   it('refuses a comment by someone who is not an owner', async () => {
