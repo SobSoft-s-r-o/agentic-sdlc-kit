@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { pendingDecision } from '../../src/core/pendingDecision.js';
 import { applyEvent, newTask } from '../../src/core/stateMachine.js';
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
-import type { Approval, TaskEvent, TaskState, TaskTypeDef } from '../../src/core/types.js';
+import type { Approval, Phase, TaskEvent, TaskState, TaskTypeDef } from '../../src/core/types.js';
 
 /** ISO timestamp `n` seconds after a fixed origin; lets tests state ordering explicitly. */
 const ts = (n: number): string => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();
@@ -26,6 +26,9 @@ const taskAfter = (typeId: string, ...steps: Array<[TaskEvent, number]>): { stat
   const start = newTask({ issue: 7, type, summary: 'Do the thing', now: ts(0) });
   return { state: steps.reduce((state, [event, at]) => applyEvent(state, event, type, ts(at)), start), type };
 };
+
+/** The phase whose publication publishes the result of a task that ends on acceptance. */
+const resultPhase = (type: TaskTypeDef): Phase => type.phases[type.phases.indexOf('delivery') - 1];
 
 const decision = ({ state, type }: { state: TaskState; type: TaskTypeDef }) => pendingDecision(state, type);
 
@@ -152,14 +155,104 @@ describe('pendingDecision', () => {
       expect(decision(asked)).toBe('approve');
     });
 
-    it('is not pending for an owner-acceptance task that still works on its result', () => {
+    it.each(['analysis', 'spike'])(
+      'is pending for %s with a published result, though the task never paused for it',
+      typeId => {
+        const phase = resultPhase(typeDef(typeId));
+        const published = taskAfter(
+          typeId,
+          [{ kind: 'phase_started', phase }, 1],
+          [{ kind: 'stage_published', phase, needsApproval: false }, 2],
+        );
+        expect(published.state).toMatchObject({ status: 'in_progress', waitingOn: 'agent' });
+        expect(published.state.resultPublishedAt).toBeDefined();
+        expect(decision(published)).toBe('accept');
+      },
+    );
+
+    it('is not pending for an owner-acceptance task before its result is published', () => {
       const working = taskAfter(
         'analysis',
         [{ kind: 'phase_started', phase: 'analysis' }, 1],
-        [{ kind: 'stage_published', phase: 'analysis', needsApproval: false }, 2],
+        [{ kind: 'checkpoint', waitingOn: 'owner' }, 2],
       );
-      expect(working.state.resultPublishedAt).toBeDefined();
+      expect(working.state.resultPublishedAt).toBeUndefined();
       expect(decision(working)).toBeUndefined();
+    });
+
+    it('is not pending once the owner accepted the result', () => {
+      const accepted = taskAfter(
+        'analysis',
+        [{ kind: 'phase_started', phase: 'analysis' }, 1],
+        [{ kind: 'stage_published', phase: 'analysis', needsApproval: false }, 2],
+        [{ kind: 'accepted', approval: approval(ts(3)) }, 3],
+      );
+      expect(decision(accepted)).toBeUndefined();
+    });
+
+    describe('after a reopen', () => {
+      /** A task whose result was published and which was then cancelled and reopened (the result stays). */
+      const reopened = (typeId: string) => {
+        const phase = resultPhase(typeDef(typeId));
+        return taskAfter(
+          typeId,
+          [{ kind: 'phase_started', phase }, 1],
+          [{ kind: 'stage_published', phase, needsApproval: false }, 2],
+          [{ kind: 'cancelled', reason: 'dropped', approval: approval(ts(3)) }, 3],
+          [{ kind: 'reopened' }, 4],
+        );
+      };
+
+      it.each(['analysis', 'artifact'])('ignores the result of a %s task published before the reopen', typeId => {
+        const task = reopened(typeId);
+        expect(task.state.resultPublishedAt).toBe(ts(2));
+        expect(task.state.reopenedAt).toBe(ts(4));
+        expect(decision(task)).toBeUndefined();
+      });
+
+      it('is approve for a stage paused for approval, not the result from before the reopen', () => {
+        const { state, type } = reopened('analysis');
+        const event: TaskEvent = { kind: 'stage_published', phase: 'intake', needsApproval: true };
+        const paused = applyEvent(state, event, type, ts(5));
+        expect(paused.status).toBe('paused');
+        expect(pendingDecision(paused, type)).toBe('approve');
+      });
+
+      it.each(['analysis', 'artifact'])('is pending for a %s result published after the reopen', typeId => {
+        const { state, type } = reopened(typeId);
+        const phase = resultPhase(type);
+        const published = applyEvent(state, { kind: 'stage_published', phase, needsApproval: false }, type, ts(5));
+        expect(published.resultPublishedAt).toBe(ts(5));
+        expect(pendingDecision(published, type)).toBe('accept');
+      });
+
+      it('ignores a result published in the very instant of the reopen', () => {
+        const { state, type } = reopened('analysis');
+        expect(pendingDecision({ ...state, resultPublishedAt: state.reopenedAt }, type)).toBeUndefined();
+      });
+
+      it('is pending for an owner-acceptance task merged after the reopen', () => {
+        const { state, type } = reopened('analysis');
+        const merged = [
+          { kind: 'review_handoff', pr: 3, scope: 'final', targets: [] },
+          { kind: 'pr_merged', pr: 3, scope: 'final', mergeSha: 'abc' },
+        ].reduce((current, event, i) => applyEvent(current, event as TaskEvent, type, ts(5 + i)), state);
+        expect(merged).toMatchObject({ status: 'paused', waitingOn: 'owner' });
+        expect(pendingDecision(merged, type)).toBe('accept');
+      });
+
+      it('has no result to accept for a completed task that was reopened', () => {
+        const type = typeDef('analysis');
+        const done = taskAfter(
+          'analysis',
+          [{ kind: 'phase_started', phase: 'analysis' }, 1],
+          [{ kind: 'stage_published', phase: 'analysis', needsApproval: false }, 2],
+          [{ kind: 'accepted', approval: approval(ts(3)) }, 3],
+          [{ kind: 'reopened' }, 4],
+        );
+        expect(done.state.resultPublishedAt).toBeUndefined();
+        expect(pendingDecision(done.state, type)).toBeUndefined();
+      });
     });
 
     it('is pending for a merge-or-acceptance task with a published result and no acceptance', () => {
