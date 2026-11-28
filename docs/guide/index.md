@@ -34,6 +34,15 @@ Coding agents are fast. They are also easy to lose track of:
 3. **You hold the gates.** Phases before implementation need your `/approve`; merging and deploying are yours. See [Control and safety](control-and-safety.md).
 4. **Hooks referee the agent's session.** Before every tool call the kit checks the rules. In `observe` mode it warns, in `enforce` mode it blocks, and either way it records the breach on the task. Git hooks block secrets in every mode.
 
+## Words used in this guide
+
+- **Harness**: the coding agent's program, such as Claude Code, Codex or Gemini CLI. The kit installs instructions and hooks into it.
+- **Owner**: you, a GitHub login listed under `owners`. Only owners approve, accept, merge and deploy.
+- **Phase**: one step of a task's route, such as brainstorming, planning or review.
+- **Worktree**: a separate checkout of the repository for one task, on its own branch `task/<issue>-<slug>`, so tasks never mix.
+- **Gap**: a rule the agent broke, recorded on the task by the hooks.
+- **Reconcile**: the command that applies merges, owner comments and deployments to the task and the board.
+
 ## Who it is for
 
 - Teams and solo developers who let Claude Code, OpenAI Codex, Gemini CLI or another `AGENTS.md`-aware agent write real code in a GitHub repository.

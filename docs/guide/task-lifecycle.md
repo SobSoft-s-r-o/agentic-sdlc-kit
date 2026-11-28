@@ -87,7 +87,7 @@ You deploy, or confirm the deploy in the current turn. Then the deployment is re
 
 With `deploy.via: actions`, a successful deployment of your own workflow is picked up by the reconcile workflow instead.
 
-![The closed issue: board moves to In review, then Awaiting deployment, then the "Delivered" report](../images/task-lifecycle-07-delivered-issue.png)
+![The issue timeline: the card moved to In review, then Awaiting deployment, then the Delivered report; the issue is Done](../images/task-lifecycle-07-delivered-issue.png)
 
 Finally `worktree finish 3`, run from the main checkout, removes the task's worktree and branch. It never forces anything. It refuses while there are uncommitted changes, an ignored `.env` file, no merged PR, or when you run it from inside the worktree.
 

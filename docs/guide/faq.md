@@ -110,3 +110,5 @@ No. Launching `claude`, `codex`, `gemini`, `aider` and the like is a rule breach
 ## About this guide
 
 The guide lives in the kit's repository under `docs/guide/` and is copied to the GitHub wiki for each release. If the two differ, the repository is current.
+
+Back to [Overview](index.md)

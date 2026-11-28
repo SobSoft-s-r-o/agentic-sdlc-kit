@@ -39,6 +39,8 @@ Open a card to see the issue, the state comment and the fields side by side:
 
 ![A card's side panel: the state JSON and the fields Phase, Task type, Waiting on, Summary](../images/board-05-item-fields.png)
 
+The "Backlog" pill in the panel header is GitHub's own issue field, not one the kit sets; the kit's status is the **Status** field.
+
 ## Views
 
 | View | Layout | Shows |

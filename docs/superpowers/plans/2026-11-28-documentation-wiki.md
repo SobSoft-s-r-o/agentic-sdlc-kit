@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-28-documentation-wiki-design.md`
 
+> **Superseded 2026-11-28:** at the owner's request the demo used the single account `lubo08` for both roles, in `observe` mode with `--unverified` approvals, and switched to `enforce` only to capture a block. The separate agent account (`GH_CONFIG_DIR`, org invite) and the enforce-mode demo described below were not used.
+
 ## Global Constraints
 
 - English; plain, short sentences; every claim checked against `src/` or a real run.
