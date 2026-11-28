@@ -79,7 +79,8 @@ import { DeadlineError, deadlineOf, isMissingTaskError, oneLine, type Deadline }
  * a subagent. The command's task is the issue it names, else the task of the branch, else the one
  * task that waits for an owner decision (`pendingDecision`), found with one scan of the board. A
  * human prompt that is no owner command gets a reminder line for each decision that waits instead.
- * Every tracker call of these two events runs under the one shared deadline.
+ * Every tracker call of these two events runs under the one shared deadline; finding the waiting
+ * task of a prompt has `SLOW_EVENT_DEADLINE_MS` of it, so the rest is left for writing the approval.
  */
 
 /** Everything the hook touches outside its own process; the real one is built in `cli.ts`. */
@@ -552,6 +553,9 @@ const NO_SUCH_TASK_FOR_APPROVAL = (issue: number): string =>
 /** A command whose task number cannot be read (`/approve 11a`): it is for no task, and never falls back to one. */
 const UNREADABLE_ISSUE = (action: ApprovalAction): string =>
   `sdlc: could not read the task number; write it as /${action} 11.`;
+/** The board did not answer within its deadline, so the task of an unnamed command is not known: nothing is recorded. */
+const BOARD_TOO_SLOW = (action: ApprovalAction): string =>
+  `sdlc: could not determine the task in time (the board did not answer); the approval was not recorded. Name the task, as in /${action} 11.`;
 const BARE_CANCEL = 'sdlc: approval not recorded: /cancel needs a reason on the same line, as in "/cancel no longer needed".';
 const READ_ONLY_APPROVAL = 'sdlc: read-only run; the approval was not recorded.';
 const GITHUB_UNREACHABLE = 'sdlc: could not reach GitHub; approval not recorded, ask again or approve by comment';
@@ -598,25 +602,32 @@ function waitingOf({ issue, state }: TrackedTask, types: TypeRegistry): WaitingD
  * The decisions the owner owes, by issue. A task branch names its task, and resolution stops there:
  * that task's decision, or none when it waits for nothing (or has no state comment); the board is
  * not read for it. Off a task branch, every task on the board that has one: one `scanTasks` (the
- * open tasks and the ones closed today), under the deadline of the hook. A read that fails is the
- * caller's to handle.
+ * open tasks and the ones closed today). Either read runs under `SLOW_EVENT_DEADLINE_MS`, and never
+ * past the deadline of the hook (`Deadline.within`): the prompt's longer deadline is for writing an
+ * approval, not for finding the task. A read that fails or times out is the caller's to handle.
  */
-async function waitingDecisions(env: HookEnv, tracker: Tracker): Promise<WaitingDecision[]> {
+async function waitingDecisions(env: HookEnv): Promise<WaitingDecision[]> {
   const types = typeRegistry(env.cfg);
   const { issue } = env.checkout;
-  if (issue !== undefined) {
-    try {
-      const own = waitingOf(await tracker.getTask(issue), types);
-      return own === undefined ? [] : [own];
-    } catch (error) {
-      if (isMissingTaskError(error)) return [];
-      throw error;
+  const boardDeadline = env.deadline.within(SLOW_EVENT_DEADLINE_MS);
+  const tracker = boundedTracker(env.ctx.makeTracker(env.cfg, env.checkout.root), boardDeadline);
+  try {
+    if (issue !== undefined) {
+      try {
+        const own = waitingOf(await tracker.getTask(issue), types);
+        return own === undefined ? [] : [own];
+      } catch (error) {
+        if (isMissingTaskError(error)) return [];
+        throw error;
+      }
     }
+    const { tracked } = await tracker.scanTasks({ closedSince: env.ctx.now().slice(0, 10) });
+    return tracked
+      .flatMap(task => waitingOf(task, types) ?? [])
+      .sort((a, b) => a.issue - b.issue);
+  } finally {
+    boardDeadline.stop();
   }
-  const { tracked } = await tracker.scanTasks({ closedSince: env.ctx.now().slice(0, 10) });
-  return tracked
-    .flatMap(task => waitingOf(task, types) ?? [])
-    .sort((a, b) => a.issue - b.issue);
 }
 
 const notRecordedLine = (error: unknown): string =>
@@ -644,7 +655,13 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
   try {
     const ctx = commandContextOf(env);
     if (issue === undefined) {
-      const waiting = await waitingDecisions(env, ctx.tracker);
+      let waiting: WaitingDecision[];
+      try {
+        waiting = await waitingDecisions(env);
+      } catch (error) {
+        if (timedOut(error)) return BOARD_TOO_SLOW(action);
+        throw error;
+      }
       if (waiting.length > 1) return severalWaiting(waiting);
       issue = waiting[0]?.issue;
       if (issue === undefined) return NO_TASK_FOR_APPROVAL;
@@ -713,7 +730,7 @@ async function promptReminder(env: HookEnv, record: LoggedPrompt): Promise<strin
   const key = record.promptId ?? record.at;
   if (!SAFE_PROMPT_KEY.test(key)) return [];
   try {
-    const waiting = await waitingDecisions(env, commandContextOf(env).tracker);
+    const waiting = await waitingDecisions(env);
     return waiting.map(decision => decisionReminder(decision, key));
   } catch {
     return [];

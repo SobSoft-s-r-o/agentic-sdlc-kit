@@ -2190,18 +2190,144 @@ describe('runHook prompt: the waiting task off a task branch', () => {
     expect(tracker.writes).toBe(0);
   });
 
-  it('says it could not reach GitHub when the scan outlives the deadline, and records nothing', async () => {
+  const BOARD_TOO_SLOW = 'sdlc: could not determine the task in time (the board did not answer); the approval was not recorded. Name the task, as in /approve 11.';
+
+  it('says the task could not be determined when the scan outlives the deadline, and records nothing', async () => {
     tracker.seedTask(publishedPlan(11));
     vi.spyOn(tracker, 'scanTasks').mockReturnValue(new Promise(() => undefined));
     const exit = vi.fn();
 
     const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE), deadlineMs: 50, exit });
 
-    expect(contextLines(result.stdout)).toEqual([
-      'sdlc: could not reach GitHub; approval not recorded, ask again or approve by comment',
-    ]);
+    expect(contextLines(result.stdout)).toEqual([BOARD_TOO_SLOW]);
     expect(exit).toHaveBeenCalledWith(0);
     expect(tracker.writes).toBe(0);
+  });
+
+  describe('the board read has its own 6 s deadline (fake timers)', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /**
+     * A read that never answers, and a promise of its first call. `vi.waitFor` would advance the fake clock while it
+     * polls, so the tests wait for the call itself before they move the clock.
+     */
+    const hangingRead = (): { read: () => Promise<never>; called: Promise<void> } => {
+      let calledBack!: () => void;
+      const called = new Promise<void>(resolve => (calledBack = resolve));
+      return {
+        read: () => {
+          calledBack();
+          return new Promise<never>(() => undefined);
+        },
+        called,
+      };
+    };
+
+    it('gives up on a scan after SLOW_EVENT_DEADLINE_MS, well within the prompt deadline, and records nothing', async () => {
+      tracker.seedTask(publishedPlan(11));
+      const hanging = hangingRead();
+      vi.spyOn(tracker, 'scanTasks').mockImplementation(hanging.read);
+      const exit = vi.fn();
+      let answered = false;
+
+      const pending = run('claude', 'prompt', { stdin: claudePrompt(APPROVE), exit }).finally(() => (answered = true));
+      await hanging.called;
+      await vi.advanceTimersByTimeAsync(SLOW_EVENT_DEADLINE_MS - 1);
+      expect(answered).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const result = await pending;
+
+      expect(SLOW_EVENT_DEADLINE_MS).toBeLessThan(PROMPT_DEADLINE_MS);
+      expect(contextLines(result.stdout)).toEqual([BOARD_TOO_SLOW]);
+      expect(exit).toHaveBeenCalledWith(0);
+      expect(tracker.writes).toBe(0);
+    });
+
+    it('cuts the scan at what is left of the event deadline when that is shorter', async () => {
+      tracker.seedTask(publishedPlan(11));
+      const hanging = hangingRead();
+      vi.spyOn(tracker, 'scanTasks').mockImplementation(hanging.read);
+      let answered = false;
+
+      const pending = run('claude', 'prompt', { stdin: claudePrompt(APPROVE), deadlineMs: 2_000, exit: vi.fn() }).finally(
+        () => (answered = true),
+      );
+      await hanging.called;
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(answered).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const result = await pending;
+
+      expect(answered).toBe(true);
+      expect(contextLines(result.stdout)).toEqual([BOARD_TOO_SLOW]);
+      expect(tracker.writes).toBe(0);
+    });
+
+    it('keeps the prompt deadline for the approval: a 5 s scan, then an 8 s task read, still records it', async () => {
+      tracker.seedTask(publishedPlan(11));
+      const scanTasks = tracker.scanTasks.bind(tracker);
+      const getTask = tracker.getTask.bind(tracker);
+      const scan = vi
+        .spyOn(tracker, 'scanTasks')
+        .mockImplementationOnce(options => new Promise(resolve => setTimeout(() => resolve(scanTasks(options)), 5_000)));
+      const read = vi
+        .spyOn(tracker, 'getTask')
+        .mockImplementationOnce(issue => new Promise(resolve => setTimeout(() => resolve(getTask(issue)), 8_000)));
+      const exit = vi.fn();
+
+      const pending = run('claude', 'prompt', { stdin: claudePrompt(APPROVE), exit });
+      await vi.waitFor(() => expect(scan).toHaveBeenCalled());
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => expect(read).toHaveBeenCalled());
+      await vi.advanceTimersByTimeAsync(8_000);
+      const result = await pending;
+
+      expect(contextLines(result.stdout)).toEqual(["sdlc: recorded the owner's approve for #11 (planning) from this prompt."]);
+      expect((await stateOf(11)).stages.planning?.approval).toMatchObject({ source: 'prompt' });
+      expect(exit).not.toHaveBeenCalled();
+    });
+
+    it('gives no reminder when the board does not answer in 6 s, off a task branch', async () => {
+      tracker.seedTask(publishedPlan(11));
+      const hanging = hangingRead();
+      vi.spyOn(tracker, 'scanTasks').mockImplementation(hanging.read);
+      const exit = vi.fn();
+      let answered = false;
+
+      const pending = run('claude', 'prompt', { stdin: claudePrompt('ok, go ahead'), exit }).finally(() => (answered = true));
+      await hanging.called;
+      await vi.advanceTimersByTimeAsync(SLOW_EVENT_DEADLINE_MS - 1);
+      expect(answered).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const result = await pending;
+
+      expect(result.stdout).toBe('');
+      expect(exit).toHaveBeenCalledWith(0);
+    });
+
+    it('gives no reminder when the task of the branch is not read in 6 s', async () => {
+      taskBranch('task/5-x');
+      tracker.seedTask(publishedPlan(5));
+      const hanging = hangingRead();
+      vi.spyOn(tracker, 'getTask').mockImplementation(hanging.read);
+      let answered = false;
+
+      const pending = run('claude', 'prompt', { stdin: claudePrompt('ok, go ahead'), exit: vi.fn() }).finally(
+        () => (answered = true),
+      );
+      await hanging.called;
+      await vi.advanceTimersByTimeAsync(SLOW_EVENT_DEADLINE_MS - 1);
+      expect(answered).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const result = await pending;
+
+      expect(result.stdout).toBe('');
+    });
   });
 
   it('names the failure of a scan that fails, and records nothing', async () => {

@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  DeadlineError,
+  deadlineOf,
   decidePreCommit,
   decidePrePush,
   describeCheckout,
@@ -1418,5 +1420,59 @@ describe('registerGitHookCommand', () => {
     await program(h).parseAsync(['githook', 'pre-commit'], { from: 'user' });
 
     expect(process.exitCode).toBe(0);
+  });
+});
+
+describe('deadlineOf', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const never = (): Promise<never> => new Promise<never>(() => undefined);
+
+  it('within: a shorter deadline abandons its call at its own time and marks the outer one abandoned', async () => {
+    const outer = deadlineOf(20_000);
+    const inner = outer.within(6_000);
+    const call = inner.run(never);
+    const outcome = call.then(
+      () => 'resolved',
+      (error: unknown) => (error instanceof DeadlineError ? 'timed out' : 'other'),
+    );
+
+    await vi.advanceTimersByTimeAsync(5_999);
+    expect(inner.abandoned).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await outcome).toBe('timed out');
+    expect(inner.abandoned).toBe(true);
+    expect(outer.abandoned).toBe(true);
+    inner.stop();
+    outer.stop();
+  });
+
+  it('within: never outlasts the outer deadline, and lets a call that finishes in time through', async () => {
+    const outer = deadlineOf(2_000);
+    await outer.run(async () => 'started');
+    const inner = outer.within(6_000);
+    await expect(inner.run(async () => 'fast')).resolves.toBe('fast');
+
+    const slow = inner.run(never).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await slow).toBeInstanceOf(DeadlineError);
+    expect(outer.abandoned).toBe(true);
+    inner.stop();
+    outer.stop();
+  });
+
+  it('within: an outer deadline is not abandoned when the inner calls all finished', async () => {
+    const outer = deadlineOf(20_000);
+    const inner = outer.within(6_000);
+    await inner.run(async () => 1);
+    inner.stop();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(outer.abandoned).toBe(false);
+    outer.stop();
   });
 });
