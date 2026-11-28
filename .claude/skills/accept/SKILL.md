@@ -4,7 +4,7 @@ description: "Owner command: accept the published result of a task that ends on 
 disable-model-invocation: true
 argument-hint: "[issue]"
 ---
-# /accept
+/accept $ARGUMENTS
 
 The owner accepts the published result of a task that ends on acceptance. `/accept 11` names task 11; without a number the task of this session is meant.
 

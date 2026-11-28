@@ -4,7 +4,7 @@ description: "{{command.description}}"
 disable-model-invocation: true
 argument-hint: "{{command.argumentHint}}"
 ---
-# /{{command.name}}
+/{{command.name}} $ARGUMENTS
 
 {{command.summary}}
 

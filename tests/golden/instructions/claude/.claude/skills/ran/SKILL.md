@@ -4,7 +4,7 @@ description: "Owner command: confirm that you ran the script of a production-dat
 disable-model-invocation: true
 argument-hint: "[issue]"
 ---
-# /ran
+/ran $ARGUMENTS
 
 The owner confirms they ran the script of a production-data task. `/ran 11` names task 11; without a number the task of this session is meant.
 

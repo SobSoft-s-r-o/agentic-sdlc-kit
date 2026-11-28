@@ -1,6 +1,6 @@
 description = "Owner command: accept the published result of a task that ends on your acceptance. Name the task with /accept 11."
 prompt = """
-# /accept
+/accept {{args}}
 
 The owner accepts the published result of a task that ends on acceptance. `/accept 11` names task 11; without a number the task of this session is meant.
 

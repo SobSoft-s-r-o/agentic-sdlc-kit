@@ -268,6 +268,12 @@ const OWNER_COMMANDS: readonly OwnerCommandDef[] = [
   },
 ];
 
+/**
+ * The first line of an owner command's skill body: the command and Claude Code's `$ARGUMENTS`. If the harness hands the
+ * prompt hook the expanded skill instead of the typed line, its first line is still the owner's command line.
+ */
+const CLAUDE_COMMAND_LINE = /^\/[a-z]+ \$ARGUMENTS$/m;
+
 /** `.claude/skills/<name>/SKILL.md` for Claude Code, `.gemini/commands/<name>.toml` for Gemini, nothing for the rest. */
 function renderOwnerCommands(harness: Harness, data: RenderData): Change[] {
   if (harness !== 'claude' && harness !== 'gemini') return [];
@@ -278,10 +284,13 @@ function renderOwnerCommands(harness: Harness, data: RenderData): Change[] {
       'owner-commands/command.md',
     );
     if (harness === 'claude') return { kind: 'file', path: `.claude/skills/${def.name}/SKILL.md`, content: markdown };
-    // The prompt is the body of the skill, so both harnesses tell the agent the same thing.
+    // The prompt is the body of the skill, so both harnesses tell the agent the same thing; only the first line, the
+    // command itself, takes the arguments in Gemini's form. Gemini puts `{{args}}` in raw, so the prompt hook reads the
+    // same command line whether it sees what the owner typed or the expanded prompt.
+    const body = parseFrontMatter(markdown).body.replace(CLAUDE_COMMAND_LINE, `/${def.name} {{args}}`);
     const command = {
       descriptionToml: tomlString(def.description),
-      promptToml: tomlMultilineString(parseFrontMatter(markdown).body),
+      promptToml: tomlMultilineString(body),
     };
     return {
       kind: 'file',

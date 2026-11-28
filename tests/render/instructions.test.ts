@@ -289,7 +289,9 @@ describe('renderInstructions: files and paths', () => {
     for (const cfg of [full(), minimal()]) {
       for (const harness of HARNESSES) {
         for (const change of changesFor(cfg, harness)) {
-          const content = (change as { content: string }).content;
+          // A Gemini owner command keeps its one `{{args}}` for Gemini (see the owner command tests); nothing else does.
+          const geminiCommand = change.path.startsWith('.gemini/commands/');
+          const content = (change as { content: string }).content.replace(geminiCommand ? '{{args}}' : '', '');
           expect(content).not.toMatch(/\{\{|\}\}/);
           expect(content).not.toContain('\r');
           expect(content).not.toContain('<!-- sdlc:');
@@ -346,9 +348,39 @@ describe('renderInstructions: owner commands', () => {
     const change = claudeCommands().find(c => c.path === `.claude/skills/${name}/SKILL.md`)!;
     const { body } = parseFrontMatter(change.content);
     expect(change.content).not.toMatch(SHELL_INJECTION);
-    expect(change.content).not.toMatch(/\{\{|\}\}|\$ARGUMENTS|\$\{/);
     expect(body).not.toMatch(/\bsdlc\s+(approve|accept|ran|cancel|stage|task|review)\b/);
     expect(body).not.toMatch(/(^|[.!?]\s+)(Record|Run|Execute|Post)\b/m);
+  });
+
+  it.each(OWNER_COMMANDS)('claude: the body of /%s starts with the command line, so the hook reads the expanded skill too', name => {
+    const change = claudeCommands().find(c => c.path === `.claude/skills/${name}/SKILL.md`)!;
+    const { body } = parseFrontMatter(change.content);
+    expect(body.split('\n')[0]).toBe(`/${name} $ARGUMENTS`);
+  });
+
+  it.each(OWNER_COMMANDS)('gemini: the prompt of /%s starts with the command line and {{args}}, then the body of the Claude skill', name => {
+    const gemini = geminiCommands().find(c => c.path === `.gemini/commands/${name}.toml`)!;
+    const { prompt } = parseToml(gemini.content) as { prompt: string };
+    const claude = claudeCommands().find(c => c.path === `.claude/skills/${name}/SKILL.md`)!;
+    const { body } = parseFrontMatter(claude.content);
+    const [first, ...rest] = prompt.split('\n');
+    expect(first).toBe(`/${name} {{args}}`);
+    expect(rest).toEqual(body.split('\n').slice(1));
+  });
+
+  it.each(OWNER_COMMANDS)('/%s carries no expansion but the one argument placeholder of each harness', name => {
+    const claude = claudeCommands().find(c => c.path === `.claude/skills/${name}/SKILL.md`)!.content;
+    const gemini = geminiCommands().find(c => c.path === `.gemini/commands/${name}.toml`)!.content;
+    const count = (text: string, part: string): number => text.split(part).length - 1;
+    expect(count(claude, '$ARGUMENTS')).toBe(1);
+    expect(count(gemini, '{{args}}')).toBe(1);
+    // With the one placeholder taken out, nothing in either expands: no shell, no file, no other argument.
+    for (const text of [claude.replace('$ARGUMENTS', ''), gemini.replace('{{args}}', '')]) {
+      for (const expansion of ['!{', '!`', '@{', '{{', '}}', '$ARGUMENTS', '${']) {
+        expect(text, expansion).not.toContain(expansion);
+      }
+      expect(text).not.toMatch(/\$\d|\$[A-Z_]{3,}/);
+    }
   });
 
   it('gemini: one TOML command per owner command, in .gemini/commands', () => {
@@ -367,10 +399,9 @@ describe('renderInstructions: owner commands', () => {
     const claude = claudeCommands().find(c => c.path === `.claude/skills/${name}/SKILL.md`)!;
     const { data, body } = parseFrontMatter(claude.content);
     expect(parsed.description).toBe(data.description);
-    expect(parsed.prompt).toBe(body);
+    expect(parsed.prompt.split('\n').slice(1)).toEqual(body.split('\n').slice(1));
     expect(parsed.prompt).toContain(HOOK_ROLE);
     expect(gemini!.content).not.toMatch(SHELL_INJECTION);
-    expect(gemini!.content).not.toMatch(/\{\{|\}\}/);
   });
 
   it.each(['codex', 'agents-md'] as const)('%s: no owner command files', harness => {

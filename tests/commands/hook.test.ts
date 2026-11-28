@@ -25,6 +25,8 @@ import { GhError } from '../../src/github/gh.js';
 import { createGitRunner, type GitRunner } from '../../src/install/provision.js';
 import type { HookEventName, HookHarness } from '../../src/hooks/types.js';
 import { NoStateCommentError } from '../../src/tracker/types.js';
+import { parseFrontMatter } from '../../src/render/frontMatter.js';
+import { renderData, renderInstructions } from '../../src/render/instructions.js';
 import { CASE_INSENSITIVE_FS, recased } from '../support/caseFs.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 import { createTestRepo, type TestRepo } from '../support/gitRepo.js';
@@ -1812,6 +1814,55 @@ describe('runHook prompt: owner approvals', () => {
         source: 'prompt',
         ref: promptRef('gemini', 'g1', undefined, 'approve-planning', '/approve'),
       });
+    });
+
+    /** The text of the rendered owner command `name` for `harness`, as the harness expands it with `args`. */
+    const expandedCommand = (harness: 'claude' | 'gemini', name: string, args: string): string => {
+      const changes = renderInstructions(base, harness, renderData(base));
+      if (harness === 'claude') {
+        const skill = changes.find(c => c.path === `.claude/skills/${name}/SKILL.md`);
+        if (skill?.kind !== 'file') throw new Error(`no skill ${name}`);
+        return parseFrontMatter(skill.content).body.replace('$ARGUMENTS', args);
+      }
+      const command = changes.find(c => c.path === `.gemini/commands/${name}.toml`);
+      if (command?.kind !== 'file') throw new Error(`no command ${name}`);
+      const prompt = /^prompt = """\n([\s\S]*?)"""$/m.exec(command.content)?.[1];
+      // The prompt has no TOML escapes, so its text is the prompt Gemini reads; Gemini puts the arguments in raw.
+      if (prompt === undefined || prompt.includes('\\')) throw new Error(`cannot read the prompt of ${name}`);
+      return prompt.replace('{{args}}', args);
+    };
+
+    it.each([
+      ['claude', { session_id: 's1', prompt_id: 'p9' }],
+      ['gemini', { session_id: 'g1' }],
+    ] as const)('%s: records the decision from the expanded command text, as from the typed line', async (harness, ids) => {
+      tracker.seedTask(publishedPlan());
+      tracker.seedTask(publishedPlan(11));
+
+      const expanded = expandedCommand(harness, 'approve', '11 thanks');
+      expect(expanded.split('\n')[0]).toBe('/approve 11 thanks');
+      const result = await run(harness, 'prompt', { stdin: JSON.stringify({ ...ids, cwd: repo.root, prompt: expanded }) });
+
+      expect(contextLines(result.stdout)).toEqual(["sdlc: recorded the owner's approve for #11 (planning) from this prompt."]);
+      expect((await stateOf(11)).stages.planning?.approval).toMatchObject({ source: 'prompt' });
+      expect((await stateOf()).stages.planning?.approval).toBeUndefined();
+    });
+
+    it.each(['claude', 'gemini'] as const)('%s: reads the expanded /cancel with its reason, and a bare one as a cancel without a reason', async harness => {
+      tracker.seedTask(publishedPlan());
+
+      const bare = await run(harness, 'prompt', {
+        stdin: JSON.stringify({ session_id: 'x1', cwd: repo.root, prompt: expandedCommand(harness, 'cancel', '') }),
+      });
+      expect(contextLines(bare.stdout)).toEqual([
+        'sdlc: approval not recorded: /cancel needs a reason on the same line, as in "/cancel no longer needed".',
+      ]);
+      expect(tracker.writes).toBe(0);
+
+      const withReason = await run(harness, 'prompt', {
+        stdin: JSON.stringify({ session_id: 'x2', cwd: repo.root, prompt: expandedCommand(harness, 'cancel', 'superseded') }),
+      });
+      expect(contextLines(withReason.stdout)).toEqual(["sdlc: recorded the owner's cancel for #5 from this prompt."]);
     });
   });
 

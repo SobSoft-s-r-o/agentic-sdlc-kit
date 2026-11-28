@@ -4,7 +4,7 @@ description: "Owner command: approve the result a task is waiting on, such as it
 disable-model-invocation: true
 argument-hint: "[issue]"
 ---
-# /approve
+/approve $ARGUMENTS
 
 The owner approves the result the task published and is waiting on. `/approve 11` names task 11; without a number the task of this session is meant.
 

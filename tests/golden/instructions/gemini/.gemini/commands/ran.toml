@@ -1,6 +1,6 @@
 description = "Owner command: confirm that you ran the script of a production-data task yourself. Name the task with /ran 11."
 prompt = """
-# /ran
+/ran {{args}}
 
 The owner confirms they ran the script of a production-data task. `/ran 11` names task 11; without a number the task of this session is meant.
 

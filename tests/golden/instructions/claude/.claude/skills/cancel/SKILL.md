@@ -4,7 +4,7 @@ description: "Owner command: cancel the task of this session. Write the reason o
 disable-model-invocation: true
 argument-hint: "<reason>"
 ---
-# /cancel
+/cancel $ARGUMENTS
 
 The owner cancels the task of this session. The rest of the line is the reason, as in `/cancel superseded by the new design`.
 
