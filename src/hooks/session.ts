@@ -71,6 +71,21 @@ export function pendingActions(result: ReconcileResult): number | undefined {
 export const promptSha256 = (prompt: string): string => createHash('sha256').update(prompt).digest('hex');
 
 /**
+ * A prompt as it is compared, not as it was typed: CRLF and CR become LF, each line loses its
+ * trailing whitespace, and the whole text loses the whitespace around it. A heredoc's trailing
+ * newline or an editor's padding then does not change it; the spaces inside a line stay.
+ */
+export function normalizePrompt(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .replace(/[^\S\n]+$/gm, '')
+    .trim();
+}
+
+/** The full hex SHA-256 of the normalised prompt: what a prompt text given back later is checked against. */
+export const promptNormSha256 = (text: string): string => promptSha256(normalizePrompt(text));
+
+/**
  * The `ref` of an approval recorded from a prompt: it names the harness, the session, a key that
  * tells this prompt from the others of the session, and the first 16 hex digits of the prompt's
  * hash. The key is the harness's own id of the prompt (`promptId`: Claude's `prompt_id`, Codex's

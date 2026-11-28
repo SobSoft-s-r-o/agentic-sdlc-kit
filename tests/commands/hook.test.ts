@@ -1397,9 +1397,10 @@ describe('runHook prompt: the prompt record', () => {
         promptId: 'p1',
         issue: 5,
         sha256: createHash('sha256').update('please continue').digest('hex'),
+        normSha256: createHash('sha256').update('please continue').digest('hex'),
       },
     ]);
-    expect(Object.keys(lines[0] as object)).toEqual(['at', 'harness', 'sessionId', 'promptId', 'issue', 'sha256']);
+    expect(Object.keys(lines[0] as object)).toEqual(['at', 'harness', 'sessionId', 'promptId', 'issue', 'sha256', 'normSha256']);
     expect(readFileSync(cacheFile('prompts.jsonl'), 'utf8')).not.toContain('please continue');
   });
 
@@ -1414,8 +1415,19 @@ describe('runHook prompt: the prompt record', () => {
     await run('gemini', 'prompt', { stdin: JSON.stringify({ cwd: repo.root, prompt: 'hello' }) });
 
     const lines = jsonLines('prompts.jsonl');
-    expect(Object.keys(lines[0] as object)).toEqual(['at', 'harness', 'sha256']);
+    expect(Object.keys(lines[0] as object)).toEqual(['at', 'harness', 'sha256', 'normSha256']);
     expect(lines[0]).toMatchObject({ harness: 'gemini' });
+  });
+
+  it('records a normalised hash that ignores a trailing newline and editor whitespace, and still keeps the raw hash', async () => {
+    await run('claude', 'prompt', { stdin: claudePrompt('schvaľujem  \r\n') });
+
+    const [line] = jsonLines('prompts.jsonl');
+    expect(line).toMatchObject({
+      sha256: createHash('sha256').update('schvaľujem  \r\n').digest('hex'),
+      normSha256: createHash('sha256').update('schvaľujem').digest('hex'),
+    });
+    expect(readFileSync(cacheFile('prompts.jsonl'), 'utf8')).not.toContain('schvaľujem');
   });
 
   it('records the prompt of a Codex turn with the turn id', async () => {

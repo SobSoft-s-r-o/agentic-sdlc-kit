@@ -8,7 +8,16 @@ import type { ReconcileAction, ReconcileResult } from '../../src/engine/reconcil
 import { newTask } from '../../src/core/stateMachine.js';
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
 import type { TaskState } from '../../src/core/types.js';
-import { isBareCancel, pendingActions, promptApprover, promptRef, promptSha256, sessionContext } from '../../src/hooks/session.js';
+import {
+  isBareCancel,
+  normalizePrompt,
+  pendingActions,
+  promptApprover,
+  promptNormSha256,
+  promptRef,
+  promptSha256,
+  sessionContext,
+} from '../../src/hooks/session.js';
 import type { TrackedTask } from '../../src/tracker/types.js';
 
 const base = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
@@ -158,6 +167,31 @@ describe('promptRef', () => {
 describe('promptSha256', () => {
   it('is the full hex sha-256 of the prompt', () => {
     expect(promptSha256('please continue')).toBe(createHash('sha256').update('please continue').digest('hex'));
+  });
+});
+
+describe('normalizePrompt', () => {
+  it('trims a trailing newline, trailing whitespace with a CRLF, and leading whitespace', () => {
+    expect(normalizePrompt('schvaľujem\n')).toBe('schvaľujem');
+    expect(normalizePrompt('schvaľujem  \r\n')).toBe('schvaľujem');
+    expect(normalizePrompt('  schvaľujem')).toBe('schvaľujem');
+  });
+
+  it('turns CRLF and CR into LF and strips trailing whitespace of each line', () => {
+    expect(normalizePrompt('a  \r\nb\r\n')).toBe('a\nb');
+    expect(normalizePrompt('a\rb\t\nc')).toBe('a\nb\nc');
+  });
+
+  it('keeps the inner spaces of a line', () => {
+    expect(normalizePrompt('ok,  go')).toBe('ok,  go');
+  });
+});
+
+describe('promptNormSha256', () => {
+  it('is the sha-256 of the normalised prompt, so whitespace around the text does not change it', () => {
+    expect(promptNormSha256('schvaľujem\n')).toBe(createHash('sha256').update('schvaľujem').digest('hex'));
+    expect(promptNormSha256('  schvaľujem  \r\n')).toBe(promptNormSha256('schvaľujem'));
+    expect(promptNormSha256('a  b')).not.toBe(promptNormSha256('a b'));
   });
 });
 

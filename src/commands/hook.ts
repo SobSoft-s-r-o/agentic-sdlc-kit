@@ -33,6 +33,7 @@ import {
   isBareCancel,
   pendingActions,
   promptApprover,
+  promptNormSha256,
   promptRef,
   promptSha256,
   sessionContext,
@@ -508,7 +509,7 @@ async function sessionStart(env: HookEnv): Promise<HookOutcome> {
   );
 }
 
-/** Appends the prompt's hash, never its text, to the prompt record; a record that cannot be written is skipped. */
+/** Appends the prompt's hashes, never its text, to the prompt record; a record that cannot be written is skipped. */
 async function recordPrompt(env: HookEnv, prompt: string): Promise<void> {
   const { event, checkout } = env;
   if (env.ctx.readOnly === true) return;
@@ -519,6 +520,7 @@ async function recordPrompt(env: HookEnv, prompt: string): Promise<void> {
     ...(event.promptId === undefined ? {} : { promptId: event.promptId }),
     ...(checkout.issue === undefined ? {} : { issue: checkout.issue }),
     sha256: promptSha256(prompt),
+    normSha256: promptNormSha256(prompt),
   };
   try {
     await appendJsonLine(mainRootOf(checkout), PROMPTS_FILE, record);
