@@ -114,7 +114,7 @@
     {
       "path": ".claude/skills/sdlc-task-tracking/SKILL.md",
       "kind": "file",
-      "hash": "sha256:20a6c121c68b4a4b76f39486efab6a851cd6271a8a16915c0b8f07a719d53537"
+      "hash": "sha256:83ed28bac6a913dc3c5e5084a28e5ee694ecd7239e1726f6e2e9e733819a96b7"
     },
     {
       "path": ".github/pull_request_template.md",
@@ -161,7 +161,7 @@
     {
       "path": "CLAUDE.md",
       "kind": "md-block",
-      "hash": "sha256:59d550fea58c52c1282b1bd49a46db636d0875a3bf6f0c497b8f0b5b8eb60c78"
+      "hash": "sha256:40c7dc9d2ba6308f31e29676cf82f4c33462ccf4ff209d864eedb63bb4bd37e5"
     }
   ]
 }

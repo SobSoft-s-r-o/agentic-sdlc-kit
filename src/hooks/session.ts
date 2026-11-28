@@ -179,8 +179,14 @@ const DECISION_WORD = 'schvaľujem';
 export function decisionReminder(waiting: WaitingDecision, promptKey: string): string {
   const { issue, action, phase, revision } = waiting;
   const stage = revision === undefined ? phase : `${phase} (revision ${revision})`;
+  const decision =
+    action === 'accept'
+      ? "the owner's acceptance of the result"
+      : action === 'ran'
+        ? "the owner's confirmation that they ran it"
+        : `the owner's ${action} of ${stage}`;
   return (
-    `sdlc: #${issue} waits for the owner's ${action} of ${stage}, prompt key ${promptKey}. ` +
+    `sdlc: #${issue} waits for ${decision}, prompt key ${promptKey}. ` +
     'Record it only if this prompt gives it without conditions and you are 100 % sure: ' +
     `run \`sdlc approve ${issue} ${action} --from-prompt ${promptKey}\` with the owner's prompt text on stdin. ` +
     `Otherwise record nothing; if the intent is unclear, ask the owner to write "${DECISION_WORD}" (or the same word in their language).`

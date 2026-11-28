@@ -199,11 +199,19 @@ describe('normalizePrompt', () => {
   });
 
   it('is linear in a long run of whitespace in the middle of a line', () => {
-    const text = 'a' + ' '.repeat(50_000) + 'b';
-    const started = Date.now();
+    // Relative, not a wall-clock bound: ten times the text takes about ten times as long when linear,
+    // and about a hundred times when quadratic. The 50 ms covers timer noise on a short run.
+    const timed = (length: number): number => {
+      const text = 'a' + ' '.repeat(length) + 'b';
+      const started = performance.now();
+      expect(normalizePrompt(text)).toBe(text);
+      return performance.now() - started;
+    };
+    timed(5_000);
+    const short = timed(5_000);
+    const long = timed(50_000);
 
-    expect(normalizePrompt(text)).toBe(text);
-    expect(Date.now() - started).toBeLessThan(1000);
+    expect(long).toBeLessThan(20 * short + 50);
   });
 
   it('composes decomposed characters, so the same Slovak text typed either way is one text', () => {
@@ -315,18 +323,22 @@ describe('decisionReminder', () => {
     );
   });
 
-  it.each(['accept', 'ran'] as const)('names the action %s in the sentence and in the command, and keeps the quoted word', action => {
+  it.each([
+    ['accept', "#7 waits for the owner's acceptance of the result, prompt key key-2."],
+    ['ran', "#7 waits for the owner's confirmation that they ran it, prompt key key-2."],
+  ] as const)('words the decision %s in plain words, and names the action in the command', (action, sentence) => {
     const line = decisionReminder({ issue: 7, action, phase: 'delivery' }, 'key-2');
 
-    expect(line).toContain(`#7 waits for the owner's ${action} of delivery, prompt key key-2.`);
+    expect(line).toContain(sentence);
+    expect(line).not.toContain('delivery');
     expect(line).toContain(`run \`sdlc approve 7 ${action} --from-prompt key-2\``);
     expect(line).toContain('ask the owner to write "schvaľujem" (or the same word in their language).');
   });
 
   it('leaves the revision out when none is known', () => {
-    const line = decisionReminder({ issue: 7, action: 'accept', phase: 'analysis' }, 'p1');
+    const line = decisionReminder({ issue: 7, action: 'approve', phase: 'analysis' }, 'p1');
 
-    expect(line).toContain("waits for the owner's accept of analysis, prompt key p1.");
+    expect(line).toContain("waits for the owner's approve of analysis, prompt key p1.");
     expect(line).not.toContain('revision');
   });
 });
