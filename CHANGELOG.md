@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- The package author in `package.json` carries the SobSoft s.r.o. website, and the package is managed by the `sobsoft` organization on npm.
+
 ## [0.3.1] - 2026-11-28
 
 The first release published by the workflow through trusted publishing, so it carries npm provenance.
