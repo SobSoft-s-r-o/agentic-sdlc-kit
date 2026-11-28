@@ -12,3 +12,4 @@
 - README: new pitch + guide table on top; tested sections (Status, Install, Requirements, Two-minute walkthrough, CLI) kept, since tests/docs/readme.test.ts locks them (701cd58).
 - Verification: link check 0 problems; quality gate green (4107 tests; worktree needed its own `npm ci`); fact check by reviewer → 8 corrections applied.
 - Next: final review → PR (Related to #8, Scope: final) → review handoff → owner merges → wiki mirror with _Sidebar → cleanup (demo repo needs `gh auth refresh -s delete_repo` by owner; worktree finish 8).
+- PR #13 opened and handed over (review). Waiting for owner merge.
