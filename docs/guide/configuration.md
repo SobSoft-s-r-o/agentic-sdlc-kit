@@ -118,7 +118,7 @@ A PR names its targets with a `Targets:` line, and the task stays in Awaiting de
 - `superpowers` (default on) adds the Superpowers skill route to the instructions. You install the plugin yourself.
 - `graphify` (default on) adds the graphify rules and ignores `graphify-out/`. You install graphify yourself.
 - `branch_protection` (default on): `init` protects the default branch.
-- `actions` (default on) installs `.github/workflows/sdlc-reconcile.yml`, which needs the `SDLC_TOKEN` secret. It runs on PR events, `/` comments, successful deployments and hourly. On a private repository that is roughly 720 short runs a month against your Actions minutes.
+- `actions` (default on) installs `.github/workflows/sdlc-reconcile.yml`, which needs the `SDLC_TOKEN` secret. It runs on closed PRs, `/` comments, successful deployments, published releases, closed or reopened issues, hourly, and by hand. On a private repository that is roughly 720 short runs a month against your Actions minutes.
 
 ### `mcp`
 

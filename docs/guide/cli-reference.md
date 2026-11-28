@@ -30,7 +30,7 @@ Every `sdlc` command in one line each, with the options you will use most. For t
 
 | Command | What it does |
 |---|---|
-| `deploy record --target <name> --sha <sha> [--verify "<cmd>"]` | Record a deployment that already happened: a GitHub deployment, a delivery report, and Done once every target is deployed |
+| `deploy record --target <name> --sha <sha> [--verify "<cmd>"]` | Record a deployment that already happened: a GitHub deployment, a delivery report, and Done once every target is deployed. `--target` and `--sha` are required; the commit must be on the default branch |
 | `reconcile [--issue <n>] [--dry-run] [--all]` | Apply merges, owner comments and deployments to the state, the board and the issues. Idempotent |
 | `status [--stale-days <n>] [--all]` | Read-only overview: tasks by status, what waits on the owner, stale tasks, untracked issues, pending reconcile changes, the sync queue, orphan worktrees |
 | `sync [--dry-run]` | Replay commands queued while GitHub was unreachable, and record the gaps the hooks logged. Exit 0 done, 75 still offline, 1 a command failed for good |

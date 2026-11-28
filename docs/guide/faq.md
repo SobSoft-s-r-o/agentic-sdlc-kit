@@ -11,7 +11,7 @@ Claude Code treats a prompt that starts with `/` as one of its own slash command
 Two more conditions apply:
 
 - The session must be on the task's branch, usually in its worktree. The hook records the approval on the task of the *current branch*. From `main` it finds no task.
-- The hook needs GitHub. If it prints that it did not record the approval (no task on the branch, GitHub unreachable, several owners), approve with a comment on the issue instead.
+- The hook needs GitHub. If it prints that it did not record the approval (for example no task on the branch, GitHub unreachable, or the `gh` login is not one of the `owners`), approve with a comment on the issue instead.
 
 Making this smoother is tracked in [issue #12](https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/issues/12).
 
@@ -21,7 +21,7 @@ The agent's `gh` runs under your own account, so the kit cannot tell your commen
 
 ### My comment on the PR was ignored
 
-A command on a PR counts only while the PR body links that one task (`Related to #<n>`) and has not been edited since your comment. Post it again after the body is final, or comment on the issue. Commands in a review body or an inline review comment are never read. Use a plain comment.
+A command on a PR counts only while the PR body links that one task (`Related to #<n>`) and has not been edited since your comment. Post it again after the body is final, or comment on the issue. An edited comment never counts, and an approval must be newer than the phase result it approves: if the agent published the phase again, approve again. Commands in a review body or an inline review comment are never read. Use a plain comment.
 
 ## Tasks and the board
 
@@ -51,7 +51,7 @@ The task is done but its worktree is still there. Run `npx --no-install sdlc wor
 
 ### `worktree finish` printed "main checkout not updated: it has changes"
 
-The worktree and branch were removed, but the main checkout was not fast-forwarded, because it has uncommitted changes or is not on the default branch. Commit or stash them, then `git pull`.
+The worktree and branch were removed, but the main checkout was not fast-forwarded, because it has uncommitted changes or is not on the default branch. Commit or stash them, then `git pull`. (If it refused completely, check that you are not standing inside the worktree.)
 
 ## Hooks and modes
 

@@ -53,7 +53,7 @@ Then the same happens for the plan:
 
 ![approve, planning published with --needs-approval, approved again, implementation started](../images/task-lifecycle-02-approved.png)
 
-Only a login listed under `owners` counts. A login listed under `agents` never does. An approval must be newer than what it approves. Publishing a phase again creates a new revision and voids its earlier approval.
+Only a login listed under `owners` counts. In `enforce`, a comment from a login listed under `agents`, or from the PR's author, is refused; in `observe` it is recorded as unverified. An edited comment never counts. An approval must be newer than what it approves. Publishing a phase again creates a new revision and voids its earlier approval.
 
 ## 4. Implement, verify, hand over
 
@@ -89,7 +89,7 @@ With `deploy.via: actions`, a successful deployment of your own workflow is pick
 
 ![The closed issue: board moves to In review, then Awaiting deployment, then the "Delivered" report](../images/task-lifecycle-07-delivered-issue.png)
 
-Finally `worktree finish 3`, run from the main checkout, removes the task's worktree and branch. It never forces anything. It refuses while there are uncommitted changes, an ignored `.env` file, or no merged PR.
+Finally `worktree finish 3`, run from the main checkout, removes the task's worktree and branch. It never forces anything. It refuses while there are uncommitted changes, an ignored `.env` file, no merged PR, or when you run it from inside the worktree.
 
 ## What the agent keeps up to date along the way
 

@@ -65,7 +65,7 @@ The demo task from [Task lifecycle](task-lifecycle.md), card by card:
 | `stage start 3 planning` … `implementation` … `review` | In progress | each phase | Agent |
 | `review handoff 3 --pr 5` | In review | Review | Owner |
 | owner merges; `reconcile` | Awaiting deployment | Delivery | External |
-| `deploy record --target web` | Done (issue closed) | Delivery | — |
+| `deploy record --target web --sha <commit>` | Done (issue closed) | Delivery | — |
 
 ![The design waits for approval: Paused](../images/board-02-paused.png)
 

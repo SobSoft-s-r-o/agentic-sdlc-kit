@@ -80,7 +80,7 @@ The hooks **fail open**: an error of their own lets the action through, with `sd
 
 It runs from three places:
 
-1. The **reconcile workflow** `.github/workflows/sdlc-reconcile.yml` (when `stack.actions` is on). It runs on pull request events, on issue comments that start with `/`, on successful deployment statuses, and hourly. It needs the `SDLC_TOKEN` secret.
+1. The **reconcile workflow** `.github/workflows/sdlc-reconcile.yml` (when `stack.actions` is on). It runs when a pull request from the repository is closed, on issue comments that start with `/`, on successful deployment statuses, on published releases, when an issue is closed or reopened, hourly, and by hand (`workflow_dispatch`). It needs the `SDLC_TOKEN` secret.
 2. The **post-merge git hook**, in the background, after you pull a merge.
 3. **By hand**, or by the agent after a merge or deployment.
 

@@ -86,14 +86,14 @@ The agent then adds the kit as a dev dependency (`npm install --save-dev agentic
 | `.sdlc/githooks/*` | `pre-commit`, `pre-push`, `post-merge`, `post-checkout` |
 | `.sdlc/manifest.json` | What the kit manages, so `upgrade` and `uninstall` know |
 | `.mcp.json`, `.codex/config.toml`, `.gemini/settings.json` | MCP servers (project scope); they only name the token variable |
-| `.github/pull_request_template.md` | `Related to #`, `Scope:`, `Targets:` |
+| `.github/pull_request_template.md` | `Related to #`, `Scope:`, and `Targets:` when targets are configured |
 | `.github/workflows/sdlc-reconcile.yml` | The reconcile workflow (when `stack.actions` is on) |
 | `.gitignore` | A managed block: `.env*`, `.worktrees/`, `.sdlc/cache/` |
 | `package.json`, lockfile | The dev dependency |
 
 **In git config** (local, not committed): `core.hooksPath = .sdlc/githooks`.
 
-**On GitHub**: the board with its fields, statuses and views; the labels `sdlc:task`, `sdlc:partial` and one `type:<id>` per enabled task type; default-branch protection (pull request required, no force pushes or deletions), set only when the branch has none; secret scanning push protection, where your plan allows it.
+**On GitHub**: the board with its fields, statuses and views; the labels `sdlc:task`, `sdlc:partial` and one `type:<id>` per enabled task type; default-branch protection (pull request required, no required reviews, administrators exempt, no force pushes or deletions), set only when the branch has none; secret scanning push protection, where your plan allows it.
 
 ## Step 4: Verify
 
