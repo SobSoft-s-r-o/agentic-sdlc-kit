@@ -203,7 +203,7 @@ describe('pendingDecision', () => {
         );
       };
 
-      it.each(['analysis', 'artifact'])('ignores the result of a %s task published before the reopen', typeId => {
+      it.each(['analysis', 'artifact'])('ignores the result a reopened %s task published before', typeId => {
         const task = reopened(typeId);
         expect(task.state.resultPublishedAt).toBe(ts(2));
         expect(task.state.reopenedAt).toBe(ts(4));
@@ -218,7 +218,7 @@ describe('pendingDecision', () => {
         expect(pendingDecision(paused, type)).toBe('approve');
       });
 
-      it.each(['analysis', 'artifact'])('is pending for a %s result published after the reopen', typeId => {
+      it.each(['analysis', 'artifact'])('is pending for the result a reopened %s task publishes after', typeId => {
         const { state, type } = reopened(typeId);
         const phase = resultPhase(type);
         const published = applyEvent(state, { kind: 'stage_published', phase, needsApproval: false }, type, ts(5));
@@ -238,6 +238,19 @@ describe('pendingDecision', () => {
           { kind: 'pr_merged', pr: 3, scope: 'final', mergeSha: 'abc' },
         ].reduce((current, event, i) => applyEvent(current, event as TaskEvent, type, ts(5 + i)), state);
         expect(merged).toMatchObject({ status: 'paused', waitingOn: 'owner' });
+        expect(pendingDecision(merged, type)).toBe('accept');
+      });
+
+      it('stays pending for a task merged after the reopen once its status flipped to in progress', () => {
+        const { state, type } = reopened('analysis');
+        const merged = [
+          { kind: 'review_handoff', pr: 3, scope: 'final', targets: [] },
+          { kind: 'pr_merged', pr: 3, scope: 'final', mergeSha: 'abc' },
+          { kind: 'phase_started', phase: 'delivery' },
+        ].reduce((current, event, i) => applyEvent(current, event as TaskEvent, type, ts(5 + i)), state);
+        expect(merged.status).toBe('in_progress');
+        // The merge kept the result published before the reopen, so only the merge itself makes it pending.
+        expect(merged.resultPublishedAt).toBe(ts(2));
         expect(pendingDecision(merged, type)).toBe('accept');
       });
 
@@ -309,6 +322,38 @@ describe('pendingDecision', () => {
       expect(merged.state).toMatchObject({ status: 'paused', waitingOn: 'owner' });
       expect(merged.state.finalMergedAt).toBeDefined();
       expect(decision(merged)).toBe('ran');
+    });
+
+    it.each<[string, TaskEvent]>([
+      ['`stage start` on the delivery phase', { kind: 'phase_started', phase: 'delivery' }],
+      ['`checkpoint --status in_progress`', { kind: 'checkpoint', status: 'in_progress' }],
+      ['`checkpoint --waiting-on agent`', { kind: 'checkpoint', waitingOn: 'agent' }],
+    ])('is still pending after the final merge once %s took the task out of paused', (_name, event) => {
+      const flipped = taskAfter(
+        'production-data',
+        [{ kind: 'evidence_added', evidenceKind: 'backup', ref: 'b' }, 1],
+        [{ kind: 'evidence_added', evidenceKind: 'dry_run', ref: 'd' }, 2],
+        [{ kind: 'review_handoff', pr: 3, scope: 'final', targets: [] }, 3],
+        [{ kind: 'pr_merged', pr: 3, scope: 'final', mergeSha: 'abc' }, 4],
+        [event, 5],
+      );
+      expect(flipped.state.finalMergedAt).toBeDefined();
+      expect(flipped.state.status === 'paused' && flipped.state.waitingOn === 'owner').toBe(false);
+      expect(decision(flipped)).toBe('ran');
+    });
+
+    it('is no longer pending once a reopen cleared the merge', () => {
+      const reopened = taskAfter(
+        'production-data',
+        [{ kind: 'evidence_added', evidenceKind: 'backup', ref: 'b' }, 1],
+        [{ kind: 'evidence_added', evidenceKind: 'dry_run', ref: 'd' }, 2],
+        [{ kind: 'review_handoff', pr: 3, scope: 'final', targets: [] }, 3],
+        [{ kind: 'pr_merged', pr: 3, scope: 'final', mergeSha: 'abc' }, 4],
+        [{ kind: 'cancelled', reason: 'dropped', approval: approval(ts(5)) }, 5],
+        [{ kind: 'reopened' }, 6],
+      );
+      expect(reopened.state.finalMergedAt).toBeUndefined();
+      expect(decision(reopened)).toBeUndefined();
     });
 
     it('is not pending before the final merge', () => {
