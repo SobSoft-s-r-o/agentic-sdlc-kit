@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-28
+
+The first release published by the workflow through trusted publishing, so it carries npm provenance.
+
+### Fixed
+
+- The test that keeps email addresses out of the root Markdown files no longer takes an npm package spec such as `agentic-sdlc-kit@0.3.0` for an address.
+
+### Changed
+
+- `CONTRIBUTING.md`: the bootstrap publish with a security key or passkey (`npx -y npm@11 ... --auth-type=web`), and the deadline npm sets for the first trusted publish.
+- The kit's own configuration pins `kit_ref: v0.3.0` and records its board.
+
 ## [0.3.0] - 2026-11-28
 
 Open-source packaging: the kit is published on npm, has CI and a release workflow, runs on itself in observe mode, and closes the hook and robustness items deferred from 0.2.0.
@@ -63,7 +76,8 @@ First release. It installs an agentic SDLC into any repository: the task lifecyc
 - Secret guard: the pre-commit and pre-push hooks run 76 content rules and 10 file-name rules. Output is masked and the guard fails closed; gitleaks is optional.
 - `sdlc doctor`: preflight and install checks.
 
-[Unreleased]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/releases/tag/v0.1.0
