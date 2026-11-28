@@ -1,3 +1,7 @@
+file .claude/skills/accept/SKILL.md
+file .claude/skills/approve/SKILL.md
+file .claude/skills/cancel/SKILL.md
+file .claude/skills/ran/SKILL.md
 file .claude/skills/sdlc-delivery/SKILL.md
 file .claude/skills/sdlc-orientation/SKILL.md
 file .claude/skills/sdlc-task-tracking/SKILL.md
