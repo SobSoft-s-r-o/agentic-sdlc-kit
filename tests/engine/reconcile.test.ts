@@ -636,6 +636,24 @@ describe('approvals', () => {
     expect((await stateOf(observe, 1)).stages.brainstorming?.approval).toMatchObject({ source: 'unverified', ref: url });
   });
 
+  it('takes a command that names the task, and never one that names another task, on the issue or on its PR', async () => {
+    const h = setup();
+    h.tracker.seedTask(pausedOn(1));
+    mergedPr(h, 1, 51, { merged: false, mergeSha: undefined, mergedAt: undefined });
+    comment(h, 1, '/approve 12', AFTER);
+    comment(h, 51, '/approve #12 thanks', AFTER);
+    comment(h, 1, '/approve 1a', AFTER);
+
+    const refused = await reconcile(h.ctx, {});
+
+    expect(mutating(refused.actions)).toEqual([]);
+    expect((await stateOf(h, 1)).stages.brainstorming?.approval).toBeUndefined();
+
+    const url = comment(h, 51, '/approve 1 thanks', AFTER);
+    await reconcile(h.ctx, {});
+    expect((await stateOf(h, 1)).stages.brainstorming?.approval?.ref).toBe(url);
+  });
+
   it('does not take a type-change approval (/approve type <id>) as a stage approval', async () => {
     const h = setup();
     h.tracker.seedTask(pausedOn(1));

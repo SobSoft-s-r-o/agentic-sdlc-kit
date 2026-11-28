@@ -549,6 +549,9 @@ const isApprovalAction = (action: string): action is ApprovalAction =>
 const NO_TASK_FOR_APPROVAL = 'sdlc: no task on this branch; the approval was not recorded.';
 const NO_SUCH_TASK_FOR_APPROVAL = (issue: number): string =>
   `sdlc: #${issue} is not a tracked task; the approval was not recorded.`;
+/** A command whose task number cannot be read (`/approve 11a`): it is for no task, and never falls back to one. */
+const UNREADABLE_ISSUE = (action: ApprovalAction): string =>
+  `sdlc: could not read the task number; write it as /${action} 11.`;
 const BARE_CANCEL = 'sdlc: approval not recorded: /cancel needs a reason on the same line, as in "/cancel no longer needed".';
 const READ_ONLY_APPROVAL = 'sdlc: read-only run; the approval was not recorded.';
 const GITHUB_UNREACHABLE = 'sdlc: could not reach GitHub; approval not recorded, ask again or approve by comment';
@@ -631,6 +634,7 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
   // `/merge` is no approval, and `/approve type <id>` approves a type change, which only a comment can record.
   if (!isApprovalAction(command.action) || command.typeId !== undefined) return undefined;
   const { action } = command;
+  if (command.unreadableIssue === true) return UNREADABLE_ISSUE(action);
   let issue = command.issue ?? env.checkout.issue;
   // `/cancel` answers no waiting request, so it never picks a task that merely waits: it needs one named or checked out.
   if (issue === undefined && action === 'cancel') return NO_TASK_FOR_APPROVAL;

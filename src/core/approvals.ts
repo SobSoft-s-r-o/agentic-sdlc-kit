@@ -1,6 +1,6 @@
 import type { Config } from '../config/schema.js';
 import type { IssueComment, PrInfo } from '../tracker/types.js';
-import { parseOwnerCommand, type OwnerCommand } from './ownerCommand.js';
+import { commandFitsIssue, parseOwnerCommand, type OwnerCommand } from './ownerCommand.js';
 import { applyEvent, assertApprovalTiming, TransitionError, type ApprovalEvent } from './stateMachine.js';
 import type { Approval, Phase, TaskState, TaskTypeDef } from './types.js';
 
@@ -107,15 +107,21 @@ const isApprovalAction = (action: OwnerCommand['action']): action is ApprovalAct
 
 /**
  * The approval commands (`/approve`, `/accept`, `/ran`, `/cancel <reason>`, see `parseOwnerCommand`)
- * among `comments`, in their order. Commands by a login in `owners` (any letter case) are the
- * array; the same commands by anyone else are in `ignored`. `/merge` and non-commands are dropped.
+ * among `comments`, in their order, for task `issue`. Commands by a login in `owners` (any letter
+ * case) are the array; the same commands by anyone else are in `ignored`. `/merge`, non-commands and
+ * commands that name another task or a number that cannot be read (`commandFitsIssue`) are dropped:
+ * `/approve 12` on #11 or on a PR of #11 is no decision on #11.
  */
-export function parseApprovalCommands(comments: readonly IssueComment[], owners: readonly string[]): ApprovalCommands {
+export function parseApprovalCommands(
+  comments: readonly IssueComment[],
+  owners: readonly string[],
+  issue: number,
+): ApprovalCommands {
   const commands: ApprovalCommand[] = [];
   const ignored: ApprovalCommand[] = [];
   for (const comment of comments) {
     const parsed = parseOwnerCommand(comment.body);
-    if (!parsed || !isApprovalAction(parsed.action)) continue;
+    if (!parsed || !isApprovalAction(parsed.action) || !commandFitsIssue(parsed, issue)) continue;
     const command: ApprovalCommand = {
       action: parsed.action,
       ...(parsed.reason !== undefined && { reason: parsed.reason }),
@@ -140,6 +146,8 @@ export function finalMergeTime(state: TaskState, prs: readonly PrInfo[]): string
 export interface CommentApprovalCheck {
   comment: IssueComment;
   action: ApprovalAction;
+  /** The task the comment is checked for (see `OwnerCommentCheck`). */
+  issue: number;
   /** `approve` only: the phase being approved. */
   phase: Phase;
   state: TaskState;
@@ -154,6 +162,8 @@ export interface CommentApprovalCheck {
 export interface OwnerCommentCheck {
   comment: IssueComment;
   action: ApprovalAction;
+  /** The task the comment is checked for: a command that names another task, or an unreadable number, is refused. */
+  issue: number;
   cfg: Pick<Config, 'owners' | 'agents' | 'mode'>;
   /** The tool's own login, read only once the comment passes the cheaper checks; `undefined` when unknown. */
   login: () => Promise<string | undefined>;
@@ -174,6 +184,7 @@ const AGENTS_HINT = 'list agent logins under `agents` in sdlc.config.yaml';
  * - otherwise the author must be a configured owner (any letter case);
  * - the first non-empty line is the `/<action>` command (`parseOwnerCommand`), not a type-change
  *   approval; with `typeId`, it is `/approve type <typeId>` instead;
+ * - the command names no task or names `issue` (`commandFitsIssue`);
  * - the comment was not edited after posting (anyone who can write to the repo can edit it); an
  *   unreadable timestamp counts as edited;
  * - it is not by the tool's own login: that is the agent approving itself, refused in enforce
@@ -209,6 +220,12 @@ export async function validateOwnerComment(check: OwnerCommentCheck): Promise<{
     if (command?.action !== action) throw new ApprovalRefusedError(`comment ${comment.url} is not a /${action} command`);
     if (command.typeId !== undefined) {
       throw new ApprovalRefusedError(`comment ${comment.url} is a type-change approval, not a /${action} of the stage`);
+    }
+    if (command.unreadableIssue === true) {
+      throw new ApprovalRefusedError(`comment ${comment.url}: its task number cannot be read; write it as /${action} ${check.issue}`);
+    }
+    if (!commandFitsIssue(command, check.issue)) {
+      throw new ApprovalRefusedError(`comment ${comment.url} names #${command.issue}, not #${check.issue}`);
     }
   }
   const created = Date.parse(comment.createdAt);

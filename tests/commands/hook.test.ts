@@ -2063,6 +2063,37 @@ describe('runHook prompt: the waiting task off a task branch', () => {
     expect((await stateOf(5)).stages.planning?.approval).toBeUndefined();
   });
 
+  it('records the task the command names, with words after the number, not the task of the branch', async () => {
+    taskBranch('task/12-x');
+    tracker.seedTask(publishedPlan(12));
+    tracker.seedTask(publishedPlan(11));
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('/approve 11 thanks') });
+
+    expect(contextLines(result.stdout)).toEqual(["sdlc: recorded the owner's approve for #11 (planning) from this prompt."]);
+    expect((await stateOf(11)).stages.planning?.approval).toMatchObject({ source: 'prompt' });
+    expect((await stateOf(12)).stages.planning?.approval).toBeUndefined();
+  });
+
+  it.each(['/approve 11a', '/approve #0', '/approve 0', '/accept #x', '/ran 11, done'])(
+    'records nothing for %s, whose task number cannot be read, and never falls back to the task of the branch',
+    async prompt => {
+      taskBranch('task/12-x');
+      tracker.seedTask(publishedPlan(12));
+      const read = vi.spyOn(tracker, 'getTask');
+
+      const result = await run('claude', 'prompt', { stdin: claudePrompt(prompt) });
+
+      const action = prompt.slice(1, prompt.indexOf(' '));
+      expect(contextLines(result.stdout)).toEqual([
+        `sdlc: could not read the task number; write it as /${action} 11.`,
+      ]);
+      expect(read).not.toHaveBeenCalled();
+      expect(tracker.writes).toBe(0);
+      expect((await stateOf(12)).stages.planning?.approval).toBeUndefined();
+    },
+  );
+
   it('names the issue when the command names one that has no task, and writes nothing', async () => {
     tracker.seedTask(publishedPlan(11));
     const failed = vi.spyOn(tracker, 'getTask').mockRejectedValueOnce(new NoStateCommentError(99));

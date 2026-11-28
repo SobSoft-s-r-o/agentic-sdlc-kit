@@ -389,7 +389,7 @@ async function applyApprovals(t: TaskRun, prs: readonly PrInfo[]): Promise<void>
   }
   // In observe mode an agent's command is recorded as unverified, so it is checked like an owner's.
   const deciders = ctx.cfg.mode === 'observe' ? [...ctx.cfg.owners, ...ctx.cfg.agents] : ctx.cfg.owners;
-  const parsed = parseApprovalCommands(comments, deciders);
+  const parsed = parseApprovalCommands(comments, deciders, task.issue);
   const commands = [...parsed, ...parsed.ignored].sort((a, b) => byTime(a.comment.createdAt, b.comment.createdAt));
   const login = () => trackerStep('authenticatedLogin', undefined, () => ctx.tracker.authenticatedLogin());
 
@@ -414,6 +414,7 @@ async function applyApprovals(t: TaskRun, prs: readonly PrInfo[]): Promise<void>
       const { approval } = await validateCommentApproval({
         comment,
         action,
+        issue: task.issue,
         phase: state.phase,
         state,
         cfg: ctx.cfg,

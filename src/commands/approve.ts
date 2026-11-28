@@ -392,6 +392,7 @@ export async function approve(ctx: CommandContext, issue: number, input: Approve
     const checked = await validateCommentApproval({
       comment,
       action,
+      issue,
       phase,
       state,
       cfg: ctx.cfg,

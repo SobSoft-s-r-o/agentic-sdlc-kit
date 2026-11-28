@@ -191,6 +191,7 @@ async function requireTypeApproval(
   const { approval } = await validateOwnerComment({
     comment,
     action: 'approve',
+    issue,
     typeId,
     cfg: ctx.cfg,
     login: () => trackerStep('authenticatedLogin', undefined, () => ctx.tracker.authenticatedLogin()),
