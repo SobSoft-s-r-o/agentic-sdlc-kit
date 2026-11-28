@@ -6,8 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Free-form owner approvals (#11). The owner approves, accepts, confirms a run or cancels in words, in any language, on any branch. When a decision waits, the prompt hook reminds the agent of each task that waits for the owner (on a task branch only that branch's task, elsewhere the board) and the agent records a plain yes with `sdlc approve <issue> <action> --from-prompt <key>`, the owner's prompt text on stdin. The kit proves that the text is the owner's latest prompt and later than what it decides; the agent judges the intent, and when it is not sure it asks again with the exact phrase in quotes. The approval has the new source `prompt-judged` (it counts in `observe` and `enforce`), and the issue quotes the first 280 characters of the normalised text.
+- Typed owner commands can name a task (`/approve 11`, `/accept 11`, `/ran 11`). Off a task branch the hook takes the one task that waits for a decision; with several waiting it records nothing and the agent asks which one. `/cancel <reason>` never takes a task from the board.
+- `init` and `upgrade` register `/approve`, `/accept`, `/ran` and `/cancel` as Claude Code skills and Gemini CLI commands, so the harness delivers the typed line to the hook instead of answering "Unknown command".
+- A README FAQ on approving, and threat-model items 21 (an agent that misjudges or lies about intent can record `prompt-judged`) and 22 (one prompt can record decisions on several tasks); the old items 21 to 30 are now 23 to 32.
+
 ### Changed
 
+- The prompt hook's deadline is 20 s (it was 6 s), and a deadline that passes while an approval is being written says that the outcome is unknown instead of "not recorded".
+- The outbox never queues a command with `--from-prompt`: its prompt text is on stdin, and a replay has none.
+- The prompt log keeps a normalised hash of each prompt, which `--from-prompt` checks the text against; forging the log is now part of threat-model item 18.
+- The instruction block and the `sdlc-task-tracking` skill describe the three ways the owner decides, the certainty rule and the comment route for when no session is open.
 - The package author in `package.json` carries the SobSoft s.r.o. website, and the package is managed by the `sobsoft` organization on npm.
 
 ## [0.3.1] - 2026-11-28

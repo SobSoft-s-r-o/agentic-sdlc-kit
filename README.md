@@ -53,11 +53,11 @@ Tasks and the board:
 - `sdlc stage start | publish` - start a phase, or post its result as an issue comment.
 - `sdlc evidence add` - record the evidence (a backup, a dry run) a task type requires before review.
 - `sdlc review handoff` - hand a task over for review with a linked pull request.
-- `sdlc approve` - record an owner decision: approve a stage, accept a result, confirm a run, or cancel.
+- `sdlc approve` - record an owner decision: approve a stage, accept a result, confirm a run, or cancel. The source is the owner's comment (`--comment-url`) or, for an agent, the owner's latest prompt (`--from-prompt <key>`, the prompt text on stdin; the issue then quotes what the owner wrote).
 - `sdlc deploy record` - record that a commit is deployed to a target.
 - `sdlc reconcile` - bring tasks, the board and issues in line with merges, approvals and deployments (`--dry-run` only reports). It reads open tasks and those closed within `reconcile.closed_lookback_days` (default 30); `--all` reads every task. It also adds the `sdlc:partial` label to a task's PR whose body says `Scope: partial` and removes it from any other, and prints owner commands that did not count as one summary line (`--json` lists every action).
 - `sdlc status` - show tasks by status, what waits on the owner, what is stale (`--stale-days`, default 7), untracked issues, what reconcile would change, what waits for `sdlc sync` (`Queued for sync:`) and the orphan worktrees (`--all` also lists tasks closed before the lookback).
-- `sdlc sync` - replay the commands that were queued while GitHub was unreachable and record the gaps the harness hooks logged (`--dry-run` only lists them). The queue is `.sdlc/cache/outbox.jsonl` in the main checkout; only `stage start`, `stage publish`, `evidence add`, `review handoff`, `approve` and `task checkpoint` are ever replayed.
+- `sdlc sync` - replay the commands that were queued while GitHub was unreachable and record the gaps the harness hooks logged (`--dry-run` only lists them). The queue is `.sdlc/cache/outbox.jsonl` in the main checkout; only `stage start`, `stage publish`, `evidence add`, `review handoff`, `approve` and `task checkpoint` are ever replayed, and never one with `--from-prompt` (its prompt text is on stdin and a replay has none).
 - `sdlc worktree start | finish` - create the worktree `.worktrees/<issue>-<slug>` of a task from the fetched default branch, and after the merge remove it and its branch. Nothing is forced: `finish` refuses while the worktree has uncommitted or untracked changes or holds an ignored `.env*` file, when the task has no merged PR, and when run from inside the worktree (`--dry-run` shows the plan).
 - `sdlc board ensure` - create the board or add its missing fields, options and views (add-only).
 
@@ -76,9 +76,27 @@ Run `sdlc <command> --help` for the options of each command.
 
 ## Harness hooks
 
-With the hooks installed, `sdlc` is also the referee of the agent's session. At session start the agent is told its task. Every prompt is read for the owner's `/approve`, `/accept`, `/ran` or `/cancel <reason>` as its first line, which is recorded as an approval. Every edit made with the harness's edit tools, every shell command and every subagent dispatch is checked, and in `enforce` mode a violation is refused: edits before the plan is approved, subagents without a role and model tier, `gh pr merge --admin` and merges through `gh api`, other AI CLIs, `sdlc config set`. In `observe` mode the agent is only warned. Either way a gap is recorded on the task. Hooks fail open: any error of their own lets the action through. Commit `.sdlc/hooks/run.sh`, or new worktrees and clones run no hooks; Codex and Gemini also need the project trusted ([INSTALL.md](INSTALL.md), "Harness hooks and trust").
+With the hooks installed, `sdlc` is also the referee of the agent's session. At session start the agent is told its task. Every prompt is read for the owner's `/approve`, `/accept`, `/ran` or `/cancel <reason>` as its first line, which is recorded as an approval; on any other prompt the agent is reminded of each task that waits for the owner, and records a decision the owner wrote in words as a `prompt-judged` approval when it is sure (see the FAQ). Every edit made with the harness's edit tools, every shell command and every subagent dispatch is checked, and in `enforce` mode a violation is refused: edits before the plan is approved, subagents without a role and model tier, `gh pr merge --admin` and merges through `gh api`, other AI CLIs, `sdlc config set`. In `observe` mode the agent is only warned. Either way a gap is recorded on the task. Hooks fail open: any error of their own lets the action through. Commit `.sdlc/hooks/run.sh`, or new worktrees and clones run no hooks; Codex and Gemini also need the project trusted ([INSTALL.md](INSTALL.md), "Harness hooks and trust").
 
 What the layers guarantee, and what an agent with a shell can still do, is in [the threat model](docs/threat-model.md).
+
+## FAQ
+
+### How do I approve a phase, accept a result or confirm a run?
+
+Write it in the agent's session in your own words, in any language: "schvaľujem", "ok, go ahead", "looks good, continue". When a decision waits for you, the prompt hook tells the agent which task it is and how to record it, and the agent records it only if your message is a plain yes. You can also type `/approve`, `/accept` or `/ran`, or `/cancel <reason>`; the hook records those itself. Both work whatever branch the session is on, the default branch included (`/cancel <reason>` needs the task's own branch, see below). When no session is open, comment `/approve` on the issue instead. An approval given in words is recorded as `prompt-judged`, and the issue quotes what you wrote (the first 280 characters, normalised), so you can see what was taken for your yes.
+
+### I am not on the task's branch. Which task does my approval go to?
+
+`/approve 11` names task 11 and works from any branch. Without a number the hook takes the task of the branch; on another branch it reads the board and takes the one task that waits for you. When several wait, nothing is recorded and the agent asks which one: answer `/approve 11` or "schvaľujem #11". `/cancel <reason>` is the exception: it applies to the task of the branch only, never to one picked from the board, because cancelling a guessed task is destructive.
+
+### The agent asked me to write a phrase instead of recording my answer. Why?
+
+It was not 100 % sure that your message was an unconditional approval. A condition ("ok, but change X"), a question, a request for changes, a quote or a mixed answer is not an approval, so nothing is recorded and the agent asks again with the exact phrase in quotes, in your language, for example: write "schvaľujem" to approve the design of #11. Write that phrase and it is recorded.
+
+### Claude Code says "Unknown command" when I type `/approve`.
+
+`sdlc init` and `sdlc upgrade` register `/approve`, `/accept`, `/ran` and `/cancel` as Claude Code skills (and as Gemini CLI commands), so that the harness delivers the line to the hook instead of answering itself. Run `sdlc upgrade` to write them. Codex has no commands of this kind: write your decision in words.
 
 ## Secrets
 

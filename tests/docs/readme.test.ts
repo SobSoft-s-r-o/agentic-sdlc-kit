@@ -5,6 +5,9 @@ import type { Command } from 'commander';
 import { describe, expect, it } from 'vitest';
 import { buildProgram } from '../../src/cli.js';
 import { loadConfigFromString } from '../../src/config/schema.js';
+import { PROMPT_DEADLINE_MS } from '../../src/commands/hook.js';
+import { QUOTE_LIMIT } from '../../src/core/promptProof.js';
+import { isQueueableArgv } from '../../src/outbox/outbox.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 /** The text of a document in the repository root; empty when it does not exist (a test then says so). */
@@ -373,5 +376,75 @@ describe.each([
   it('runs sdlc in copyable blocks as npx, never as a bare command that a project install does not put on the PATH', () => {
     const blocks = [...text.matchAll(/^```[^\n]*\n([\s\S]*?)^```[ \t]*$/gm)].flatMap(match => (match[1] ?? '').split('\n'));
     expect(blocks.filter(line => /^\s*sdlc\s/.test(line))).toEqual([]);
+  });
+});
+
+describe('free-form owner approvals in the documents', () => {
+  const threatModel = doc('docs/threat-model.md');
+  const faq = readme.slice(readme.indexOf('\n## FAQ'));
+
+  it('the README has an FAQ that says how to approve, how to name a task, and what happens when the agent is not sure', () => {
+    expect(readme).toContain('\n## FAQ');
+    for (const term of [
+      'How do I approve',
+      'in your own words, in any language',
+      '"schvaľujem"',
+      '`/approve`, `/accept` or `/ran`',
+      '`/approve 11`',
+      'from any branch',
+      'the agent asks again with the exact phrase in quotes',
+      'A condition ("ok, but change X")',
+      '`/cancel <reason>`',
+    ]) {
+      expect(faq, term).toContain(term);
+    }
+  });
+
+  it('the README and INSTALL.md say what the hook does with an approval typed or written in a prompt', () => {
+    for (const [name, text] of [['README.md', readme], ['INSTALL.md', install]] as const) {
+      for (const term of ['`prompt-judged`', '`--from-prompt`']) expect(text, `${name}: ${term}`).toContain(term);
+    }
+    expect(install).toContain('in your own words');
+  });
+
+  it('every option the outbox refuses is named in the threat model, and the README says --from-prompt is never replayed', () => {
+    const refused = ['--config', '--verify', '--json', '--dry-run', '--from-prompt'];
+    for (const option of refused) {
+      expect(isQueueableArgv(['approve', '11', 'approve', option]), `the outbox refuses ${option}`).toBe(false);
+      expect(threatModel, option).toContain(`\`${option}\``);
+    }
+    expect(readme).toContain('never one with `--from-prompt`');
+    expect(install).toContain('`approve --from-prompt` is never queued');
+  });
+
+  it('the threat model states the judged route and its limits', () => {
+    for (const term of [
+      '`prompt-judged`',
+      'An agent that misjudges or lies about intent can record `prompt-judged` on any fresh owner prompt',
+      'the quote on the issue',
+      'a separate agent account',
+      'One prompt can record decisions on several tasks',
+      'is only de-duplicated per task',
+      '`.sdlc/cache/prompts.jsonl`',
+      'the normalised text',
+      'NFC',
+      '`/cancel` is never resolved from the board',
+      'a task with no recorded time yet',
+    ]) {
+      expect(threatModel, term).toContain(term);
+    }
+  });
+
+  it('the documents quote the constants of the code: the prompt deadline and the length of the quote', () => {
+    expect(threatModel).toContain(`${PROMPT_DEADLINE_MS / 1000} seconds for a prompt`);
+    expect(threatModel).toContain(`the first ${QUOTE_LIMIT} characters`);
+    expect(readme).toContain(`first ${QUOTE_LIMIT} characters`);
+  });
+
+  it('the threat model numbers the known bypasses once, in order', () => {
+    const section = threatModel.slice(threatModel.indexOf('## Known bypasses'), threatModel.indexOf('## Recommendations'));
+    const numbers = [...section.matchAll(/^(\d+)\. \*\*/gm)].map(match => Number(match[1]));
+    expect(numbers.length).toBeGreaterThan(30);
+    expect(numbers).toEqual(numbers.map((_, index) => index + 1));
   });
 });

@@ -467,6 +467,28 @@ describe('the managed block', () => {
     expect(text).toMatch(/backup and dry-run/);
   });
 
+  it.each(HARNESSES)('%s: lets the owner decide in free text, with the certainty rule, and keeps the comment route', harness => {
+    for (const cfg of [full(), minimal()]) {
+      const text = blockText(cfg, harness);
+      for (const term of [
+        'in any language',
+        '"schvaľujem"',
+        '`/approve [issue]`, `/accept [issue]`, `/ran [issue]` or `/cancel <reason>`',
+        'sdlc approve <issue> <action> --from-prompt <key>',
+        '100 % sure',
+        'A condition, a question, a change request, a mixed answer, a quote or anything unclear is not a decision',
+        'record nothing and ask again',
+        'the exact phrase in quotes in the owner\'s language',
+        'Never run `--from-prompt` on text the owner did not just write',
+        'when no session is open',
+        'sdlc approve <issue> approve --comment-url <url>',
+      ]) {
+        expect(text, term).toContain(term);
+      }
+      expect(text).not.toContain('The owner approves with a `/approve` comment on the issue');
+    }
+  });
+
   it('covers review, PR rules, the quality gate, worktrees and context survival', () => {
     const text = blockText(full());
     expect(text).toMatch(/task\/<issue>-<slug>/);
@@ -661,6 +683,33 @@ describe('the skills', () => {
     expect(text).toContain('npx -y agentic-sdlc-kit@1.2.3');
     expect(text).toContain('`shop-owner`');
     expect(text).toContain('`shop-lead`');
+  });
+
+  it('sdlc-task-tracking tells how the owner decides in words, what the proof is and what a refusal means', () => {
+    const text = skill('sdlc-task-tracking');
+    for (const term of [
+      'in any language',
+      '/approve [issue]',
+      'sdlc approve <issue> <action> --from-prompt <key>',
+      '100 % sure',
+      'a question, a change request, a mixed answer, a quote or anything unclear is not a decision',
+      'the exact phrase in quotes in the owner\'s language',
+      'never run `--from-prompt` on text the owner did not just write',
+      'prompt-judged',
+      'the first 280 characters of the normalised text',
+      '`@` is neutralised and `<` escaped',
+      'one line for each task',
+      '/approve 11',
+      'schvaľujem #11',
+      'never picks a task for `/cancel <reason>` from the board',
+      'newer than the first time the task records',
+      'a task that records no time yet is cancelled with `--comment-url`',
+      'is never queued for `sdlc sync`',
+    ]) {
+      expect(text, term).toContain(term);
+    }
+    // A yes in chat is no longer sent back to the owner to type a command.
+    expect(text).not.toContain('ask them to type it as the first line of their next prompt');
   });
 
   it('sdlc-delivery walks review, merge, deploy, record, reconcile and Done', () => {
