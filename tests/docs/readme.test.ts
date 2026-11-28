@@ -400,6 +400,19 @@ describe('free-form owner approvals in the documents', () => {
     }
   });
 
+  it('the README FAQ says which task a decision goes to: a task branch names its own, any other branch reads the board', () => {
+    for (const term of [
+      'On a task branch (`task/<n>-…`) the hook looks only at that branch\'s task',
+      'On any other branch, `main` included, it reads the board and takes the one task that waits for you',
+      'one line per task',
+      'To decide another task from a task branch, name it: `/approve 11`',
+    ]) {
+      expect(faq, term).toContain(term);
+    }
+    // An unnamed command is not "from any branch": the first answer must not say it works on every branch.
+    expect(faq).not.toContain('Both work whatever branch');
+  });
+
   it('the README and INSTALL.md say what the hook does with an approval typed or written in a prompt', () => {
     for (const [name, text] of [['README.md', readme], ['INSTALL.md', install]] as const) {
       for (const term of ['`prompt-judged`', '`--from-prompt`']) expect(text, `${name}: ${term}`).toContain(term);
@@ -433,6 +446,16 @@ describe('free-form owner approvals in the documents', () => {
     ]) {
       expect(threatModel, term).toContain(term);
     }
+  });
+
+  it('threat-model items 20 and 21 say which part falls back for Gemini and what a separate agent account does not stop', () => {
+    const section = threatModel.slice(threatModel.indexOf('## Known bypasses'), threatModel.indexOf('## Recommendations'));
+    const item = (n: number): string => section.slice(section.indexOf(`\n${n}. **`), section.indexOf(`\n${n + 1}. **`));
+    // The key that finds the prompt record is the time of the record; the reference of the approval falls back to `approve-<phase>`.
+    expect(item(20)).toContain('the key `--from-prompt` takes is the time of the prompt record');
+    expect(item(20)).toContain('the reference of the approval falls back to `approve-<phase>`');
+    // A separate agent account limits the damage but does not stop `prompt-judged` from being recorded.
+    expect(item(21)).toContain('limits the damage but does not stop `prompt-judged` from being recorded');
   });
 
   it('the documents quote the constants of the code: the prompt deadline and the length of the quote', () => {

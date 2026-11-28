@@ -705,11 +705,23 @@ describe('the skills', () => {
       'newer than the first time the task records',
       'a task that records no time yet is cancelled with `--comment-url`',
       'is never queued for `sdlc sync`',
+      "<<'SDLC_PROMPT'",
+      "a delimiter that does not occur in the owner's text",
     ]) {
       expect(text, term).toContain(term);
     }
     // A yes in chat is no longer sent back to the owner to type a command.
     expect(text).not.toContain('ask them to type it as the first line of their next prompt');
+    // The delimiter of the heredoc is not one an owner's text is likely to hold.
+    expect(text).not.toContain("<<'EOF'");
+  });
+
+  it('sdlc-delivery points to the other ways the owner decides, in the sections that name only the comment', () => {
+    const text = skill('sdlc-delivery');
+    const pointer = 'The owner can also decide in the session; see `sdlc-task-tracking` section 3.';
+    // The sections on acceptance, confirmation and cancellation each carry it.
+    expect(text.split(pointer)).toHaveLength(3);
+    expect(text.indexOf(pointer)).toBeGreaterThan(text.indexOf('## 4. Types that end on the owner'));
   });
 
   it('sdlc-delivery walks review, merge, deploy, record, reconcile and Done', () => {

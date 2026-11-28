@@ -50,11 +50,11 @@ sdlc deploy record --target <name> --sha <commit> [--verify "<command that exits
 - Acceptance (analysis, spike, artifact): publish the result with `sdlc stage publish <issue> <phase> --file <summary.md>` for the phase before `delivery`. The owner accepts with a `/accept` comment. An artifact may instead end on its merge.
 - Confirmation (production-data): after the final merge the owner runs the script and posts `/ran`. You never run it; you only record the backup and dry-run evidence before review.
 
-Do not mark any of these done yourself; reconcile applies the owner's comment, or run `sdlc approve <issue> accept|ran --comment-url <url>`.
+Do not mark any of these done yourself; reconcile applies the owner's comment, or run `sdlc approve <issue> accept|ran --comment-url <url>`. The owner can also decide in the session; see `sdlc-task-tracking` section 3.
 
 ## 5. Cancellation
 
-Only the owner cancels, with a `/cancel <reason>` comment, recorded by reconcile or by `sdlc approve <issue> cancel --comment-url <url>`. It posts a cancel report, sets Done with the reason and closes the issue as not planned. Then stop work, leave open PRs to the owner's call, and ask the owner before discarding unmerged work. Remove the worktree only with `git worktree remove` (no force) and the branch only with `git branch -d`; if either is refused, say so.
+Only the owner cancels, with a `/cancel <reason>` comment, recorded by reconcile or by `sdlc approve <issue> cancel --comment-url <url>`. It posts a cancel report, sets Done with the reason and closes the issue as not planned. Then stop work, leave open PRs to the owner's call, and ask the owner before discarding unmerged work. Remove the worktree only with `git worktree remove` (no force) and the branch only with `git branch -d`; if either is refused, say so. The owner can also decide in the session; see `sdlc-task-tracking` section 3.
 
 ## 6. After Done
 
