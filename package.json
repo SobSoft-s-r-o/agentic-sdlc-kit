@@ -3,7 +3,7 @@
   "version": "0.3.1",
   "description": "Track agentic SDLC tasks on GitHub Issues and Projects.",
   "license": "MIT",
-  "author": "SobSoft s.r.o.",
+  "author": "SobSoft s.r.o. (https://sobsoft.sk)",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/SobSoft-s-r-o/agentic-sdlc-kit.git"
