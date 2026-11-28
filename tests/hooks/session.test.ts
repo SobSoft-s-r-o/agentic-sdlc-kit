@@ -185,6 +185,32 @@ describe('normalizePrompt', () => {
   it('keeps the inner spaces of a line', () => {
     expect(normalizePrompt('ok,  go')).toBe('ok,  go');
   });
+
+  it('keeps a blank line between two lines, emptied of its whitespace', () => {
+    expect(normalizePrompt('a\n  \nb')).toBe('a\n\nb');
+  });
+
+  it('turns an empty text and a text of whitespace only into the empty string', () => {
+    expect(normalizePrompt('')).toBe('');
+    expect(normalizePrompt(' \t\r\n  \n')).toBe('');
+  });
+
+  it('is linear in a long run of whitespace in the middle of a line', () => {
+    const text = 'a' + ' '.repeat(50_000) + 'b';
+    const started = Date.now();
+
+    expect(normalizePrompt(text)).toBe(text);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('composes decomposed characters, so the same Slovak text typed either way is one text', () => {
+    const composed = 'schv\u00e1\u013eujem'.normalize('NFC');
+    const decomposed = composed.normalize('NFD');
+
+    expect(decomposed).not.toBe(composed);
+    expect(normalizePrompt(decomposed)).toBe(composed);
+    expect(promptNormSha256(decomposed)).toBe(promptNormSha256(composed));
+  });
 });
 
 describe('promptNormSha256', () => {

@@ -71,14 +71,19 @@ export function pendingActions(result: ReconcileResult): number | undefined {
 export const promptSha256 = (prompt: string): string => createHash('sha256').update(prompt).digest('hex');
 
 /**
- * A prompt as it is compared, not as it was typed: CRLF and CR become LF, each line loses its
- * trailing whitespace, and the whole text loses the whitespace around it. A heredoc's trailing
- * newline or an editor's padding then does not change it; the spaces inside a line stay.
+ * A prompt as it is compared, not as it was typed: characters are composed (NFC), so decomposed and
+ * precomposed diacritics are one text; CRLF and CR become LF, each line loses its trailing
+ * whitespace, and the whole text loses the whitespace around it. A heredoc's trailing newline or an
+ * editor's padding then does not change it; the spaces inside a line stay. The lines are trimmed
+ * one by one, not with a `$`-anchored pattern, which is quadratic in a long run of spaces inside a line.
  */
 export function normalizePrompt(text: string): string {
   return text
+    .normalize('NFC')
     .replace(/\r\n?/g, '\n')
-    .replace(/[^\S\n]+$/gm, '')
+    .split('\n')
+    .map(line => line.trimEnd())
+    .join('\n')
     .trim();
 }
 
