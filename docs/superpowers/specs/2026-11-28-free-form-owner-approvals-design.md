@@ -9,6 +9,7 @@ Approving a phase from the prompt does not work in practice. On 2026-11-28 the o
 1. Claude Code treats a line that starts with `/` as one of its own commands. `/approve` is not one, so the interactive terminal answers `Unknown command` and sends nothing: neither the model nor the kit's prompt hook sees it.
 2. The session was on `main`. The prompt hook takes the task only from the branch (`task/<issue>-…`), so on `main` it finds none.
 3. The suggested workaround (a leading space, ` /approve`) reached the hook (prompt record at 19:01:32 with `issue: 8`), yet no `prompt` approval was recorded; the stage ended up approved as `unverified` by another route. Why the hook did not take it is not known yet.
+   Finding on #11 (19:13, after the design was approved): the owner's ` /approve` was recorded on the issue (source `prompt`), yet the hook told the agent "could not reach GitHub; approval not recorded". The 6 s prompt deadline ran out after or during the write, so the hook reports a failure it cannot know about. On #8 the write probably did not finish in time. The fix must cover this: on a timeout the hook re-reads the state, or says the outcome is unknown and tells the agent how to check (`sdlc status`). It never says "not recorded" without knowing.
 4. A `/approve` comment on the issue does not help when `gh` runs as the owner: the tool cannot tell the owner's comment from the agent's.
 
 The owner's verdict: "this must not happen, it is unusable". Approving must be as natural as answering a colleague: free text, any language, any branch.
