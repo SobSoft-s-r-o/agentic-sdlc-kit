@@ -212,15 +212,16 @@ describe('approve --from-prompt', () => {
     expect(state.stages.brainstorming?.approval?.ref).toBe(promptRef('claude', 's1', 'p1', 'approve-brainstorming', typed));
   });
 
-  it('refuses a prompt that is already recorded, posting and writing nothing more', async () => {
+  it('refuses a prompt run again once its decision is recorded, posting and writing nothing more', async () => {
     const h = setup();
     const issue = await pausedFeature(h);
     await logPrompt(h);
     await approve(h.ctx, issue, { action: 'approve', fromPrompt: fromPrompt() });
     const before = await snapshot(h, issue);
 
+    // The task no longer waits for the decision, so this is refused before the prompt log is read.
     await expect(approve(h.ctx, issue, { action: 'approve', fromPrompt: fromPrompt('schvaľujem\n') })).rejects.toThrow(
-      /already recorded/,
+      `#${issue} waits for no owner decision`,
     );
 
     expect(await snapshot(h, issue)).toEqual(before);
@@ -342,6 +343,35 @@ describe('approve --from-prompt', () => {
         /does not end on owner acceptance/,
       );
       expect(quoted(h.tracker, issue)).toEqual([]);
+    });
+
+    it('a decision the task does not wait for, naming the one it waits for', async () => {
+      const h = setup();
+      const issue = await publishedAnalysis(h);
+      await logPrompt(h);
+      const before = await snapshot(h, issue);
+
+      await expect(approve(h.ctx, issue, { action: 'approve', fromPrompt: fromPrompt() })).rejects.toThrow(
+        `#${issue} waits for the owner's accept, not approve`,
+      );
+
+      expect(await snapshot(h, issue)).toEqual(before);
+      expect(quoted(h.tracker, issue)).toEqual([]);
+    });
+
+    it('a decision when the task waits for none, saying so', async () => {
+      const h = setup();
+      const issue = await newTask(h);
+      await stageStart(h.ctx, issue, 'brainstorming');
+      await stagePublish(h.ctx, issue, 'brainstorming', { file: summary, needsApproval: false });
+      await logPrompt(h);
+      const before = await snapshot(h, issue);
+
+      await expect(approve(h.ctx, issue, { action: 'approve', fromPrompt: fromPrompt() })).rejects.toThrow(
+        `#${issue} waits for no owner decision`,
+      );
+
+      expect(await snapshot(h, issue)).toEqual(before);
     });
 
     it('a context that does not know the repository, so cannot find the prompt log', async () => {

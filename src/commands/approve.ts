@@ -1,3 +1,4 @@
+import { pendingDecision } from '../core/pendingDecision.js';
 import type { Command } from 'commander';
 import {
   APPROVAL_ACTIONS,
@@ -292,6 +293,17 @@ async function approveFromPrompt(
   const { issue, state } = loaded.task;
   // Both are known before anything is read or posted: a refusal leaves no comment behind it.
   if (action === 'cancel' && !reason) throw new Error('cancel needs a reason (--reason <text>)');
+  // A free-form "yes" answers the decision the task waits for, never another one (`cancel` answers none).
+  if (action !== 'cancel') {
+    const pending = pendingDecision(state, loaded.type);
+    if (pending !== action) {
+      throw new ApprovalRefusedError(
+        pending === undefined
+          ? `#${issue} waits for no owner decision, so a prompt cannot ${action} it`
+          : `#${issue} waits for the owner's ${pending}, not ${action}`,
+      );
+    }
+  }
   const floor = promptFloor(state, action, phase);
   if (floor === undefined) {
     throw new ApprovalRefusedError(
