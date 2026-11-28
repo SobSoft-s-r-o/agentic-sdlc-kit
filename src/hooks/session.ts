@@ -105,8 +105,27 @@ export const promptRef = (
   promptId: string | undefined,
   fallbackKey: string,
   prompt: string,
-): string =>
-  `prompt:${harness}:${sessionId ?? 'nosession'}:${promptId ?? fallbackKey}:${promptSha256(prompt).slice(0, 16)}`;
+): string => promptRefOfHash(harness, sessionId, promptId, fallbackKey, promptSha256(prompt));
+
+/**
+ * `promptRef` for a prompt that is known by its hash (`promptSha256`) and no longer by its text: the
+ * reference `sdlc approve --from-prompt` builds from the prompt record. It is the one the hook builds
+ * for the same prompt, so the two routes see one prompt as one decision.
+ */
+export const promptRefOfHash = (
+  harness: HookHarness,
+  sessionId: string | undefined,
+  promptId: string | undefined,
+  fallbackKey: string,
+  sha256: string,
+): string => `prompt:${harness}:${sessionId ?? 'nosession'}:${promptId ?? fallbackKey}:${sha256.slice(0, 16)}`;
+
+/**
+ * A prompt id is put in a command line in the reminder: only what is safe there is. Every id the
+ * harnesses give (a UUID, a turn id) is, and so is the time of a Gemini prompt record. `sdlc approve
+ * --from-prompt` takes only such a key back.
+ */
+export const SAFE_PROMPT_KEY = /^[A-Za-z0-9._:+-]{1,128}$/;
 
 /**
  * Who a prompt approval is recorded for. The prompt comes from the human at the keyboard, so with

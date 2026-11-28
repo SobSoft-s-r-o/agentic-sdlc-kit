@@ -38,6 +38,7 @@ import {
   promptNormSha256,
   promptRef,
   promptSha256,
+  SAFE_PROMPT_KEY,
   sessionContext,
   severalWaiting,
   type WaitingDecision,
@@ -695,12 +696,6 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
     return notRecordedLine(error);
   }
 }
-
-/**
- * A prompt id is put in a command line in the reminder: only what is safe there is. Every id the
- * harnesses give (a UUID, a turn id) is, and so is the time of a Gemini prompt record.
- */
-const SAFE_PROMPT_KEY = /^[A-Za-z0-9._:+-]{1,128}$/;
 
 /**
  * For a human prompt that is no owner command: a line for each decision that waits for the owner,

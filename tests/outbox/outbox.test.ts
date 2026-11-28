@@ -301,6 +301,9 @@ describe('which command lines may be queued', () => {
     [['approve', '5', 'approve', '--json=true']],
     [['approve', '5', 'approve', '--dry-run']],
     [['approve', '5', 'approve', '--dry-run=1']],
+    // The prompt text is on stdin, which a replay does not have, and an old prompt must not be replayed later.
+    [['approve', '5', 'approve', '--from-prompt', 'p1']],
+    [['approve', '5', 'approve', '--from-prompt=p1']],
   ])('refuses %j', argv => {
     expect(isQueueableArgv(argv)).toBe(false);
   });
@@ -347,6 +350,7 @@ describe('which command lines may be queued', () => {
       [['--config', 'other.yaml', 'approve', '5', 'approve']],
       [['approve', '5', 'approve', '--config=other.yaml']],
       [['approve', '5', 'approve', '--dry-run']],
+      [['approve', '5', 'approve', '--from-prompt', 'p1']],
       [['stage', 'start', '5', 'planning', '--verify', 'x']],
       [['task', 'new', '--title', 'T']],
       [[]],

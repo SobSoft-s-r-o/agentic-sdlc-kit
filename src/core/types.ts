@@ -41,7 +41,12 @@ export interface TaskTypeDef {
 }
 
 export interface Approval {
-  source: 'prompt' | 'comment' | 'unverified';
+  /**
+   * `prompt`: the prompt hook matched an owner command in a human prompt. `prompt-judged`: the agent
+   * judged a free-form human prompt to be the decision, and the CLI proved the text is that prompt.
+   * `comment`: an owner's comment. `unverified`: no proof (observe mode).
+   */
+  source: 'prompt' | 'prompt-judged' | 'comment' | 'unverified';
   ref: string;
   by: string;
   at: string;

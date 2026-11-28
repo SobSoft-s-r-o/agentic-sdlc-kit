@@ -60,14 +60,18 @@ export const QUEUEABLE_COMMANDS: readonly (readonly string[])[] = [
 export const isQueueableCommandPath = (path: string): boolean =>
   QUEUEABLE_COMMANDS.some(words => words.join(' ') === path);
 
-/** Options that never belong in a queued command line: another config, a shell command to run, output and dry-run modes. */
-const REFUSED_OPTIONS: readonly string[] = ['--config', '--verify', '--json', '--dry-run'];
+/**
+ * Options that never belong in a queued command line: another config, a shell command to run, output
+ * and dry-run modes, and `--from-prompt`, whose prompt text is on stdin (a replay has none) and which
+ * is only good while that prompt is the owner's latest: a replay later must not approve from it.
+ */
+const REFUSED_OPTIONS: readonly string[] = ['--config', '--verify', '--json', '--dry-run', '--from-prompt'];
 
 /**
  * Whether `argv` is a command line `sdlc sync` may run: it starts with the words of a queueable
- * command (no global option before them) and holds none of `--config`, `--verify`, `--json` and
- * `--dry-run`, in either `--x v` or `--x=v` form. Sync checks every line with this before it runs it,
- * so a line written by hand cannot make it run anything else.
+ * command (no global option before them) and holds none of `--config`, `--verify`, `--json`,
+ * `--dry-run` and `--from-prompt`, in either `--x v` or `--x=v` form. Sync checks every line with
+ * this before it runs it, so a line written by hand cannot make it run anything else.
  */
 export function isQueueableArgv(argv: readonly string[]): boolean {
   if (!QUEUEABLE_COMMANDS.some(words => words.every((word, index) => argv[index] === word))) return false;
