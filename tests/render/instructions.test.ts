@@ -228,6 +228,11 @@ describe('renderData', () => {
     expect(renderData(minimal()).productionData).toBe(false);
   });
 
+  it('knows whether a type that ends on a deploy is enabled', () => {
+    expect(renderData(full()).deployTypes).toBe(true);
+    expect(renderData(minimal()).deployTypes).toBe(false);
+  });
+
   it('lists the targets with their environment and how each deploys', () => {
     const { targets } = renderData(full());
     expect(targets).toEqual([
@@ -547,6 +552,13 @@ describe('the managed block', () => {
     const without = blockText(minimal());
     expect(without).not.toMatch(/Targets:/);
     expect(without).not.toMatch(/Deployment targets/);
+  });
+
+  it('says which type ships and waits for a deploy or release, only when such a type is enabled', () => {
+    expect(blockText(full())).toContain(
+      '- Work that reaches users (code, a package, an app) is a type that ends on a deploy, such as `feature` or `bugfix`: after the merge it waits as Awaiting deployment until its targets are deployed or released. Use `tooling` only for changes that never ship (CI, repository setup, dev scripts).',
+    );
+    expect(blockText(minimal())).not.toContain('Awaiting deployment');
   });
 
   it('lists the quality gate, or says there is none', () => {

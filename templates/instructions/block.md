@@ -14,6 +14,9 @@ Work is tracked with the `sdlc` CLI as GitHub issues on a Projects board, and th
 
 ### Starting work
 - New work request: run `sdlc task new --type <id> --title "<title>" --summary "<one line>"` before any brainstorming, diagnosis or edit. Propose the type; the owner can correct it (`sdlc task set-type`). An existing issue is adopted with `sdlc task new --issue <n> --type <id>`.
+{{#if deployTypes}}
+- Work that reaches users (code, a package, an app) is a type that ends on a deploy, such as `feature` or `bugfix`: after the merge it waits as Awaiting deployment until its targets are deployed or released. Use `tooling` only for changes that never ship (CI, repository setup, dev scripts).
+{{/if}}
 - Status question: answer it (`sdlc status`); create no task.
 - Continuation of tracked work: stay in the same task and issue; never open a second one.
 
