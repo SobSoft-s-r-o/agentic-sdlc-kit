@@ -1,3 +1,4 @@
+import { pendingDecision } from '../core/pendingDecision.js';
 import type { Command } from 'commander';
 import {
   APPROVAL_ACTIONS,
@@ -13,8 +14,12 @@ import {
   type ApprovalAction,
 } from '../core/approvals.js';
 import { parsePrBody } from '../core/prBody.js';
+import { provePrompt, quoteForIssue } from '../core/promptProof.js';
 import { renderCancelReport } from '../core/summary.js';
 import type { Approval, Phase, TaskState } from '../core/types.js';
+import { PROMPTS_FILE, readJsonLines, type LoggedPrompt } from '../hooks/localLog.js';
+import { promptApprover, promptRefOfHash } from '../hooks/session.js';
+import { HOOK_HARNESSES } from '../hooks/types.js';
 import type { IssueComment, PrInfo } from '../tracker/types.js';
 import {
   commitLoaded,
@@ -29,6 +34,7 @@ import {
   type ContextFactory,
   type LoadedTask,
 } from './context.js';
+import { readAllStdin } from './githook.js';
 
 export { APPROVAL_ACTIONS, type ApprovalAction };
 
@@ -42,6 +48,13 @@ export interface ApproveInput {
   commentUrl?: string;
   /** Records the approval without proof; observe mode only. */
   unverified?: boolean;
+  /**
+   * The owner's decision as the agent judged it from their prompt: `key` names the prompt in the
+   * prompt log (the id the prompt hook handed the agent) and `text` is the prompt as the agent has
+   * it. The decision is recorded only when `provePrompt` shows the text is that prompt, fresh and the
+   * owner's latest. A source of its own: not together with `commentUrl` or `unverified`.
+   */
+  fromPrompt?: { key: string; text: string };
 }
 
 /** The thread (issue or PR number) a comment URL points into, when the URL says. */
@@ -144,49 +157,223 @@ export function unverifiedAt(state: TaskState, now: string): string {
  * comes from and that it is genuine; this only applies it. The task is read here unless the caller
  * already has it (`loaded`, so a caller that looked at the state first does not read it twice).
  * `phase` defaults to the task's current phase and only matters for `approve`; `cancel` needs a
- * reason and posts the cancel report before the state is written.
+ * reason and posts the cancel report before the state is written. `input.comment`, when given, is
+ * posted on the issue first of all, also before the state is written: a refused or failed decision
+ * leaves no comment behind it, and a failed write leaves the comment and says so.
  */
 export async function applyApproval(
   ctx: CommandContext,
   issue: number,
-  input: { action: ApprovalAction; phase?: Phase; reason?: string },
+  input: { action: ApprovalAction; phase?: Phase; reason?: string; comment?: string },
   approval: Approval,
   loaded?: LoadedTask,
 ): Promise<TaskState> {
-  const { action } = input;
+  const { action, comment } = input;
   const task = loaded ?? (await loadTask(ctx, issue));
   const phase = input.phase ?? task.task.state.phase;
   const reason = input.reason?.trim() ?? '';
   if (action === 'cancel' && !reason) throw new Error('cancel needs a reason (--reason <text>)');
 
+  const posts = [
+    ...(comment === undefined ? [] : ['the comment']),
+    ...(action === 'cancel' ? ['the cancel report'] : []),
+  ];
+  const post = (body: string): Promise<unknown> =>
+    trackerStep('postComment', issue, () => ctx.tracker.postComment(issue, body), 'the state was not changed');
   return commitLoaded(ctx, task, approvalEvent(action, phase, reason, approval), {
     beforeWrite:
-      action === 'cancel'
-        ? async next => {
-            const report = renderCancelReport(next);
-            await trackerStep('postComment', issue, () => ctx.tracker.postComment(issue, report), 'the state was not changed');
-          }
-        : undefined,
-    writeHint: action === 'cancel' ? 'the cancel report was posted; the state was not changed' : undefined,
+      posts.length === 0
+        ? undefined
+        : async next => {
+            if (comment !== undefined) await post(comment);
+            if (action === 'cancel') await post(renderCancelReport(next));
+          },
+    writeHint:
+      posts.length === 0
+        ? undefined
+        : `${posts.join(' and ')} ${posts.length > 1 ? 'were' : 'was'} posted; the state was not changed`,
   });
+}
+
+const PROMPT_IS_ALONE = '--from-prompt is a source of its own: do not combine it with --comment-url or --unverified';
+
+/** Throws when `--from-prompt` is given together with another source of the approval. */
+function assertPromptIsAlone(fromPrompt: boolean, otherSource: boolean): void {
+  if (fromPrompt && otherSource) throw new Error(PROMPT_IS_ALONE);
+}
+
+/** What a prompt must be later than to speak for a decision, and what to call it in the refusal. */
+interface PromptFloor {
+  at: string;
+  what: string;
+}
+
+/** The dates among `times`, as given: a missing time or one that is not a date is left out. */
+const dated = (times: readonly (string | undefined)[]): string[] =>
+  times.filter((time): time is string => msOf(time) !== undefined);
+
+/**
+ * The floor of a `cancel` by prompt. The owner can cancel at any time, so no publish speaks for it,
+ * yet a prompt written before the task existed must not be able to cancel it: a session the owner
+ * left days ago still has a newest prompt. The state has no creation stamp, so the task's start is
+ * the earliest time it records (a published stage, evidence, a type change, the result, the merge);
+ * a task reopened since is dated by the reopen if that is later. A stage published again keeps only
+ * its latest time, so the start can only come out late, which makes the floor stricter, never laxer.
+ * `undefined` when the state records no time at all (a task just created): there is nothing to show
+ * a prompt newer than.
+ */
+function cancelFloor(state: TaskState): PromptFloor | undefined {
+  const [started] = dated([
+    ...Object.values(state.stages).map(stage => stage?.publishedAt),
+    ...state.evidence.map(item => item.at),
+    ...(state.typeChanges ?? []).map(change => change.at),
+    state.resultPublishedAt,
+    state.finalMergedAt,
+  ]).sort((a, b) => Date.parse(a) - Date.parse(b));
+  const [reopened] = dated([state.reopenedAt]);
+  if (reopened !== undefined && (started === undefined || msOf(reopened)! >= msOf(started)!)) {
+    return { at: reopened, what: 'the reopen of the task' };
+  }
+  return started === undefined ? undefined : { at: started, what: 'the start of the task' };
+}
+
+/**
+ * What a prompt must be later than to speak for `action`: the published stage (`approve`), the
+ * published result (`accept`), the merge of the final PR (`ran`), the start or the last reopen of
+ * the task (`cancel`). `undefined` means there is nothing to date the prompt against: the thing was
+ * never published or merged, or the task has no recorded time.
+ */
+function promptFloor(state: TaskState, action: ApprovalAction, phase: Phase): PromptFloor | undefined {
+  const floor = (at: string | undefined, what: string): PromptFloor | undefined =>
+    at === undefined ? undefined : { at, what };
+  switch (action) {
+    case 'approve':
+      return floor(state.stages[phase]?.publishedAt, 'the published revision');
+    case 'accept':
+      return floor(state.resultPublishedAt, 'the published result');
+    case 'ran':
+      return floor(state.finalMergedAt, 'the merge of the final PR');
+    case 'cancel':
+      return cancelFloor(state);
+  }
+}
+
+/** The first line of the issue comment that quotes the owner: which decision, on what. */
+function promptCommentHeading(state: TaskState, action: ApprovalAction, phase: Phase): string {
+  switch (action) {
+    case 'approve': {
+      const revision = state.stages[phase]?.revision;
+      return `Owner's approve of ${phase}${revision === undefined ? '' : ` (revision ${revision})`}, from the prompt:`;
+    }
+    case 'accept':
+      return "Owner's accept of the result, from the prompt:";
+    case 'ran':
+      return "Owner's confirmation that the run was done (ran), from the prompt:";
+    case 'cancel':
+      return "Owner's cancel of the task, from the prompt:";
+  }
+}
+
+/**
+ * The owner's decision as the agent judged it from a free-form prompt (`--from-prompt`). The kit
+ * cannot read intent, so it proves provenance: the text is a prompt the prompt hook recorded for a
+ * human (`provePrompt`: fresh, the owner's latest of the session, later than what it decides on), and
+ * it is not already recorded as a decision (the reference is the hook's own for the same prompt, so
+ * either route counts a prompt once). The decision is recorded with source `prompt-judged`, at the
+ * time of the prompt, and the issue gets a comment quoting the owner (`quoteForIssue`), posted first.
+ * The prompt text goes nowhere else: not into the prompt log, not into the state.
+ */
+async function approveFromPrompt(
+  ctx: CommandContext,
+  loaded: LoadedTask,
+  input: { action: ApprovalAction; phase: Phase; reason: string },
+  prompt: { key: string; text: string },
+): Promise<TaskState> {
+  const { action, phase, reason } = input;
+  const { issue, state } = loaded.task;
+  // Both are known before anything is read or posted: a refusal leaves no comment behind it.
+  if (action === 'cancel' && !reason) throw new Error('cancel needs a reason (--reason <text>)');
+  // A free-form "yes" answers the decision the task waits for, never another one (`cancel` answers none).
+  if (action !== 'cancel') {
+    const pending = pendingDecision(state, loaded.type);
+    if (pending !== action) {
+      throw new ApprovalRefusedError(
+        pending === undefined
+          ? `#${issue} waits for no owner decision, so a prompt cannot ${action} it`
+          : `#${issue} waits for the owner's ${pending}, not ${action}`,
+      );
+    }
+  }
+  const floor = promptFloor(state, action, phase);
+  if (floor === undefined) {
+    throw new ApprovalRefusedError(
+      action === 'cancel'
+        ? `nothing is recorded for #${issue} yet that dates the task, so a prompt cannot be shown to be newer than it; record the cancel from the owner's comment (--comment-url) instead`
+        : `nothing is published or merged for #${issue} that a prompt could ${action}`,
+    );
+  }
+  if (ctx.repoRoot === undefined) {
+    throw new ApprovalRefusedError('cannot find the prompt log: run sdlc inside the repository whose prompts these are');
+  }
+
+  const records = await readJsonLines<LoggedPrompt>(ctx.repoRoot, PROMPTS_FILE);
+  const proof = provePrompt(records, prompt.key, prompt.text, floor.at, floor.what);
+  if ('refused' in proof) throw new ApprovalRefusedError(proof.refused);
+  const { record } = proof;
+  const harness = HOOK_HARNESSES.find(known => known === record.harness);
+  if (harness === undefined) throw new ApprovalRefusedError(`the record of the prompt ${prompt.key} is malformed`);
+
+  const ref = promptRefOfHash(
+    harness,
+    record.sessionId,
+    record.promptId,
+    action === 'approve' ? `approve-${phase}` : action,
+    record.sha256,
+  );
+  if (recordedRefs(state).has(normalizeCommentUrl(ref))) {
+    throw new Error(`the prompt ${prompt.key} is already recorded as an approval of #${issue}`);
+  }
+
+  // As the hook does: with one owner the prompt is theirs, whatever login the tool runs as.
+  const login =
+    ctx.cfg.owners.length === 1
+      ? undefined
+      : await trackerStep('authenticatedLogin', undefined, () => ctx.tracker.authenticatedLogin());
+  const approver = promptApprover(ctx.cfg, login);
+  if ('refused' in approver) throw new ApprovalRefusedError(approver.refused);
+
+  return applyApproval(
+    ctx,
+    issue,
+    {
+      action,
+      phase,
+      reason,
+      comment: `${promptCommentHeading(state, action, phase)}\n\n${quoteForIssue(prompt.text)}`,
+    },
+    { source: 'prompt-judged', ref, by: approver.by, at: record.at },
+    loaded,
+  );
 }
 
 /**
  * Records an owner decision on the task: `approve` a published stage, `accept` the published result,
  * confirm the production-data run (`ran`) or `cancel`. The decision needs a source: an owner's
- * `commentUrl`, or `unverified` (observe mode only). The comment must be that command (`/approve`,
+ * `commentUrl`, `unverified` (observe mode only), or a `fromPrompt` the agent judged to be the
+ * owner's decision (`approveFromPrompt`; either mode). The comment must be that command (`/approve`,
  * `/accept`, `/ran`, `/cancel <reason>`), never edited after posting, and newer than what it acts
  * on. A comment by the tool's own login is the agent approving itself: refused in enforce mode,
  * recorded as unverified in observe mode. `cancel` needs a reason, from `input.reason` or else the
  * comment, and posts the cancel report before the state is written.
  */
 export async function approve(ctx: CommandContext, issue: number, input: ApproveInput): Promise<TaskState> {
-  const { action, commentUrl, unverified = false } = input;
+  const { action, commentUrl, unverified = false, fromPrompt } = input;
+  assertPromptIsAlone(fromPrompt !== undefined, commentUrl !== undefined || unverified);
   if (commentUrl !== undefined && unverified) throw new Error('Use either --comment-url or --unverified, not both');
   if (unverified && ctx.cfg.mode !== 'observe') {
     throw new Error('unverified approvals are not allowed in enforce mode');
   }
-  if (commentUrl === undefined && !unverified) {
+  if (commentUrl === undefined && !unverified && fromPrompt === undefined) {
     throw new Error('An approval needs --comment-url <url>, or --unverified in observe mode');
   }
 
@@ -197,6 +384,8 @@ export async function approve(ctx: CommandContext, issue: number, input: Approve
 
   // Fail on anything but timing (not published, wrong task type, done) before looking up comments.
   assertApprovalFits(state, loaded.type, action, phase, reason);
+
+  if (fromPrompt !== undefined) return approveFromPrompt(ctx, loaded, { action, phase, reason }, fromPrompt);
 
   let prsRead: Promise<PrInfo[]> | undefined;
   const listPrs = (): Promise<PrInfo[]> =>
@@ -215,6 +404,7 @@ export async function approve(ctx: CommandContext, issue: number, input: Approve
     const checked = await validateCommentApproval({
       comment,
       action,
+      issue,
       phase,
       state,
       cfg: ctx.cfg,
@@ -228,8 +418,25 @@ export async function approve(ctx: CommandContext, issue: number, input: Approve
   return applyApproval(ctx, issue, { action, phase, reason }, approval, loaded);
 }
 
-/** Registers `sdlc approve <issue> <action>`. */
-export function registerApproveCommand(program: Command, makeContext: ContextFactory): void {
+/**
+ * The prompt for `--from-prompt <key>`: the key and all of stdin, as UTF-8. The other sources are
+ * refused first, so a refused command never waits for stdin.
+ */
+async function promptFromStdin(
+  key: string,
+  options: { commentUrl?: string; unverified?: boolean },
+  readStdin: () => Promise<string>,
+): Promise<{ key: string; text: string }> {
+  assertPromptIsAlone(true, options.commentUrl !== undefined || options.unverified === true);
+  return { key, text: await readStdin() };
+}
+
+/** Registers `sdlc approve <issue> <action>`. `readStdin` gives the prompt text for `--from-prompt`. */
+export function registerApproveCommand(
+  program: Command,
+  makeContext: ContextFactory,
+  readStdin: () => Promise<string> = () => readAllStdin(),
+): void {
   program
     .command('approve')
     .description('Record an owner decision: approve a stage, accept a result, confirm a run or cancel')
@@ -239,23 +446,37 @@ export function registerApproveCommand(program: Command, makeContext: ContextFac
     .option('--reason <text>', 'cancel: why the task is cancelled')
     .option('--comment-url <url>', "URL of the owner's comment on the issue or one of its PRs")
     .option('--unverified', 'record the approval without a source (observe mode only)')
+    .option(
+      '--from-prompt <key>',
+      "record the decision from the owner's latest prompt: the key the prompt hook gave, the prompt text on stdin",
+    )
     .option('--json', 'print machine-readable JSON')
     .action(
       async (
         issue: string,
         action: string,
-        options: { phase?: string; reason?: string; commentUrl?: string; unverified?: boolean; json?: boolean },
+        options: {
+          phase?: string;
+          reason?: string;
+          commentUrl?: string;
+          unverified?: boolean;
+          fromPrompt?: string;
+          json?: boolean;
+        },
       ) => {
         await runCommand(
           makeContext,
           options,
-          ctx =>
+          async ctx =>
             approve(ctx, parseIssueNumber(issue), {
               action: parseChoice(action, APPROVAL_ACTIONS, 'action'),
               phase: options.phase === undefined ? undefined : parsePhase(options.phase),
               reason: options.reason,
               commentUrl: options.commentUrl,
               unverified: options.unverified === true,
+              ...(options.fromPrompt === undefined
+                ? {}
+                : { fromPrompt: await promptFromStdin(options.fromPrompt, options, readStdin) }),
             }),
           describeState,
         );

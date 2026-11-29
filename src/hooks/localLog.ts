@@ -50,6 +50,8 @@ export interface LoggedPrompt {
   issue?: number;
   /** The full hex SHA-256 of the prompt text. */
   sha256: string;
+  /** The full hex SHA-256 of the normalised prompt text; records from before it was added lack it. */
+  normSha256?: string;
 }
 
 /** The path of `file` in the cache directory of the repository at `root`. */

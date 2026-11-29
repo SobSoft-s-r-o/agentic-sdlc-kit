@@ -22,7 +22,7 @@ Coding agents are fast. They are also easy to lose track of:
 |---|---|
 | A request lives only in a chat | Every request becomes a GitHub issue, created by the agent before it touches anything |
 | Progress is in the agent's head | A hidden state comment on the issue holds the phase, status, PRs, approvals and deployments; the board mirrors it |
-| The agent decides when the design is good enough | Design and plan are published on the issue and the task **pauses** until you comment `/approve` |
+| The agent decides when the design is good enough | Design and plan are published on the issue and the task **pauses** until you approve it, in the agent's session or with an `/approve` comment |
 | Anything can be merged or deployed | Only you merge and deploy; hooks refuse `gh pr merge --admin`, merges through the API, and other forbidden actions |
 | Status reports are manual | `sdlc status` and the board show what is in progress, in review, waiting on you or stale |
 | A lost session loses the thread | The next session is told its task, phase and next step at start |

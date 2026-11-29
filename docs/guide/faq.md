@@ -4,20 +4,29 @@ Answers to the questions and problems you are most likely to meet, including the
 
 ## Approvals
 
-### Claude Code says "Unknown command: /approve"
+### How do I approve a phase, accept a result or confirm a run?
 
-Claude Code treats a prompt that starts with `/` as one of its own slash commands. Type the command with a leading space: ` /approve`. The prompt hook reads the first non-empty line, so it still sees `/approve`.
+Write it in the agent's session in your own words, in any language: "schvaľujem", "ok, go ahead", "looks good, continue". When a decision waits for you, the prompt hook tells the agent which task it is and how to record it, and the agent records it only if your message is a plain yes. You can also type `/approve`, `/accept` or `/ran`, or `/cancel <reason>`; the hook records those itself. Which task a decision goes to depends on the branch the session is on (see the next question). When no session is open, comment `/approve` on the issue instead. An approval given in words is recorded as `prompt-judged`, and the issue quotes what you wrote (the first 280 characters, normalised), so you can see what was taken for your yes.
 
-Two more conditions apply:
+### I am not on the task's branch. Which task does my approval go to?
 
-- The session must be on the task's branch, usually in its worktree. The hook records the approval on the task of the *current branch*. From `main` it finds no task.
-- The hook needs GitHub. If it prints that it did not record the approval (for example no task on the branch, GitHub unreachable, or the `gh` login is not one of the `owners`), approve with a comment on the issue instead.
+On a task branch (`task/<n>-…`) the hook looks only at that branch's task: a bare `/approve` goes to it, and a free-text "ok" for another task gets no reminder for that task. On any other branch, `main` included, it reads the board and takes the one task that waits for you; when several wait it adds one line per task, a typed command records nothing and the agent asks which one: answer `/approve 11` or "schvaľujem #11". To decide another task from a task branch, name it: `/approve 11` works from any branch. Words after the number are ignored (`/approve 11 thanks` approves #11), but a number the hook cannot read (`/approve 11a`, `/approve #0`) records nothing: it never falls back to another task. The board is read for at most 6 seconds; when it does not answer in time, a typed command records nothing and the hook asks you to name the task. `/cancel <reason>` is the exception: it applies to the task of the branch only, never to one picked from the board, because cancelling a guessed task is destructive.
 
-Making this smoother is tracked in [issue #12](https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/issues/12).
+### The agent asked me to write a phrase instead of recording my answer. Why?
+
+It was not 100 % sure that your message was an unconditional approval. A condition ("ok, but change X"), a question, a request for changes, a quote or a mixed answer is not an approval, so nothing is recorded and the agent asks again with the exact phrase in quotes, in your language, for example: write "schvaľujem" to approve the design of #11. Write that phrase and it is recorded.
+
+### Claude Code says "Unknown command" when I type `/approve`.
+
+`sdlc init` and `sdlc upgrade` register `/approve`, `/accept`, `/ran` and `/cancel` as Claude Code skills (and as Gemini CLI commands), so that the harness delivers the line to the hook instead of answering itself. Run `sdlc upgrade` to write them. Codex has no commands of this kind: write your decision in words.
+
+### The hook said it did not record my approval
+
+It says why: no task on the branch, GitHub unreachable or too slow, or the `gh` login is not one of the `owners` while several are configured. Write your decision again once the cause is gone, or name the task (`/approve 11`). When no session is open, comment `/approve` on the issue.
 
 ### My `/approve` comment was refused or marked "unverified"
 
-The agent's `gh` runs under your own account, so the kit cannot tell your comment from the agent approving itself. In `enforce` mode it is refused; in `observe` mode it is recorded as unverified. Give the agent its own account under `agents:`, or approve from the prompt as above. See [Owner and agent accounts](control-and-safety.md#owner-and-agent-accounts).
+The agent's `gh` runs under your own account, so the kit cannot tell your comment from the agent approving itself. In `enforce` mode it is refused; in `observe` mode it is recorded as unverified. Give the agent its own account under `agents:`, or decide in the agent's session as above. See [Owner and agent accounts](control-and-safety.md#owner-and-agent-accounts).
 
 ### My comment on the PR was ignored
 

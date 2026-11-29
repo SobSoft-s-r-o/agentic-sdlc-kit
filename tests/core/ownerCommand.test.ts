@@ -51,4 +51,61 @@ describe('parseOwnerCommand', () => {
   it('gives no reason for commands that take none', () => {
     expect(parseOwnerCommand('/approve because')).not.toHaveProperty('reason');
   });
+
+  describe('the issue the owner names', () => {
+    it.each<[string, OwnerCommand]>([
+      ['/approve 11', { action: 'approve', issue: 11 }],
+      ['/approve #11', { action: 'approve', issue: 11 }],
+      ['/accept #7', { action: 'accept', issue: 7 }],
+      ['/ran 11', { action: 'ran', issue: 11 }],
+      ['/Approve   11   \nthanks', { action: 'approve', issue: 11 }],
+      ['/APPROVE\t#3', { action: 'approve', issue: 3 }],
+      ['/approve 11 thanks', { action: 'approve', issue: 11 }],
+      ['/approve #11 thanks, looks good', { action: 'approve', issue: 11 }],
+      ['/accept 7\tok', { action: 'accept', issue: 7 }],
+    ])('reads %s', (body, expected) => {
+      expect(parseOwnerCommand(body)).toEqual(expected);
+    });
+
+    it('names no issue for a bare command, or for words that do not start with a number', () => {
+      expect(parseOwnerCommand('/approve')).not.toHaveProperty('issue');
+      expect(parseOwnerCommand('/accept')).not.toHaveProperty('issue');
+      expect(parseOwnerCommand('/ran')).not.toHaveProperty('issue');
+      expect(parseOwnerCommand('/approve thanks')).toEqual({ action: 'approve' });
+      expect(parseOwnerCommand('/approve -1')).toEqual({ action: 'approve' });
+    });
+
+    it.each([
+      '/approve 0',
+      '/approve #0',
+      '/approve 11a',
+      '/approve 1.5',
+      '/approve 11, thanks',
+      '/approve #x',
+      '/approve #',
+      '/accept # 7',
+      '/ran 007x',
+      '/approve 99999999999999999999',
+    ])('reads %s as a command whose task number cannot be read, never as one for the resolved task', body => {
+      const command = parseOwnerCommand(body);
+      expect(command).not.toBeNull();
+      expect(command).toHaveProperty('unreadableIssue', true);
+      expect(command).not.toHaveProperty('issue');
+      expect(command).not.toHaveProperty('typeId');
+    });
+
+    it('keeps the rest of a /cancel line as its reason, not an issue', () => {
+      expect(parseOwnerCommand('/cancel 11')).toEqual({ action: 'cancel', reason: '11' });
+      expect(parseOwnerCommand('/cancel #11')).toEqual({ action: 'cancel', reason: '#11' });
+    });
+
+    it('leaves /merge alone', () => {
+      expect(parseOwnerCommand('/merge 11')).toEqual({ action: 'merge' });
+    });
+
+    it('keeps /approve type <id> a type-change approval, never an issue', () => {
+      expect(parseOwnerCommand('/approve type spike')).toEqual({ action: 'approve', typeId: 'spike' });
+      expect(parseOwnerCommand('/approve type 11')).toEqual({ action: 'approve', typeId: '11' });
+    });
+  });
 });

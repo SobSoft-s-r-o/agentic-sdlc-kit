@@ -523,7 +523,15 @@ export function planUninstall(fs: RepoFs, manifest: Manifest): ApplyPlan {
 // --- applyPlan ------------------------------------------------------------------------------------
 
 /** Directories the kit may have created; an empty one below (or at) these is removed with its files. */
-const PRUNABLE_ROOTS = ['.claude/agents', '.claude/skills', '.codex/agents', '.gemini/agents', '.agents/skills', '.sdlc'];
+const PRUNABLE_ROOTS = [
+  '.claude/agents',
+  '.claude/skills',
+  '.codex/agents',
+  '.gemini/agents',
+  '.gemini/commands',
+  '.agents/skills',
+  '.sdlc',
+];
 
 const parentOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 

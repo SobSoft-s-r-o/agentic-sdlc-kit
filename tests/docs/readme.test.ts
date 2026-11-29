@@ -5,6 +5,9 @@ import type { Command } from 'commander';
 import { describe, expect, it } from 'vitest';
 import { buildProgram } from '../../src/cli.js';
 import { loadConfigFromString } from '../../src/config/schema.js';
+import { PROMPT_DEADLINE_MS } from '../../src/commands/hook.js';
+import { QUOTE_LIMIT } from '../../src/core/promptProof.js';
+import { isQueueableArgv } from '../../src/outbox/outbox.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 /** The text of a document in the repository root; empty when it does not exist (a test then says so). */
@@ -373,5 +376,121 @@ describe.each([
   it('runs sdlc in copyable blocks as npx, never as a bare command that a project install does not put on the PATH', () => {
     const blocks = [...text.matchAll(/^```[^\n]*\n([\s\S]*?)^```[ \t]*$/gm)].flatMap(match => (match[1] ?? '').split('\n'));
     expect(blocks.filter(line => /^\s*sdlc\s/.test(line))).toEqual([]);
+  });
+});
+
+describe('free-form owner approvals in the documents', () => {
+  const threatModel = doc('docs/threat-model.md');
+  const guideFaq = doc('docs/guide/faq.md');
+  const faq = guideFaq.slice(guideFaq.indexOf('\n## Approvals'), guideFaq.indexOf('\n## Tasks and the board'));
+  const controlAndSafety = doc('docs/guide/control-and-safety.md');
+  const cliReference = doc('docs/guide/cli-reference.md');
+
+  it('the guide FAQ says how to approve, how to name a task, and what happens when the agent is not sure', () => {
+    expect(guideFaq).toContain('\n## Approvals');
+    for (const term of [
+      'How do I approve',
+      'in your own words, in any language',
+      '"schvaľujem"',
+      '`/approve`, `/accept` or `/ran`',
+      '`/approve 11`',
+      'from any branch',
+      'the agent asks again with the exact phrase in quotes',
+      'A condition ("ok, but change X")',
+      '`/cancel <reason>`',
+    ]) {
+      expect(faq, term).toContain(term);
+    }
+  });
+
+  it('the guide FAQ says which task a decision goes to: a task branch names its own, any other branch reads the board', () => {
+    for (const term of [
+      'On a task branch (`task/<n>-…`) the hook looks only at that branch\'s task',
+      'On any other branch, `main` included, it reads the board and takes the one task that waits for you',
+      'one line per task',
+      'To decide another task from a task branch, name it: `/approve 11`',
+    ]) {
+      expect(faq, term).toContain(term);
+    }
+    // An unnamed command is not "from any branch": the first answer must not say it works on every branch.
+    expect(faq).not.toContain('Both work whatever branch');
+    // The workaround of the old hook is gone: the commands are registered, and a named task is never dropped.
+    expect(guideFaq).not.toContain('leading space');
+    expect(faq).toContain('it never falls back to another task');
+  });
+
+  it('the guide and INSTALL.md say what the hook does with an approval typed or written in a prompt', () => {
+    for (const [name, text] of [['docs/guide/faq.md', faq], ['docs/guide/control-and-safety.md', controlAndSafety], ['INSTALL.md', install]] as const) {
+      for (const term of ['`prompt-judged`']) expect(text, `${name}: ${term}`).toContain(term);
+    }
+    for (const [name, text] of [['README.md', readme], ['docs/guide/control-and-safety.md', controlAndSafety], ['docs/guide/cli-reference.md', cliReference], ['INSTALL.md', install]] as const) {
+      expect(text, `${name}: --from-prompt`).toContain('--from-prompt');
+    }
+    expect(install).toContain('in your own words');
+  });
+
+  it('control and safety states the registered commands, the judged route and the certainty rule', () => {
+    for (const term of [
+      '`prompt-judged`',
+      'register `/approve`, `/accept`, `/ran` and `/cancel` as Claude Code skills and Gemini CLI commands',
+      'the agent judges it',
+      'it is 100 % sure',
+      '`/cancel` is never resolved from the board',
+      'A comment that names another task (`/approve 12` on #11 or its PR) never counts',
+    ]) {
+      expect(controlAndSafety, term).toContain(term);
+    }
+  });
+
+  it('every option the outbox refuses is named in the threat model, and the README says --from-prompt is never replayed', () => {
+    const refused = ['--config', '--verify', '--json', '--dry-run', '--from-prompt'];
+    for (const option of refused) {
+      expect(isQueueableArgv(['approve', '11', 'approve', option]), `the outbox refuses ${option}`).toBe(false);
+      expect(threatModel, option).toContain(`\`${option}\``);
+    }
+    expect(readme).toContain('never one with `--from-prompt`');
+    expect(install).toContain('`approve --from-prompt` is never queued');
+  });
+
+  it('the threat model states the judged route and its limits', () => {
+    for (const term of [
+      '`prompt-judged`',
+      'An agent that misjudges or lies about intent can record `prompt-judged` on any fresh owner prompt',
+      'the quote on the issue',
+      'a separate agent account',
+      'One prompt can record decisions on several tasks',
+      'is only de-duplicated per task',
+      '`.sdlc/cache/prompts.jsonl`',
+      'the normalised text',
+      'NFC',
+      '`/cancel` is never resolved from the board',
+      'a task with no recorded time yet',
+    ]) {
+      expect(threatModel, term).toContain(term);
+    }
+  });
+
+  it('threat-model items 20 and 21 say which part falls back for Gemini and what a separate agent account does not stop', () => {
+    const section = threatModel.slice(threatModel.indexOf('## Known bypasses'), threatModel.indexOf('## Recommendations'));
+    const item = (n: number): string => section.slice(section.indexOf(`\n${n}. **`), section.indexOf(`\n${n + 1}. **`));
+    // The key that finds the prompt record is the time of the record; the reference of the approval falls back to `approve-<phase>`.
+    expect(item(20)).toContain('the key `--from-prompt` takes is the time of the prompt record');
+    expect(item(20)).toContain('the reference of the approval falls back to `approve-<phase>`');
+    // A separate agent account limits the damage but does not stop `prompt-judged` from being recorded.
+    expect(item(21)).toContain('limits the damage but does not stop `prompt-judged` from being recorded');
+  });
+
+  it('the documents quote the constants of the code: the prompt deadline and the length of the quote', () => {
+    expect(threatModel).toContain(`${PROMPT_DEADLINE_MS / 1000} seconds for a prompt`);
+    expect(threatModel).toContain(`the first ${QUOTE_LIMIT} characters`);
+    expect(faq).toContain(`first ${QUOTE_LIMIT} characters`);
+    expect(controlAndSafety).toContain(`first ${QUOTE_LIMIT} characters`);
+  });
+
+  it('the threat model numbers the known bypasses once, in order', () => {
+    const section = threatModel.slice(threatModel.indexOf('## Known bypasses'), threatModel.indexOf('## Recommendations'));
+    const numbers = [...section.matchAll(/^(\d+)\. \*\*/gm)].map(match => Number(match[1]));
+    expect(numbers.length).toBeGreaterThan(30);
+    expect(numbers).toEqual(numbers.map((_, index) => index + 1));
   });
 });

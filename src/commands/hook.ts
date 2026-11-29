@@ -5,6 +5,7 @@ import { typeRegistry, type Config } from '../config/schema.js';
 import { APPROVAL_ACTIONS, normalizeCommentUrl, recordedRefs, type ApprovalAction } from '../core/approvals.js';
 import { editsAllowed } from '../core/edits.js';
 import { parseOwnerCommand } from '../core/ownerCommand.js';
+import { pendingDecision } from '../core/pendingDecision.js';
 import type { TaskState, TaskTypeDef } from '../core/types.js';
 import { reconcile } from '../engine/reconcile.js';
 import { emptyOutput, renderOutput } from '../hooks/output.js';
@@ -30,12 +31,17 @@ import {
 } from '../hooks/policy.js';
 import { cachedCheckoutOf, mainRootOf, realPathOf, type Checkout, type CheckoutCache } from '../hooks/resolve.js';
 import {
+  decisionReminder,
   isBareCancel,
   pendingActions,
   promptApprover,
+  promptNormSha256,
   promptRef,
   promptSha256,
+  SAFE_PROMPT_KEY,
   sessionContext,
+  severalWaiting,
+  type WaitingDecision,
 } from '../hooks/session.js';
 import { shellViolations } from '../hooks/shell.js';
 import {
@@ -49,7 +55,7 @@ import {
 } from '../hooks/types.js';
 import type { GitRunner } from '../install/provision.js';
 import { queuedCounts } from '../outbox/outbox.js';
-import type { TrackedTask, Tracker } from '../tracker/types.js';
+import { StateChangedError, type TrackedTask, type Tracker } from '../tracker/types.js';
 import { applyApproval } from './approve.js';
 import { CommandError, loadTask, trackerStep, type CommandContext, type LoadedTask } from './context.js';
 import { DeadlineError, deadlineOf, isMissingTaskError, oneLine, type Deadline } from './githook.js';
@@ -70,7 +76,11 @@ import { DeadlineError, deadlineOf, isMissingTaskError, oneLine, type Deadline }
  * waits in the local queue. `prompt` records the prompt by its hash (never its text) and reads it for
  * an owner command: the owner's `/approve`, `/accept`, `/ran` or `/cancel <reason>` typed in a prompt
  * is recorded as an approval of source `prompt`. Only the prompt event does that, and never one from
- * a subagent. Every tracker call of these two events runs under the one shared deadline.
+ * a subagent. The command's task is the issue it names, else the task of the branch, else the one
+ * task that waits for an owner decision (`pendingDecision`), found with one scan of the board. A
+ * human prompt that is no owner command gets a reminder line for each decision that waits instead.
+ * Every tracker call of these two events runs under the one shared deadline; finding the waiting
+ * task of a prompt has `SLOW_EVENT_DEADLINE_MS` of it, so the rest is left for writing the approval.
  */
 
 /** Everything the hook touches outside its own process; the real one is built in `cli.ts`. */
@@ -100,7 +110,8 @@ export interface HookContext {
   spawnSync?(root: string): void;
   /**
    * How long all the task reads of one hook may take in total; defaults to `DEFAULT_DEADLINE_MS`
-   * before a tool call and to `SLOW_EVENT_DEADLINE_MS` for session start and prompt.
+   * before a tool call, to `SLOW_EVENT_DEADLINE_MS` for session start and to `PROMPT_DEADLINE_MS`
+   * for the prompt.
    */
   deadlineMs?: number;
   /**
@@ -131,10 +142,23 @@ export interface HookContext {
  */
 export const DEFAULT_DEADLINE_MS = 3000;
 /**
- * The same for session start and prompt, which the harness lets run 30 s (`HOOK_TIMEOUT_S`) and
- * which have a task to read and an approval to write, not just a verdict to give.
+ * The same for session start, which the harness lets run 30 s (`HOOK_TIMEOUT_S`) and which has a
+ * task to read, not just a verdict to give.
  */
 export const SLOW_EVENT_DEADLINE_MS = 6000;
+/**
+ * The same for the prompt, which reads a task and may then write an owner's approval (a comment and
+ * the state of the task: several GitHub calls). A deadline that ends during that write leaves the
+ * hook not knowing whether it landed, so the prompt gets most of its 30 s (`HOOK_TIMEOUT_S`): this
+ * plus the worst case of two git calls for each of two directories stays below it.
+ */
+export const PROMPT_DEADLINE_MS = 20000;
+/** The deadline each event gets when the context names none. */
+export const DEADLINE_MS: Record<HookEventName, number> = {
+  'pre-tool': DEFAULT_DEADLINE_MS,
+  'session-start': SLOW_EVENT_DEADLINE_MS,
+  prompt: PROMPT_DEADLINE_MS,
+};
 /** Longest one git call of the hook may take; the real context kills a slower git (see `createGitRunner`). */
 export const GIT_TIMEOUT_MS = 2000;
 /** How long a cached task state, read while edits were allowed, is trusted. */
@@ -494,10 +518,14 @@ async function sessionStart(env: HookEnv): Promise<HookOutcome> {
   );
 }
 
-/** Appends the prompt's hash, never its text, to the prompt record; a record that cannot be written is skipped. */
-async function recordPrompt(env: HookEnv, prompt: string): Promise<void> {
+/**
+ * Appends the prompt's hashes, never its text, to the prompt record, and gives the record back. A
+ * record that cannot be written is skipped, and a read-only run writes none: both give `undefined`,
+ * as the prompt then has no record for `sdlc approve --from-prompt` to find.
+ */
+async function recordPrompt(env: HookEnv, prompt: string): Promise<LoggedPrompt | undefined> {
   const { event, checkout } = env;
-  if (env.ctx.readOnly === true) return;
+  if (env.ctx.readOnly === true) return undefined;
   const record: LoggedPrompt = {
     at: env.ctx.now(),
     harness: event.harness,
@@ -505,11 +533,14 @@ async function recordPrompt(env: HookEnv, prompt: string): Promise<void> {
     ...(event.promptId === undefined ? {} : { promptId: event.promptId }),
     ...(checkout.issue === undefined ? {} : { issue: checkout.issue }),
     sha256: promptSha256(prompt),
+    normSha256: promptNormSha256(prompt),
   };
   try {
     await appendJsonLine(mainRootOf(checkout), PROMPTS_FILE, record);
+    return record;
   } catch {
     // The record is a trail, not a rule: a read-only checkout must not stop the prompt.
+    return undefined;
   }
 }
 
@@ -517,14 +548,96 @@ const isApprovalAction = (action: string): action is ApprovalAction =>
   (APPROVAL_ACTIONS as readonly string[]).includes(action);
 
 const NO_TASK_FOR_APPROVAL = 'sdlc: no task on this branch; the approval was not recorded.';
+const NO_SUCH_TASK_FOR_APPROVAL = (issue: number): string =>
+  `sdlc: #${issue} is not a tracked task; the approval was not recorded.`;
+/** A command whose task number cannot be read (`/approve 11a`): it is for no task, and never falls back to one. */
+const UNREADABLE_ISSUE = (action: ApprovalAction): string =>
+  `sdlc: could not read the task number; write it as /${action} 11.`;
+/** The board did not answer within its deadline, so the task of an unnamed command is not known: nothing is recorded. */
+const BOARD_TOO_SLOW = (action: ApprovalAction): string =>
+  `sdlc: could not determine the task in time (the board did not answer); the approval was not recorded. Name the task, as in /${action} 11.`;
 const BARE_CANCEL = 'sdlc: approval not recorded: /cancel needs a reason on the same line, as in "/cancel no longer needed".';
 const READ_ONLY_APPROVAL = 'sdlc: read-only run; the approval was not recorded.';
 const GITHUB_UNREACHABLE = 'sdlc: could not reach GitHub; approval not recorded, ask again or approve by comment';
+/** The deadline passed, or a call failed, while the approval was being written: it may have landed, so it is never called "not recorded". */
+export const APPROVAL_OUTCOME_UNKNOWN = (issue: number): string =>
+  `sdlc: the approval for #${issue} may or may not have been recorded (GitHub did not answer in time); check with \`sdlc status\` and do not ask the owner again until you have.`;
+/** The state of the task was saved, then a step after it failed: the approval stands and `sdlc reconcile` finishes the sync. */
+const APPROVAL_RECORDED_NOT_SYNCED = (issue: number, step: string): string =>
+  `sdlc: the approval for #${issue} was recorded, but the step after it (${step}) failed; run \`sdlc reconcile\` to finish syncing and do not ask the owner again.`;
+
+/** The steps of `applyApproval` that run once the state comment is written (see `saveAndSync`). */
+const STEPS_AFTER_STATE_SAVED: ReadonlySet<string> = new Set(['syncFields', 'setIssueOpen']);
+
+/**
+ * The line for an approval whose write began and failed. What the failure says about GitHub decides
+ * it: a step after the state was saved means it stands; a timeout, or a failed state write, leaves
+ * the outcome unknown; only a refusal that happened before anything was written is "not recorded"
+ * (a transition the state machine refuses, a state that changed under the write, a cancel report
+ * that could not be posted, which comes before the state write).
+ */
+function failedWriteLine(issue: number, error: unknown): string {
+  if (error instanceof CommandError && STEPS_AFTER_STATE_SAVED.has(error.step)) {
+    return APPROVAL_RECORDED_NOT_SYNCED(issue, error.step);
+  }
+  const refusedBeforeWriting =
+    !(error instanceof CommandError) || error.step === 'postComment' || error.cause instanceof StateChangedError;
+  if (timedOut(error) || !refusedBeforeWriting) return APPROVAL_OUTCOME_UNKNOWN(issue);
+  return `sdlc: approval not recorded: ${oneLine(reasonOf(error))}`;
+}
+
+/** What `typeRegistry` gives: the task types this config enables, by id. */
+type TypeRegistry = ReadonlyMap<string, TaskTypeDef>;
+
+/** The decision the owner owes on `task`, with what the agent needs to name it; `undefined` when none waits. */
+function waitingOf({ issue, state }: TrackedTask, types: TypeRegistry): WaitingDecision | undefined {
+  const type = types.get(state.type);
+  const action = type === undefined ? undefined : pendingDecision(state, type);
+  if (action === undefined) return undefined;
+  const revision = action === 'approve' ? state.stages[state.phase]?.revision : undefined;
+  return { issue, action, phase: state.phase, ...(revision === undefined ? {} : { revision }) };
+}
+
+/**
+ * The decisions the owner owes, by issue. A task branch names its task, and resolution stops there:
+ * that task's decision, or none when it waits for nothing (or has no state comment); the board is
+ * not read for it. Off a task branch, every task on the board that has one: one `scanTasks` (the
+ * open tasks and the ones closed today). Either read runs under `SLOW_EVENT_DEADLINE_MS`, and never
+ * past the deadline of the hook (`Deadline.within`): the prompt's longer deadline is for writing an
+ * approval, not for finding the task. A read that fails or times out is the caller's to handle.
+ */
+async function waitingDecisions(env: HookEnv): Promise<WaitingDecision[]> {
+  const types = typeRegistry(env.cfg);
+  const { issue } = env.checkout;
+  const boardDeadline = env.deadline.within(SLOW_EVENT_DEADLINE_MS);
+  const tracker = boundedTracker(env.ctx.makeTracker(env.cfg, env.checkout.root), boardDeadline);
+  try {
+    if (issue !== undefined) {
+      try {
+        const own = waitingOf(await tracker.getTask(issue), types);
+        return own === undefined ? [] : [own];
+      } catch (error) {
+        if (isMissingTaskError(error)) return [];
+        throw error;
+      }
+    }
+    const { tracked } = await tracker.scanTasks({ closedSince: env.ctx.now().slice(0, 10) });
+    return tracked
+      .flatMap(task => waitingOf(task, types) ?? [])
+      .sort((a, b) => a.issue - b.issue);
+  } finally {
+    boardDeadline.stop();
+  }
+}
+
+const notRecordedLine = (error: unknown): string =>
+  timedOut(error) ? GITHUB_UNREACHABLE : `sdlc: approval not recorded: ${oneLine(reasonOf(error))}`;
 
 /**
  * The owner's command in the prompt of the human, recorded as the owner's decision. `undefined`
  * when the prompt is no approval command; otherwise the line to tell the agent. Only a prompt is
- * ever read for this: what an agent writes in a tool call is never an approval.
+ * ever read for this: what an agent writes in a tool call is never an approval. The task is the one
+ * the command names, else the one of the branch, else the one task that waits for a decision.
  */
 async function promptApproval(env: HookEnv, prompt: string): Promise<string | undefined> {
   const command = parseOwnerCommand(prompt);
@@ -532,16 +645,35 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
   // `/merge` is no approval, and `/approve type <id>` approves a type change, which only a comment can record.
   if (!isApprovalAction(command.action) || command.typeId !== undefined) return undefined;
   const { action } = command;
-  const { issue } = env.checkout;
-  if (issue === undefined) return NO_TASK_FOR_APPROVAL;
+  if (command.unreadableIssue === true) return UNREADABLE_ISSUE(action);
+  let issue = command.issue ?? env.checkout.issue;
+  // `/cancel` answers no waiting request, so it never picks a task that merely waits: it needs one named or checked out.
+  if (issue === undefined && action === 'cancel') return NO_TASK_FOR_APPROVAL;
 
+  // Set just before the write: a deadline that ends before it left GitHub untouched, one that ends after it may not have.
+  let writing = false;
   try {
     const ctx = commandContextOf(env);
+    if (issue === undefined) {
+      let waiting: WaitingDecision[];
+      try {
+        waiting = await waitingDecisions(env);
+      } catch (error) {
+        if (timedOut(error)) return BOARD_TOO_SLOW(action);
+        throw error;
+      }
+      if (waiting.length > 1) return severalWaiting(waiting);
+      issue = waiting[0]?.issue;
+      if (issue === undefined) return NO_TASK_FOR_APPROVAL;
+    }
+
     let loaded: LoadedTask;
     try {
       loaded = await loadTask(ctx, issue);
     } catch (error) {
-      if (error instanceof CommandError && isMissingTaskError(error.cause)) return NO_TASK_FOR_APPROVAL;
+      if (error instanceof CommandError && isMissingTaskError(error.cause)) {
+        return command.issue === undefined ? NO_TASK_FOR_APPROVAL : NO_SUCH_TASK_FOR_APPROVAL(issue);
+      }
       throw error;
     }
     const { state } = loaded.task;
@@ -571,6 +703,7 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
 
     // The one write of this prompt (the comment and the state of the task): a read-only run stops before it.
     if (env.ctx.readOnly === true) return READ_ONLY_APPROVAL;
+    writing = true;
     await applyApproval(
       ctx,
       issue,
@@ -580,18 +713,44 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
     );
     return `sdlc: recorded the owner's ${action} for #${issue}${target} from this prompt.`;
   } catch (error) {
-    if (timedOut(error)) return GITHUB_UNREACHABLE;
-    return `sdlc: approval not recorded: ${oneLine(reasonOf(error))}`;
+    if (writing && issue !== undefined) return failedWriteLine(issue, error);
+    return notRecordedLine(error);
   }
 }
 
-/** Records the prompt, then reads it for an owner command. A prompt from a subagent is neither. */
+/**
+ * For a human prompt that is no owner command: a line for each decision that waits for the owner,
+ * telling the agent which one it is and how to record it from this prompt (the task of the branch,
+ * else every task on the board). With several, the agent sees each issue and its command, and asks
+ * the owner which one they meant. Empty when nothing waits, and also when the board cannot be read
+ * in time: a reminder is a courtesy, never an error.
+ */
+async function promptReminder(env: HookEnv, record: LoggedPrompt): Promise<string[]> {
+  // The key names this prompt's record: the harness's id, or the record's time for a harness with none.
+  const key = record.promptId ?? record.at;
+  if (!SAFE_PROMPT_KEY.test(key)) return [];
+  try {
+    const waiting = await waitingDecisions(env);
+    return waiting.map(decision => decisionReminder(decision, key));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Records the prompt, then reads it for an owner command; a prompt that is none gets the reminder of
+ * the decision that waits for the owner. A prompt from a subagent is neither recorded nor read.
+ */
 async function promptEvent(env: HookEnv): Promise<HookOutcome> {
   const { event } = env;
   if (event.inSubagent || event.prompt === undefined) return NO_OUTCOME;
-  await recordPrompt(env, event.prompt);
+  const record = await recordPrompt(env, event.prompt);
   const line = await promptApproval(env, event.prompt);
-  return line === undefined ? NO_OUTCOME : asContext(line);
+  if (line !== undefined) return asContext(line);
+  // An owner command that is no approval (`/merge`, `/approve type <id>`) has been read and left to its comment.
+  if (record === undefined || parseOwnerCommand(event.prompt) !== null) return NO_OUTCOME;
+  const reminder = await promptReminder(env, record);
+  return reminder.length === 0 ? NO_OUTCOME : asContext(...reminder);
 }
 
 function parsePayload(text: string): unknown {
@@ -684,7 +843,7 @@ function skip(ctx: Pick<HookContext, 'out' | 'err'>, harness: HookHarness | unde
 
 /** Runs one hook event: reads the payload, applies the rules and prints the answer. Always resolves to 0. */
 export async function runHook(harness: HookHarness, event: HookEventName, ctx: HookContext): Promise<0> {
-  const deadline = deadlineOf(ctx.deadlineMs ?? (event === 'pre-tool' ? DEFAULT_DEADLINE_MS : SLOW_EVENT_DEADLINE_MS));
+  const deadline = deadlineOf(ctx.deadlineMs ?? DEADLINE_MS[event]);
   try {
     const text = await answer(harness, event, ctx, deadline);
     if (text !== '') ctx.out(text);

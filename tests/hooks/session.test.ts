@@ -8,7 +8,19 @@ import type { ReconcileAction, ReconcileResult } from '../../src/engine/reconcil
 import { newTask } from '../../src/core/stateMachine.js';
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
 import type { TaskState } from '../../src/core/types.js';
-import { isBareCancel, pendingActions, promptApprover, promptRef, promptSha256, sessionContext } from '../../src/hooks/session.js';
+import {
+  decisionReminder,
+  isBareCancel,
+  normalizePrompt,
+  pendingActions,
+  promptApprover,
+  promptNormSha256,
+  promptRef,
+  promptSha256,
+  sessionContext,
+  severalWaiting,
+  type WaitingDecision,
+} from '../../src/hooks/session.js';
 import type { TrackedTask } from '../../src/tracker/types.js';
 
 const base = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
@@ -161,6 +173,65 @@ describe('promptSha256', () => {
   });
 });
 
+describe('normalizePrompt', () => {
+  it('trims a trailing newline, trailing whitespace with a CRLF, and leading whitespace', () => {
+    expect(normalizePrompt('schvaľujem\n')).toBe('schvaľujem');
+    expect(normalizePrompt('schvaľujem  \r\n')).toBe('schvaľujem');
+    expect(normalizePrompt('  schvaľujem')).toBe('schvaľujem');
+  });
+
+  it('turns CRLF and CR into LF and strips trailing whitespace of each line', () => {
+    expect(normalizePrompt('a  \r\nb\r\n')).toBe('a\nb');
+    expect(normalizePrompt('a\rb\t\nc')).toBe('a\nb\nc');
+  });
+
+  it('keeps the inner spaces of a line', () => {
+    expect(normalizePrompt('ok,  go')).toBe('ok,  go');
+  });
+
+  it('keeps a blank line between two lines, emptied of its whitespace', () => {
+    expect(normalizePrompt('a\n  \nb')).toBe('a\n\nb');
+  });
+
+  it('turns an empty text and a text of whitespace only into the empty string', () => {
+    expect(normalizePrompt('')).toBe('');
+    expect(normalizePrompt(' \t\r\n  \n')).toBe('');
+  });
+
+  it('is linear in a long run of whitespace in the middle of a line', () => {
+    // Relative, not a wall-clock bound: ten times the text takes about ten times as long when linear,
+    // and about a hundred times when quadratic. The 50 ms covers timer noise on a short run.
+    const timed = (length: number): number => {
+      const text = 'a' + ' '.repeat(length) + 'b';
+      const started = performance.now();
+      expect(normalizePrompt(text)).toBe(text);
+      return performance.now() - started;
+    };
+    timed(5_000);
+    const short = timed(5_000);
+    const long = timed(50_000);
+
+    expect(long).toBeLessThan(20 * short + 50);
+  });
+
+  it('composes decomposed characters, so the same Slovak text typed either way is one text', () => {
+    const composed = 'schv\u00e1\u013eujem'.normalize('NFC');
+    const decomposed = composed.normalize('NFD');
+
+    expect(decomposed).not.toBe(composed);
+    expect(normalizePrompt(decomposed)).toBe(composed);
+    expect(promptNormSha256(decomposed)).toBe(promptNormSha256(composed));
+  });
+});
+
+describe('promptNormSha256', () => {
+  it('is the sha-256 of the normalised prompt, so whitespace around the text does not change it', () => {
+    expect(promptNormSha256('schvaľujem\n')).toBe(createHash('sha256').update('schvaľujem').digest('hex'));
+    expect(promptNormSha256('  schvaľujem  \r\n')).toBe(promptNormSha256('schvaľujem'));
+    expect(promptNormSha256('a  b')).not.toBe(promptNormSha256('a b'));
+  });
+});
+
 describe('promptApprover', () => {
   const two = cfg('enforce', { owners: ['owner-a', 'owner-b'], agents: ['agent-bot'] });
   const one = cfg('enforce', { owners: ['shop-owner'], agents: ['agent-bot'] });
@@ -237,5 +308,61 @@ describe('pendingActions', () => {
 
   it('is undefined when the dry run had an error: a partial count would mislead', () => {
     expect(pendingActions(result('pr_merged', 'error'))).toBeUndefined();
+  });
+});
+
+describe('decisionReminder', () => {
+  const planning: WaitingDecision = { issue: 11, action: 'approve', phase: 'planning', revision: 1 };
+
+  it('says which decision waits and how to record it, with the prompt key', () => {
+    expect(decisionReminder(planning, 'p1')).toBe(
+      'sdlc: #11 waits for the owner\'s approve of planning (revision 1), prompt key p1. ' +
+        'Record it only if this prompt gives it without conditions and you are 100 % sure: ' +
+        'run `sdlc approve 11 approve --from-prompt p1` with the owner\'s prompt text on stdin. ' +
+        'Otherwise record nothing; if the intent is unclear, ask the owner to write "schvaľujem" (or the same word in their language).',
+    );
+  });
+
+  it.each([
+    ['accept', "#7 waits for the owner's acceptance of the result, prompt key key-2."],
+    ['ran', "#7 waits for the owner's confirmation that they ran it, prompt key key-2."],
+  ] as const)('words the decision %s in plain words, and names the action in the command', (action, sentence) => {
+    const line = decisionReminder({ issue: 7, action, phase: 'delivery' }, 'key-2');
+
+    expect(line).toContain(sentence);
+    expect(line).not.toContain('delivery');
+    expect(line).toContain(`run \`sdlc approve 7 ${action} --from-prompt key-2\``);
+    expect(line).toContain('ask the owner to write "schvaľujem" (or the same word in their language).');
+  });
+
+  it('leaves the revision out when none is known', () => {
+    const line = decisionReminder({ issue: 7, action: 'approve', phase: 'analysis' }, 'p1');
+
+    expect(line).toContain("waits for the owner's approve of analysis, prompt key p1.");
+    expect(line).not.toContain('revision');
+  });
+});
+
+describe('severalWaiting', () => {
+  it('lists the tasks with their decision and phase, and says how the owner names one', () => {
+    expect(
+      severalWaiting([
+        { issue: 8, action: 'approve', phase: 'brainstorming', revision: 1 },
+        { issue: 11, action: 'approve', phase: 'planning', revision: 2 },
+      ]),
+    ).toBe(
+      'sdlc: several tasks wait for the owner (#8 approve brainstorming, #11 approve planning); ask which one, e.g. "/approve 11" or "schvaľujem #11".',
+    );
+  });
+
+  it('gives the example in the action of the task it names', () => {
+    expect(
+      severalWaiting([
+        { issue: 4, action: 'approve', phase: 'planning' },
+        { issue: 9, action: 'ran', phase: 'delivery' },
+      ]),
+    ).toBe(
+      'sdlc: several tasks wait for the owner (#4 approve planning, #9 ran delivery); ask which one, e.g. "/ran 9" or "schvaľujem #9".',
+    );
   });
 });

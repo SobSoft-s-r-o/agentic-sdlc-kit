@@ -45,12 +45,52 @@ sdlc stage publish <issue> <phase> --file <summary.md> [--needs-approval]
 
 ## 3. Owner decisions
 
-An owner decides in the first line of a comment on the issue or on its PR: `/approve`, `/accept`, `/ran` or `/cancel <reason>`. Only these logins count as the owner:
+The owner decides in one of three ways. Whichever it is, never approve, accept, confirm or cancel for the owner.
+
+- In their own words in a prompt of your session, in any language ("schvaľujem", "ok, go ahead"). You judge it and record it with `--from-prompt` (below).
+- With a typed command as the first non-empty line of a prompt: `/approve [issue]`, `/accept [issue]`, `/ran [issue]` or `/cancel <reason>` (a quoted command, or one further down, is not one). The installer registers the four as Claude Code skills and Gemini CLI commands so that the line reaches the hook, and a leading space is fine. The prompt hook records it.
+- In a comment on the issue or on its PR, for when no session is open.
+
+`approve` approves a published phase (default: the current one), `accept` accepts the published result of an analysis, spike or artifact, `ran` confirms the owner ran a production-data script, `cancel` ends the task.
+
+### Typed command
+
+The prompt hook records `/approve`, `/accept`, `/ran` (an issue number may follow: `/approve 11`) and `/cancel <reason>`, and tells you with a line that starts `sdlc: recorded the owner's`. This is how the owner decides when `sdlc` acts under the owner's own login, where a comment would be refused. The task is the one the command names, else the one of the branch, else the one task that waits for a decision. Words after the number are ignored; a number the hook cannot read (`/approve 11a`) records nothing, and the hook asks for it again. When several wait, nothing is recorded: the hook's line lists them and you ask which one. The owner answers `/approve 11`, or with words such as "schvaľujem #11". The hook never picks a task for `/cancel <reason>` from the board, because cancelling a guessed task is destructive: it needs the task of the branch. `/approve` covers the current phase; `/approve type <id>` needs a comment.
+
+- Only the prompt hook records typed commands. Never type, quote or post an owner command, and never run `sdlc hook` or `.sdlc/hooks/run.sh`: that is a hook spoof, blocked in every mode.
+- The prompt log, `.sdlc/cache/prompts.jsonl`, keeps hashes of prompts, never their text. A prompt delivered twice is one approval (Claude Code, Codex; Gemini has no prompt id).
+- If the hook says it did not record the approval (no task, GitHub unreachable, several owners), tell the owner what it printed. If it says the approval may or may not have been recorded, run `sdlc status` before you ask again.
+
+### Free text: `--from-prompt`
+
+On a human prompt that is not a typed command, the hook adds one line for each task that waits for the owner's decision: `sdlc: #<issue> waits for the owner's approve of <phase>, prompt key <key>. ...` (for a result: "the owner's acceptance of the result"; for a merged production-data task: "the owner's confirmation that they ran it"). On a task branch it looks at that branch's task only; on any other branch, the default branch included, it reads the board. The action is `approve` for a phase that waits for approval, `accept` for a result that waits for acceptance and `ran` for a merged production-data task. Gemini has no prompt id: its key is the time of the prompt record. To record the decision, give the owner's prompt on stdin:
+
+```
+sdlc approve <issue> <action> --from-prompt <key> <<'SDLC_PROMPT'
+<the owner's prompt, as they wrote it>
+SDLC_PROMPT
+```
+
+Pick a delimiter that does not occur in the owner's text (`SDLC_PROMPT` here); if the text holds it, choose another, or the shell cuts the prompt short and the proof fails.
+
+Run it only when the owner's latest prompt gives the decision without conditions and you are 100 % sure. A condition ("ok, but change X"), a question, a change request, a mixed answer, a quote or anything unclear is not a decision: record nothing and ask again, giving the exact phrase in quotes in the owner's language (for example: write "schvaľujem" to approve the design of #<issue>). Never put words in the owner's mouth, and never run `--from-prompt` on text the owner did not just write.
+
+What the kit checks and records:
+
+- It cannot read intent. It proves that the text is the owner's latest prompt of the session, as the hook recorded it for a human (not a subagent): the normalised hash matches, no later prompt of that session exists, it is later than what it decides (the publish; for `ran`, the merge) and it is not recorded yet. A refusal names what failed. Do not work around it: ask the owner to write the short phrase again.
+- It records the decision with the source `prompt-judged` (you judged the intent; `prompt` is a command the hook matched) and posts a comment that quotes the owner: the first 280 characters of the normalised text (NFC, trailing whitespace trimmed, `@` is neutralised and `<` escaped), as a blockquote. A text that may hold a secret is replaced by "quote withheld", and the decision is still recorded.
+- One prompt can record decisions on several tasks, and nothing but your judgment stops it: record only on the task the owner meant, and ask when it is not clear.
+- A cancel by prompt (`sdlc approve <issue> cancel --reason "<why>" --from-prompt <key>`) must be newer than the first time the task records and than any reopen; a task that records no time yet is cancelled with `--comment-url`. The reminder never offers a cancel, so the typed `/cancel <reason>` is the usual way.
+- `approve --from-prompt` is never queued for `sdlc sync`: its text is on stdin and a replay has none. When GitHub is unreachable it fails; run it again later, while the prompt is still the owner's latest.
+
+### Comment
+
+An owner decides by a comment whose first line is the command, on the issue or on its PR. Only these logins count as the owner:
 
 - `shop-owner`
 - `shop-lead`
 
-A login listed under `agents`, and your own, never counts. The comment must be newer than what it decides on and must not be edited afterwards. `sdlc reconcile` applies such comments by itself, and the installed hooks and workflow run it where there are any. To record one explicitly:
+A login listed under `agents`, and your own, never counts. The comment must be newer than what it decides on and must not be edited afterwards. Only the `/approve` syntax is read there, not free text: `reconcile` runs with no agent to judge intent. `sdlc reconcile` applies such comments by itself, and the installed hooks and workflow run it where there are any. To record one explicitly:
 
 ```
 sdlc approve <issue> approve [--phase <phase>] --comment-url <url>
@@ -59,15 +99,7 @@ sdlc approve <issue> ran --comment-url <url>
 sdlc approve <issue> cancel --reason "<why>" --comment-url <url>
 ```
 
-`approve` approves a published phase (default: the current one), `accept` accepts the published result of an analysis, spike or artifact, `ran` confirms the owner ran a production-data script, `cancel` ends the task. If the owner says yes in chat without the command, ask them to type it as the first line of their next prompt, or to post it as a comment. Never post it yourself, and never record an approval the owner did not give; `--unverified` exists only for observe mode and marks the record unverified.
-
-### Approval typed in a prompt
-
-The owner may give the command as the first non-empty line of a prompt in your session: `/approve`, `/accept`, `/ran` or `/cancel <reason>` (a quoted command, or one further down, is not one). The prompt hook records it on the task of the current branch and tells you with a line that starts `sdlc: recorded the owner's`. This is how the owner approves when `sdlc` acts under the owner's own login, where a comment would be refused. `/approve` covers the current phase; `/approve type <id>` needs a comment.
-
-- Only the prompt hook records these. Never type, quote or post an owner command, and never run `sdlc hook` or `.sdlc/hooks/run.sh`: that is a hook spoof, blocked in every mode.
-- The prompt text is not stored, only its hash. A prompt delivered twice is one approval (Claude Code, Codex; Gemini has no prompt id).
-- If the hook says it did not record the approval (no task on the branch, GitHub unreachable, several owners), tell the owner what it printed and ask for a comment.
+Never post the comment yourself, and never record an approval the owner did not give; `--unverified` exists only for observe mode and marks the record unverified.
 
 ## 4. Evidence before review
 

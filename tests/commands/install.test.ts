@@ -38,6 +38,8 @@ const ROLES = [
   'tester',
 ];
 const SKILLS = ['sdlc-delivery', 'sdlc-orientation', 'sdlc-task-tracking'];
+/** The owner commands: skills of Claude Code, with the three kit skills. */
+const OWNER_COMMANDS = ['accept', 'approve', 'cancel', 'ran'];
 const GITHOOKS = ['post-checkout', 'post-merge', 'pre-commit', 'pre-push'].map(name => `.sdlc/githooks/${name}`);
 
 /** Every file `sdlc init` creates for CONFIG in an empty repository, sorted. */
@@ -46,7 +48,7 @@ const INIT_PATHS = [
   '.agents/skills/sdlc-orientation/SKILL.md',
   '.agents/skills/sdlc-task-tracking/SKILL.md',
   ...ROLES.map(role => `.claude/agents/sdlc-${role}.md`),
-  ...SKILLS.map(skill => `.claude/skills/${skill}/SKILL.md`),
+  ...[...SKILLS, ...OWNER_COMMANDS].map(skill => `.claude/skills/${skill}/SKILL.md`),
   '.claude/settings.json',
   ...ROLES.map(role => `.codex/agents/sdlc-${role}.toml`),
   '.codex/config.toml',

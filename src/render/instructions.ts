@@ -1,10 +1,12 @@
 import { typeRegistry, type Config, type Harness, type TargetConfig } from '../config/schema.js';
+import type { OwnerAction } from '../core/ownerCommand.js';
 import type { EndsOn, EvidenceKind } from '../core/types.js';
 import { builtinRoles } from './agents.js';
 import type { Change } from './changes.js';
 import { parseFrontMatter } from './frontMatter.js';
 import { renderTemplate } from './template.js';
 import { loadTemplate } from './templates.js';
+import { tomlMultilineString, tomlString } from './toml.js';
 
 /** One enabled task type, ready for a template. */
 export type RenderType = {
@@ -217,10 +219,91 @@ function renderSkill(name: string, data: RenderData): string {
   return text;
 }
 
+/** An owner command the kit registers in a harness, as the typed word `/<name>`. */
+type OwnerCommandDef = {
+  name: Exclude<OwnerAction, 'merge'>;
+  /** What the harness shows next to the command. No `"` or `\`: the template puts it in double quotes. */
+  description: string;
+  /** `[issue]` for an optional task number, `<reason>` for the free text `/cancel` takes. */
+  argumentHint: string;
+  /** What the command means, in the first paragraph of its body. */
+  summary: string;
+};
+
 /**
- * The managed instruction block for `harness`'s instruction file, and the three sdlc skills. The
- * block does not depend on the harness, so Codex and `agents-md` render the same `AGENTS.md` block
- * and the same skills (the same paths and text; deduplicate them by path). `_cfg` is part of the
+ * The owner commands whose typed line the prompt hook turns into a recorded decision (`parseOwnerCommand`). Claude Code
+ * swallows an unregistered `/word` as "Unknown command" before any hook sees it, so each is registered as a skill the
+ * model cannot invoke, and Gemini gets the same as a command. `/merge` stays a comment on a PR and is not one of them.
+ */
+const OWNER_COMMANDS: readonly OwnerCommandDef[] = [
+  {
+    name: 'approve',
+    argumentHint: '[issue]',
+    description:
+      'Owner command: approve the result a task is waiting on, such as its design or its plan. Name the task with /approve 11.',
+    summary:
+      'The owner approves the result the task published and is waiting on. `/approve 11` names task 11; without a number the task of this session is meant.',
+  },
+  {
+    name: 'accept',
+    argumentHint: '[issue]',
+    description:
+      'Owner command: accept the published result of a task that ends on your acceptance. Name the task with /accept 11.',
+    summary:
+      'The owner accepts the published result of a task that ends on acceptance. `/accept 11` names task 11; without a number the task of this session is meant.',
+  },
+  {
+    name: 'ran',
+    argumentHint: '[issue]',
+    description:
+      'Owner command: confirm that you ran the script of a production-data task yourself. Name the task with /ran 11.',
+    summary:
+      'The owner confirms they ran the script of a production-data task. `/ran 11` names task 11; without a number the task of this session is meant.',
+  },
+  {
+    name: 'cancel',
+    argumentHint: '<reason>',
+    description: 'Owner command: cancel the task of this session. Write the reason on the same line, after /cancel.',
+    summary: 'The owner cancels the task of this session. The rest of the line is the reason, as in `/cancel superseded by the new design`.',
+  },
+];
+
+/**
+ * The first line of an owner command's skill body: the command and Claude Code's `$ARGUMENTS`. If the harness hands the
+ * prompt hook the expanded skill instead of the typed line, its first line is still the owner's command line.
+ */
+const CLAUDE_COMMAND_LINE = /^\/[a-z]+ \$ARGUMENTS$/m;
+
+/** `.claude/skills/<name>/SKILL.md` for Claude Code, `.gemini/commands/<name>.toml` for Gemini, nothing for the rest. */
+function renderOwnerCommands(harness: Harness, data: RenderData): Change[] {
+  if (harness !== 'claude' && harness !== 'gemini') return [];
+  return OWNER_COMMANDS.map((def): Change => {
+    const markdown = renderTemplate(
+      loadTemplate('owner-commands/command.md'),
+      { ...data, command: def },
+      'owner-commands/command.md',
+    );
+    if (harness === 'claude') return { kind: 'file', path: `.claude/skills/${def.name}/SKILL.md`, content: markdown };
+    // The prompt is the body of the skill, so both harnesses tell the agent the same thing; only the first line, the
+    // command itself, takes the arguments in Gemini's form. Gemini puts `{{args}}` in raw, so the prompt hook reads the
+    // same command line whether it sees what the owner typed or the expanded prompt.
+    const body = parseFrontMatter(markdown).body.replace(CLAUDE_COMMAND_LINE, `/${def.name} {{args}}`);
+    const command = {
+      descriptionToml: tomlString(def.description),
+      promptToml: tomlMultilineString(body),
+    };
+    return {
+      kind: 'file',
+      path: `.gemini/commands/${def.name}.toml`,
+      content: renderTemplate(loadTemplate('owner-commands/command.toml'), { ...data, command }, 'owner-commands/command.toml'),
+    };
+  });
+}
+
+/**
+ * The managed instruction block for `harness`'s instruction file, the three sdlc skills, and the owner commands of
+ * Claude Code and Gemini. The block does not depend on the harness, so Codex and `agents-md` render the same
+ * `AGENTS.md` block and the same skills (the same paths and text; deduplicate them by path). `_cfg` is part of the
  * signature every renderer shares; the text comes from `data`.
  */
 export function renderInstructions(_cfg: Config, harness: Harness, data: RenderData): Change[] {
@@ -231,5 +314,6 @@ export function renderInstructions(_cfg: Config, harness: Harness, data: RenderD
     ...SKILLS.map(
       (name): Change => ({ kind: 'file', path: `${SKILL_DIR[harness]}/${name}/SKILL.md`, content: renderSkill(name, data) }),
     ),
+    ...renderOwnerCommands(harness, data),
   ];
 }

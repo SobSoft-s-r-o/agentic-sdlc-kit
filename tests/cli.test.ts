@@ -747,7 +747,7 @@ describe('sdlc hook (built)', () => {
     expect(existsSync(join(root, '.sdlc', 'cache', 'sync.lock'))).toBe(false);
   });
 
-  it('a prompt is recorded by its hash, and /approve without a task is told so', () => {
+  it('a prompt is recorded by its hash, and /approve off a task branch looks for the waiting task on GitHub (here: no gh)', () => {
     const root = hookRepo();
 
     const result = sdlc(['hook', 'claude', 'prompt'], {
@@ -761,7 +761,7 @@ describe('sdlc hook (built)', () => {
     expect(JSON.parse(result.stdout)).toEqual({
       hookSpecificOutput: {
         hookEventName: 'UserPromptSubmit',
-        additionalContext: 'sdlc: no task on this branch; the approval was not recorded.',
+        additionalContext: 'sdlc: approval not recorded: gh CLI not found; install https://cli.github.com',
       },
     });
     const lines = readFileSync(join(root, '.sdlc', 'cache', 'prompts.jsonl'), 'utf8').trim().split('\n');

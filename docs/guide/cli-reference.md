@@ -25,6 +25,7 @@ Every `sdlc` command in one line each, with the options you will use most. For t
 | `evidence add <issue> --kind backup\|dry_run --ref "<link>"` | Record evidence a type requires before review (`production-data`) |
 | `review handoff <issue> --pr <n> [--targets a,b]` | Link the PR and move the task to In review, waiting on the owner |
 | `approve <issue> approve\|accept\|ran\|cancel --comment-url <url> [--phase <p>] [--reason "<r>"]` | Record an owner decision from the owner's comment. `--unverified` is accepted only in `observe` mode |
+| `approve <issue> approve\|accept\|ran\|cancel --from-prompt <key>` | Record an owner decision the agent judged from the owner's latest prompt, recorded as `prompt-judged`. The prompt text comes on stdin; `<key>` is the one the prompt hook's reminder names. Refused when the text is not the owner's latest prompt in this checkout's session, when the prompt is older than the phase result, when the task does not wait for that decision (`approve`, `accept`, `ran`; the reason names what waits), when it was already recorded, and together with `--comment-url` or `--unverified`. Never queued for `sync` |
 
 ## Delivery and state
 

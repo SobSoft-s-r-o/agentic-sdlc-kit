@@ -275,6 +275,13 @@ export interface Deadline {
   readonly abandoned: boolean;
   run<T>(work: () => Promise<T>): Promise<T>;
   stop(): void;
+  /**
+   * A shorter deadline for some of the calls: `ms` from its first call, and never later than this
+   * one, whose calls they also are. A call it abandons makes this deadline `abandoned` too, so the
+   * hook still ends a process that would wait for it. Its own `stop` must be called when those
+   * calls are done.
+   */
+  within(ms: number): Deadline;
 }
 
 /** What a call abandoned on the deadline rejects with (so a caller can tell a timeout from another failure). */
@@ -286,13 +293,22 @@ export class DeadlineError extends Error {
 }
 
 export function deadlineOf(totalMs: number): Deadline {
+  return boundedDeadline(totalMs, work => work(), () => undefined);
+}
+
+/** A deadline of `totalMs` whose calls go through `outer` (an enclosing deadline), telling it with `onAbandon` when one is abandoned. */
+function boundedDeadline(
+  totalMs: number,
+  outer: <T>(work: () => Promise<T>) => Promise<T>,
+  onAbandon: () => void,
+): Deadline {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let expiry: Promise<never> | undefined;
   let passed = false;
   let abandoned = false;
   let pending = 0;
   const timedOut = (): Error => new DeadlineError(`timed out after ${totalMs / 1000}s`);
-  return {
+  const deadline: Deadline = {
     get abandoned() {
       return abandoned;
     },
@@ -302,11 +318,12 @@ export function deadlineOf(totalMs: number): Deadline {
         timer = setTimeout(() => {
           passed = true;
           abandoned = pending > 0;
+          if (abandoned) onAbandon();
           reject(timedOut());
         }, totalMs);
       });
       // Started from a promise, so work that throws at once is a rejected call like any other.
-      const call = Promise.resolve().then(work);
+      const call = Promise.resolve().then(() => outer(work));
       pending += 1;
       const settled = (): void => {
         pending -= 1;
@@ -315,7 +332,12 @@ export function deadlineOf(totalMs: number): Deadline {
       return Promise.race([call, expiry]);
     },
     stop: () => clearTimeout(timer),
+    within: ms =>
+      boundedDeadline(ms, work => deadline.run(work), () => {
+        abandoned = true;
+      }),
   };
+  return deadline;
 }
 
 /**

@@ -2,6 +2,8 @@ import type { Command } from 'commander';
 import { describe, expect, it } from 'vitest';
 import { buildProgram } from '../../src/cli.js';
 import { loadConfigFromString, type Config, type Harness } from '../../src/config/schema.js';
+import { applyPlan, planApply, planUninstall } from '../../src/install/apply.js';
+import { readManifest } from '../../src/install/manifest.js';
 import type { Change, MdBlockChange } from '../../src/render/changes.js';
 import { parseFrontMatter } from '../../src/render/frontMatter.js';
 import {
@@ -13,6 +15,7 @@ import {
   type RenderRole,
 } from '../../src/render/instructions.js';
 import { expectGolden } from '../support/golden.js';
+import { memoryFs } from '../support/memoryFs.js';
 
 const HEADER = `
 version: 1
@@ -56,6 +59,7 @@ stack: { superpowers: false, graphify: false }
 
 const HARNESSES: Harness[] = ['claude', 'codex', 'gemini', 'agents-md'];
 const SKILLS = ['sdlc-task-tracking', 'sdlc-delivery', 'sdlc-orientation'] as const;
+const OWNER_COMMANDS = ['approve', 'accept', 'ran', 'cancel'] as const;
 const INSTRUCTION_FILE: Record<Harness, string> = {
   claude: 'CLAUDE.md',
   codex: 'AGENTS.md',
@@ -68,6 +72,33 @@ const SKILL_DIR: Record<Harness, string> = {
   gemini: '.agents/skills',
   'agents-md': '.agents/skills',
 };
+
+const TOML_ESCAPES: Record<string, string> = { b: '\b', t: '\t', n: '\n', f: '\f', r: '\r', '"': '"', '\\': '\\' };
+
+/** The string between the delimiters of a basic TOML string, with its escapes decoded. */
+function decodeToml(inner: string): string {
+  return inner.replace(/\\(u[0-9A-Fa-f]{4}|.)/g, (_, escape: string) =>
+    escape.startsWith('u') && escape.length === 5 ? String.fromCharCode(parseInt(escape.slice(1), 16)) : (TOML_ESCAPES[escape] ?? escape),
+  );
+}
+
+/**
+ * Reads a file of `key = "one line"` and `key = \"\"\"` multi-line strings, the two forms the owner command
+ * files use; anything else on a line is an error, so a stray line cannot hide in the output.
+ */
+function parseToml(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  let rest = text;
+  while (rest !== '') {
+    const multi = /^(\w+) = \"\"\"\n([\s\S]*?)\"\"\"\n/.exec(rest);
+    const single = /^(\w+) = "((?:[^"\\\n]|\\.)*)"\n/.exec(rest);
+    const match = multi ?? single;
+    if (match === null) throw new Error(`not TOML the test can read: ${JSON.stringify(rest.slice(0, 60))}`);
+    out[match[1]!] = decodeToml(match[2]!);
+    rest = rest.slice(match[0].length);
+  }
+  return out;
+}
 
 const full = (extra = ''): Config => loadConfigFromString(`${FULL}${extra}`);
 const minimal = (extra = ''): Config => loadConfigFromString(`${MINIMAL}${extra}`);
@@ -219,16 +250,18 @@ describe('renderData', () => {
   });
 });
 
+/** The sdlc skills among the files: the owner commands are skills of Claude Code too, but not these. */
+const kitSkills = (changes: Change[]) => files(changes).filter(c => c.path.includes('/sdlc-'));
+
 describe('renderInstructions: files and paths', () => {
   it.each(HARNESSES)('%s: one block in its instruction file and the three skills', harness => {
     const changes = changesFor(full(), harness);
     expect(changes.filter(c => c.kind === 'md-block').map(c => c.path)).toEqual([INSTRUCTION_FILE[harness]]);
-    expect(files(changes).map(c => c.path)).toEqual(SKILLS.map(skill => `${SKILL_DIR[harness]}/${skill}/SKILL.md`));
-    expect(changes).toHaveLength(4);
+    expect(kitSkills(changes).map(c => c.path)).toEqual(SKILLS.map(skill => `${SKILL_DIR[harness]}/${skill}/SKILL.md`));
   });
 
   it.each(HARNESSES)('%s: every skill has a name matching its directory and a description', harness => {
-    for (const change of files(changesFor(full(), harness))) {
+    for (const change of kitSkills(changesFor(full(), harness))) {
       const { data, body } = parseFrontMatter(change.content);
       const dir = change.path.split('/').at(-2);
       expect(data.name).toBe(dir);
@@ -256,7 +289,9 @@ describe('renderInstructions: files and paths', () => {
     for (const cfg of [full(), minimal()]) {
       for (const harness of HARNESSES) {
         for (const change of changesFor(cfg, harness)) {
-          const content = (change as { content: string }).content;
+          // A Gemini owner command keeps its one `{{args}}` for Gemini (see the owner command tests); nothing else does.
+          const geminiCommand = change.path.startsWith('.gemini/commands/');
+          const content = (change as { content: string }).content.replace(geminiCommand ? '{{args}}' : '', '');
           expect(content).not.toMatch(/\{\{|\}\}/);
           expect(content).not.toContain('\r');
           expect(content).not.toContain('<!-- sdlc:');
@@ -265,6 +300,150 @@ describe('renderInstructions: files and paths', () => {
         expect(block(changesFor(cfg, harness)).content).not.toMatch(/\n$/);
       }
     }
+  });
+});
+
+describe('renderInstructions: owner commands', () => {
+  const SHELL_INJECTION = /!`|!\{|^!/m;
+  const HOOK_ROLE =
+    'The sdlc prompt hook has already recorded this owner decision, or said in its context line why not. ' +
+    'Report that line to the owner. Do not record the decision again yourself.';
+  const ARGUMENT_HINT: Record<(typeof OWNER_COMMANDS)[number], string> = {
+    approve: '[issue]',
+    accept: '[issue]',
+    ran: '[issue]',
+    cancel: '<reason>',
+  };
+
+  const claudeCommands = (cfg: Config = full()) =>
+    files(changesFor(cfg, 'claude')).filter(c => OWNER_COMMANDS.some(name => c.path === `.claude/skills/${name}/SKILL.md`));
+  const geminiCommands = (cfg: Config = full()) =>
+    files(changesFor(cfg, 'gemini')).filter(c => c.path.startsWith('.gemini/commands/'));
+
+  it('claude: one skill per owner command, next to the three kit skills', () => {
+    const changes = changesFor(full(), 'claude');
+    expect(files(changes).map(c => c.path)).toEqual([
+      ...SKILLS.map(skill => `.claude/skills/${skill}/SKILL.md`),
+      ...OWNER_COMMANDS.map(name => `.claude/skills/${name}/SKILL.md`),
+    ]);
+    expect(changes.filter(c => c.kind !== 'file')).toHaveLength(1);
+  });
+
+  it.each(OWNER_COMMANDS)('claude: /%s is a skill only the owner can invoke, with its argument hint', name => {
+    const change = claudeCommands().find(c => c.path === `.claude/skills/${name}/SKILL.md`);
+    expect(change).toBeDefined();
+    const { data, body } = parseFrontMatter(change!.content);
+    expect(data).toEqual({
+      name,
+      description: expect.stringMatching(/^Owner command: .{40,}/),
+      'disable-model-invocation': true,
+      'argument-hint': ARGUMENT_HINT[name],
+    });
+    expect(Object.keys(data)).toEqual(['name', 'description', 'disable-model-invocation', 'argument-hint']);
+    expect(body).toContain(HOOK_ROLE);
+    expect(body).toContain(`/${name}`);
+  });
+
+  it.each(OWNER_COMMANDS)('claude: /%s has no shell execution and never tells the agent to record anything', name => {
+    const change = claudeCommands().find(c => c.path === `.claude/skills/${name}/SKILL.md`)!;
+    const { body } = parseFrontMatter(change.content);
+    expect(change.content).not.toMatch(SHELL_INJECTION);
+    expect(body).not.toMatch(/\bsdlc\s+(approve|accept|ran|cancel|stage|task|review)\b/);
+    expect(body).not.toMatch(/(^|[.!?]\s+)(Record|Run|Execute|Post)\b/m);
+  });
+
+  it.each(OWNER_COMMANDS)('claude: the body of /%s starts with the command line, so the hook reads the expanded skill too', name => {
+    const change = claudeCommands().find(c => c.path === `.claude/skills/${name}/SKILL.md`)!;
+    const { body } = parseFrontMatter(change.content);
+    expect(body.split('\n')[0]).toBe(`/${name} $ARGUMENTS`);
+  });
+
+  it.each(OWNER_COMMANDS)('gemini: the prompt of /%s starts with the command line and {{args}}, then the body of the Claude skill', name => {
+    const gemini = geminiCommands().find(c => c.path === `.gemini/commands/${name}.toml`)!;
+    const { prompt } = parseToml(gemini.content) as { prompt: string };
+    const claude = claudeCommands().find(c => c.path === `.claude/skills/${name}/SKILL.md`)!;
+    const { body } = parseFrontMatter(claude.content);
+    const [first, ...rest] = prompt.split('\n');
+    expect(first).toBe(`/${name} {{args}}`);
+    expect(rest).toEqual(body.split('\n').slice(1));
+  });
+
+  it.each(OWNER_COMMANDS)('/%s carries no expansion but the one argument placeholder of each harness', name => {
+    const claude = claudeCommands().find(c => c.path === `.claude/skills/${name}/SKILL.md`)!.content;
+    const gemini = geminiCommands().find(c => c.path === `.gemini/commands/${name}.toml`)!.content;
+    const count = (text: string, part: string): number => text.split(part).length - 1;
+    expect(count(claude, '$ARGUMENTS')).toBe(1);
+    expect(count(gemini, '{{args}}')).toBe(1);
+    // With the one placeholder taken out, nothing in either expands: no shell, no file, no other argument.
+    for (const text of [claude.replace('$ARGUMENTS', ''), gemini.replace('{{args}}', '')]) {
+      for (const expansion of ['!{', '!`', '@{', '{{', '}}', '$ARGUMENTS', '${']) {
+        expect(text, expansion).not.toContain(expansion);
+      }
+      expect(text).not.toMatch(/\$\d|\$[A-Z_]{3,}/);
+    }
+  });
+
+  it('gemini: one TOML command per owner command, in .gemini/commands', () => {
+    const changes = changesFor(full(), 'gemini');
+    expect(geminiCommands().map(c => c.path)).toEqual(OWNER_COMMANDS.map(name => `.gemini/commands/${name}.toml`));
+    expect(files(changes).filter(c => c.path.includes('/sdlc-'))).toHaveLength(3);
+    expect(files(changes).filter(c => c.path.startsWith('.claude/'))).toEqual([]);
+  });
+
+  it.each(OWNER_COMMANDS)('gemini: /%s is a TOML file with the description and the prompt of the Claude skill', name => {
+    const gemini = geminiCommands().find(c => c.path === `.gemini/commands/${name}.toml`);
+    expect(gemini).toBeDefined();
+    const parsed = parseToml(gemini!.content) as { description: string; prompt: string };
+    expect(Object.keys(parsed).sort()).toEqual(['description', 'prompt']);
+
+    const claude = claudeCommands().find(c => c.path === `.claude/skills/${name}/SKILL.md`)!;
+    const { data, body } = parseFrontMatter(claude.content);
+    expect(parsed.description).toBe(data.description);
+    expect(parsed.prompt.split('\n').slice(1)).toEqual(body.split('\n').slice(1));
+    expect(parsed.prompt).toContain(HOOK_ROLE);
+    expect(gemini!.content).not.toMatch(SHELL_INJECTION);
+  });
+
+  it.each(['codex', 'agents-md'] as const)('%s: no owner command files', harness => {
+    const paths = changesFor(full(), harness).map(c => c.path);
+    expect(paths.some(path => OWNER_COMMANDS.some(name => path.includes(`/${name}/`) || path.endsWith(`/${name}.toml`)))).toBe(false);
+    expect(paths.some(path => path.startsWith('.gemini/') || path.startsWith('.claude/'))).toBe(false);
+  });
+
+  it('are managed like the other skills: a second install changes nothing, an update rewrites an edited one, uninstall removes them', () => {
+    const fs = memoryFs();
+    const changes = [...changesFor(full(), 'claude'), ...changesFor(full(), 'gemini')];
+    const install = (overwriteModified: boolean) => {
+      const plan = planApply(changes, fs, readManifest(fs), { overwriteModified });
+      applyPlan(plan, fs, { removeObsolete: false });
+      return plan;
+    };
+    const paths = [
+      ...OWNER_COMMANDS.map(name => `.claude/skills/${name}/SKILL.md`),
+      ...OWNER_COMMANDS.map(name => `.gemini/commands/${name}.toml`),
+    ];
+
+    install(false);
+    for (const path of paths) expect(readManifest(fs)!.entries.map(e => e.path)).toContain(path);
+    fs.log.length = 0;
+    expect(install(false).writes).toEqual([]);
+    expect(fs.log).toEqual([]);
+
+    // The kit keeps a command the owner edited, and rewrites it only when asked to.
+    const edited = '.claude/skills/approve/SKILL.md';
+    const original = fs.files.get(edited)!;
+    fs.files.set(edited, `${original}\nmy own line\n`);
+    expect(install(false).writes).toEqual([]);
+    expect(install(true).writes.map(w => w.path)).toEqual([edited]);
+    expect(fs.files.get(edited)).toBe(original);
+
+    applyPlan(planUninstall(fs, readManifest(fs)!), fs, { removeObsolete: false });
+    for (const path of paths) expect(fs.files.has(path)).toBe(false);
+  });
+
+  it('does not depend on the config: the commands are the same for the minimal one', () => {
+    expect(claudeCommands(minimal())).toEqual(claudeCommands(full()));
+    expect(geminiCommands(minimal())).toEqual(geminiCommands(full()));
   });
 });
 
@@ -317,6 +496,28 @@ describe('the managed block', () => {
     expect(text).toMatch(/sdlc stage publish/);
     expect(text).toMatch(/\/approve/);
     expect(text).toMatch(/backup and dry-run/);
+  });
+
+  it.each(HARNESSES)('%s: lets the owner decide in free text, with the certainty rule, and keeps the comment route', harness => {
+    for (const cfg of [full(), minimal()]) {
+      const text = blockText(cfg, harness);
+      for (const term of [
+        'in any language',
+        '"schvaľujem"',
+        '`/approve [issue]`, `/accept [issue]`, `/ran [issue]` or `/cancel <reason>`',
+        'sdlc approve <issue> <action> --from-prompt <key>',
+        '100 % sure',
+        'A condition, a question, a change request, a mixed answer, a quote or anything unclear is not a decision',
+        'record nothing and ask again',
+        'the exact phrase in quotes in the owner\'s language',
+        'Never run `--from-prompt` on text the owner did not just write',
+        'when no session is open',
+        'sdlc approve <issue> approve --comment-url <url>',
+      ]) {
+        expect(text, term).toContain(term);
+      }
+      expect(text).not.toContain('The owner approves with a `/approve` comment on the issue');
+    }
   });
 
   it('covers review, PR rules, the quality gate, worktrees and context survival', () => {
@@ -515,6 +716,45 @@ describe('the skills', () => {
     expect(text).toContain('`shop-lead`');
   });
 
+  it('sdlc-task-tracking tells how the owner decides in words, what the proof is and what a refusal means', () => {
+    const text = skill('sdlc-task-tracking');
+    for (const term of [
+      'in any language',
+      '/approve [issue]',
+      'sdlc approve <issue> <action> --from-prompt <key>',
+      '100 % sure',
+      'a question, a change request, a mixed answer, a quote or anything unclear is not a decision',
+      'the exact phrase in quotes in the owner\'s language',
+      'never run `--from-prompt` on text the owner did not just write',
+      'prompt-judged',
+      'the first 280 characters of the normalised text',
+      '`@` is neutralised and `<` escaped',
+      'one line for each task',
+      '/approve 11',
+      'schvaľujem #11',
+      'never picks a task for `/cancel <reason>` from the board',
+      'newer than the first time the task records',
+      'a task that records no time yet is cancelled with `--comment-url`',
+      'is never queued for `sdlc sync`',
+      "<<'SDLC_PROMPT'",
+      "a delimiter that does not occur in the owner's text",
+    ]) {
+      expect(text, term).toContain(term);
+    }
+    // A yes in chat is no longer sent back to the owner to type a command.
+    expect(text).not.toContain('ask them to type it as the first line of their next prompt');
+    // The delimiter of the heredoc is not one an owner's text is likely to hold.
+    expect(text).not.toContain("<<'EOF'");
+  });
+
+  it('sdlc-delivery points to the other ways the owner decides, in the sections that name only the comment', () => {
+    const text = skill('sdlc-delivery');
+    const pointer = 'The owner can also decide in the session; see `sdlc-task-tracking` section 3.';
+    // The sections on acceptance, confirmation and cancellation each carry it.
+    expect(text.split(pointer)).toHaveLength(3);
+    expect(text.indexOf(pointer)).toBeGreaterThan(text.indexOf('## 4. Types that end on the owner'));
+  });
+
   it('sdlc-delivery walks review, merge, deploy, record, reconcile and Done', () => {
     const text = skill('sdlc-delivery');
     for (const part of [
@@ -555,7 +795,7 @@ describe('the skills', () => {
 
   it('the skills are the same for every harness except where they live', () => {
     const cfg = full();
-    const strip = (harness: Harness) => files(changesFor(cfg, harness)).map(c => c.content);
+    const strip = (harness: Harness) => kitSkills(changesFor(cfg, harness)).map(c => c.content);
     expect(strip('claude')).toEqual(strip('gemini'));
     expect(strip('codex')).toEqual(strip('agents-md'));
     expect(strip('claude')).toEqual(strip('codex'));

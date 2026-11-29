@@ -34,7 +34,7 @@ export function newTask(input: { issue: number; type: TaskTypeDef; summary: stri
 }
 
 /** True when `later` is strictly after `earlier`; false if either is not a parseable date. */
-function isAfter(later: string, earlier: string): boolean {
+export function isAfter(later: string, earlier: string): boolean {
   const a = Date.parse(later);
   const b = Date.parse(earlier);
   return !Number.isNaN(a) && !Number.isNaN(b) && a > b;

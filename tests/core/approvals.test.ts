@@ -42,6 +42,7 @@ function check(overrides: Partial<CommentApprovalCheck>): CommentApprovalCheck {
     cfg: { owners: ['Owner'], agents: [], mode: 'observe' },
     login: async () => 'sdlc-bot',
     finalMergedAt: async () => undefined,
+    issue: 11,
     ...overrides,
   };
 }
@@ -56,7 +57,7 @@ describe('parseApprovalCommands', () => {
       comment('\n /Cancel no longer needed\nmore', 'owner'),
       comment('/ran', 'owner'),
     ];
-    const commands = parseApprovalCommands(comments, ['owner']);
+    const commands = parseApprovalCommands(comments, ['owner'], 11);
 
     expect(commands.map(c => [c.action, c.reason, c.comment.id])).toEqual([
       ['approve', undefined, comments[0]!.id],
@@ -67,15 +68,42 @@ describe('parseApprovalCommands', () => {
   });
 
   it('drops a /cancel without a reason', () => {
-    expect(parseApprovalCommands([comment('/cancel', 'owner')], ['owner'])).toHaveLength(0);
+    expect(parseApprovalCommands([comment('/cancel', 'owner')], ['owner'], 11)).toHaveLength(0);
+  });
+
+  it('counts a command that names the task it is read for, and skips one that names another or cannot be read', () => {
+    const named = comment('/approve 11 thanks', 'owner');
+    const other = comment('/accept #7', 'owner');
+    const unreadable = comment('/approve 11a', 'owner');
+    const otherByDriveBy = comment('/approve 12', 'drive-by');
+    const commands = parseApprovalCommands([named, other, unreadable, otherByDriveBy], ['owner'], 11);
+    expect(commands.map(c => [c.action, c.comment.id])).toEqual([['approve', named.id]]);
+    expect(commands.ignored).toEqual([]);
   });
 });
 
 describe('validateCommentApproval', () => {
+  it('takes a command that names the task, and refuses one that names another task or a number it cannot read', async () => {
+    await expect(validateCommentApproval(check({ comment: comment('/approve #11 thanks') }))).resolves.toBeDefined();
+    await expect(validateCommentApproval(check({ comment: comment('/approve 12') }))).rejects.toThrow(
+      /names #12, not #11/,
+    );
+    await expect(validateCommentApproval(check({ comment: comment('/approve 11a') }))).rejects.toThrow(
+      /task number cannot be read/,
+    );
+  });
+
   it('returns a comment approval with the url, author and comment time', async () => {
     const c = comment('/approve', 'owner');
     const { approval } = await validateCommentApproval(check({ comment: c }));
     expect(approval).toEqual({ source: 'comment', ref: c.url, by: 'owner', at: AFTER });
+  });
+
+  it('approves with a comment that names an issue, as it did before the issue was read', async () => {
+    const c = comment('/approve 11', 'owner');
+    const { approval, command } = await validateCommentApproval(check({ comment: c }));
+    expect(approval).toEqual({ source: 'comment', ref: c.url, by: 'owner', at: AFTER });
+    expect(command).toEqual({ action: 'approve', issue: 11 });
   });
 
   it('refuses a comment by someone who is not an owner', async () => {

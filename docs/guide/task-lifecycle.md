@@ -44,10 +44,11 @@ With `--needs-approval`, the task is now **Paused, waiting on Owner**. It appear
 
 ## 3. You approve
 
-You read the design and approve it in one of two ways:
+You read the design and approve it in one of three ways:
 
+- **Write it in your own words** in the agent's session, in any language: "schvaľujem", "ok, go ahead". The prompt hook tells the agent that #3 waits for your approval and which command records it; the agent records it as `prompt-judged`, with a quote of what you wrote, only when your message is a plain yes. Otherwise it asks again with the exact phrase to write.
+- **Type `/approve` as the first line of your next prompt** in the agent's session. The prompt hook records it on the task of the current branch (or the task you name, `/approve 3`). Typing or writing in the session is the way to approve when the agent's `gh` runs under your own account, because then a comment cannot be told apart from the agent approving itself.
 - **Comment `/approve`** as the first line of a comment on the issue. The agent records it with `sdlc approve 3 approve --comment-url <url>`, or `reconcile` picks it up by itself.
-- **Type `/approve` as the first line of your next prompt** in the agent's session. The prompt hook records it on the task of the current branch. This is the way to approve when the agent's `gh` runs under your own account, because then a comment cannot be told apart from the agent approving itself.
 
 Then the same happens for the plan:
 
@@ -117,9 +118,11 @@ Finally `worktree finish 3`, run from the main checkout, removes the task's work
 |---|---|---|
 | `/approve` | issue comment, PR comment, or first line of a prompt | approves the current published phase |
 | `/approve type <id>` | comment only | approves changing to a type that ends on less |
-| `/accept` | same | accepts the result of an `analysis`, `spike` or `artifact` |
-| `/ran` | same | confirms you ran a `production-data` script |
-| `/cancel <reason>` | same | ends the task |
+| `/accept` | issue comment, PR comment, or first line of a prompt | accepts the result of an `analysis`, `spike` or `artifact` |
+| `/ran` | issue comment, PR comment, or first line of a prompt | confirms you ran a `production-data` script |
+| `/cancel <reason>` | issue comment, PR comment, or first line of a prompt | ends the task |
+
+`/approve`, `/accept` and `/ran` may name the task: `/approve 11` or `/accept #11`. Words after the number are ignored; a number that cannot be read records nothing. A comment that names another task does not count for the task it sits on. In a prompt you can also give the decision in your own words (see step 3).
 
 Put the command on the first line of a plain comment, not in a review. A command on a PR counts only while the PR body links that one task and has not been edited since.
 

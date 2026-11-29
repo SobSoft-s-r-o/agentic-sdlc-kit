@@ -6,8 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Free-form owner approvals (#11). The owner approves, accepts, confirms a run or cancels in words, in any language. When a decision waits, the prompt hook reminds the agent of each task that waits for the owner (on a task branch only that branch's task, on any other branch the board; it words the decision as the approve of a phase, "the owner's acceptance of the result" or "the owner's confirmation that they ran it") and the agent records a plain yes with `sdlc approve <issue> <action> --from-prompt <key>`, the owner's prompt text on stdin. `--from-prompt` records only the decision the task waits for (`cancel` aside) and names it when it refuses. The kit proves that the text is the owner's latest prompt and later than what it decides; the agent judges the intent, and when it is not sure it asks again with the exact phrase in quotes. The approval has the new source `prompt-judged` (it counts in `observe` and `enforce`), and the issue quotes the first 280 characters of the normalised text.
+- Typed owner commands can name a task (`/approve 11`, `/accept 11`, `/ran 11`, also in an issue or PR comment). A named task is never swapped for another: the hook records on the task the command names, a comment that names another task does not count, and a number that cannot be read (`/approve 11a`) records nothing. Off a task branch the hook takes the one task that waits for a decision; with several waiting it records nothing and the agent asks which one. `/cancel <reason>` never takes a task from the board.
+- `init` and `upgrade` register `/approve`, `/accept`, `/ran` and `/cancel` as Claude Code skills and Gemini CLI commands, so the harness delivers the typed line to the hook instead of answering "Unknown command". In both harnesses the expanded command starts with its command line (`/approve <arguments>`), so the hook reads it as typed.
+- Approval entries in the guide's FAQ (`docs/guide/faq.md`) and a section on how a decision is recorded in `docs/guide/control-and-safety.md`; threat-model items 21 (an agent that misjudges or lies about intent can record `prompt-judged`, and a prompt sent by an SDK or orchestrator such as `claude -p` counts as the owner's) and 22 (one prompt can record decisions on several tasks); the old items 21 to 30 are now 23 to 32.
+
 ### Changed
 
+- The prompt hook's deadline is 20 s (it was 6 s), for writing an approval; finding the waiting task (the task of the branch, or the board) still has 6 s of it. When that read does not answer in time, the reminder is left out, and a typed command that names no task records nothing and asks for the task to be named. A deadline that passes while an approval is being written says that the outcome is unknown instead of "not recorded".
+- The outbox never queues a command with `--from-prompt`: its prompt text is on stdin, and a replay has none.
+- The prompt log keeps a normalised hash of each prompt, which `--from-prompt` checks the text against; forging the log is now part of threat-model item 18.
+- The instruction block and the `sdlc-task-tracking` skill describe the three ways the owner decides, the certainty rule and the comment route for when no session is open; their example phrase names `#<issue>`.
 - The package author in `package.json` carries the SobSoft s.r.o. website, and the package is managed by the `sobsoft` organization on npm.
 
 ## [0.3.1] - 2026-11-28

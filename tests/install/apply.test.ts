@@ -1244,6 +1244,24 @@ describe('nodeRepoFs', () => {
     expect(existsSync(join(root, '.codex/config.toml'))).toBe(false);
   });
 
+  it('removes the empty .gemini/commands directory with the owner commands it holds, and keeps a command of the user', () => {
+    const fs = nodeRepoFs(root);
+    const commands = ['approve', 'accept'].map(
+      (name): Change => ({ kind: 'file', path: `.gemini/commands/${name}.toml`, content: `description = "${name}"\n` }),
+    );
+    install(commands, fs);
+    expect(existsSync(join(root, '.gemini/commands/approve.toml'))).toBe(true);
+
+    applyPlan(planUninstall(fs, manifestOf(fs)), fs, { removeObsolete: false });
+    expect(existsSync(join(root, '.gemini/commands'))).toBe(false);
+
+    install(commands, fs);
+    writeFileSync(join(root, '.gemini/commands/mine.toml'), 'prompt = "mine"\n');
+    applyPlan(planUninstall(fs, manifestOf(fs)), fs, { removeObsolete: false });
+    expect(existsSync(join(root, '.gemini/commands/mine.toml'))).toBe(true);
+    expect(existsSync(join(root, '.gemini/commands/approve.toml'))).toBe(false);
+  });
+
   it('keeps .sdlc while the user still has files in it', () => {
     const fs = nodeRepoFs(root);
     install(changes(), fs);

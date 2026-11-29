@@ -6,8 +6,8 @@ This page covers who decides what. It explains how the kit keeps the agent on th
 
 | Decision | How the kit keeps it yours |
 |---|---|
-| Approving a design or plan | The phase is published with `--needs-approval`, and the task pauses. Only a comment from an `owners` login, or your typed prompt, counts. |
-| Accepting a result (`analysis`, `spike`, `artifact`) | The task waits for your `/accept`. |
+| Approving a design or plan | The phase is published with `--needs-approval`, and the task pauses. Only a comment from an `owners` login, or your own prompt in the agent's session, counts (see the table below). |
+| Accepting a result (`analysis`, `spike`, `artifact`) | The task waits for your acceptance: in words in the session, `/accept`, or an `/accept` comment. |
 | Merging | `merge_policy: owner_only` (the default) tells the agent never to merge. Hooks block `gh pr merge --admin` and merges through `gh api`. Branch protection set by `init` requires a pull request (no required reviews; administrators exempt). |
 | Deploying | The instructions forbid deploying without your explicit confirmation in the current turn. |
 | Running a script against production data | A `production-data` task needs backup and dry-run evidence before review. You run the script and confirm with `/ran`. |
@@ -15,12 +15,24 @@ This page covers who decides what. It explains how the kit keeps the agent on th
 
 The agent may never approve, accept or confirm for you, and never posts or types an owner command itself.
 
+### How a decision is recorded
+
+| You write | Recorded by | Source on the issue |
+|---|---|---|
+| `/approve`, `/accept`, `/ran` or `/cancel <reason>` as the first line of a prompt | the prompt hook, at once | `prompt` |
+| A decision in your own words, in any language ("schvaľujem", "ok, go ahead") | the agent, with `sdlc approve <issue> <action> --from-prompt <key>` and your prompt text on stdin | `prompt-judged`, with a quote of what you wrote |
+| `/approve` (and the others) as the first line of a comment on the issue or the task's PR | the agent with `--comment-url`, or `reconcile` | `comment` (or `unverified`) |
+
+- **Registered commands.** `init` and `upgrade` register `/approve`, `/accept`, `/ran` and `/cancel` as Claude Code skills and Gemini CLI commands, so the harness hands the typed line to the hook instead of answering "Unknown command". Codex has none: write the decision in words.
+- **Which task.** A command that names a task (`/approve 11`) is for that task, from any branch; words after the number are ignored, and a number the hook cannot read records nothing. Without a number, a task branch means its own task; any other branch reads the board (at most 6 seconds) and takes the one task that waits. When several wait, or the board does not answer in time, nothing is recorded and the agent asks which one. `/cancel` is never resolved from the board. A comment that names another task (`/approve 12` on #11 or its PR) never counts for the task it sits on.
+- **The certainty rule.** For a decision in words, the prompt hook tells the agent which task waits and the command to run; the kit proves only that the text is your latest prompt, and the agent judges it. The agent records it only when the prompt gives the decision without conditions and it is 100 % sure. A condition, a question, a change request, a mixed answer or a quote is not a decision: the agent records nothing and asks again with the exact phrase in quotes, in your language. `--from-prompt` refuses a decision the task does not wait for, and the issue quotes the first 280 characters of your prompt, so you can check what was taken for your yes.
+
 ## Owner and agent accounts
 
 `sdlc` tells your decisions apart from the agent's work by GitHub login.
 
 - **Recommended: a separate account for the agent.** List it under `agents:` in the config, and log `gh` in as that account in the agent's environment. In `enforce` an approval from an agent's login (or from the PR's author) is refused; in `observe` it is recorded as unverified. Your own `/approve` comments are verified.
-- **One account for both** (what the demo in this guide did). Your `/approve` comment comes from the same login the agent acts as, so the kit cannot tell it from the agent approving its own work. In `enforce` mode such a comment is refused. In `observe` mode it is recorded as *unverified*. Approve instead by typing `/approve` as the first line of a prompt in the agent's session. The prompt hook sees what you typed, not what the agent did.
+- **One account for both** (what the demo in this guide did). Your `/approve` comment comes from the same login the agent acts as, so the kit cannot tell it from the agent approving its own work. In `enforce` mode such a comment is refused. In `observe` mode it is recorded as *unverified*. Decide instead in the agent's session: type `/approve` as the first line of a prompt, or write your decision in words. The prompt hook sees what you typed, not what the agent did. A decision in words (`prompt-judged`) still rests on the agent's judgement of your prompt; a separate agent account limits the damage of a misjudgement but does not stop it from being recorded. See the [threat model](../threat-model.md).
 
 The reconcile workflow's `SDLC_TOKEN` should belong to the agent account as well, not to you.
 

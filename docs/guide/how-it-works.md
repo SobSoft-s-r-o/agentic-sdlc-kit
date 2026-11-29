@@ -69,7 +69,7 @@ The state is the source of truth. The board is a view of it, which `sdlc` update
 For each configured harness, `init` writes the hook settings: `.claude/settings.json`, `.codex/hooks.json` or `.gemini/settings.json`. It also writes a launcher, `.sdlc/hooks/run.sh`, which runs `sdlc hook <harness> <event>` and always exits 0.
 
 - **Session start.** The agent is told the task of its branch, the mode and the next step. Queued writes are synced in the background. For example: `sdlc: mode enforce. Task #3 "Add a multiply function": task #3: Done · Delivery · next: —.`
-- **Prompt.** If the first line of your prompt is `/approve`, `/accept`, `/ran` or `/cancel <reason>`, the hook records it as your decision on the task of the current branch.
+- **Prompt.** If the first line of your prompt is `/approve`, `/accept`, `/ran` or `/cancel <reason>`, the hook records it as your decision: on the task the command names (`/approve 11`), else on the task of the current branch, else, off a task branch, on the one task the board shows waiting for you. Any other prompt gets a line for each decision that waits for you, naming the command the agent runs to record a decision you wrote in words (`sdlc approve <issue> <action> --from-prompt <key>`, recorded as `prompt-judged`). The agent runs it only when it is sure your prompt is a plain yes. See [Control and safety](control-and-safety.md#how-a-decision-is-recorded).
 - **Pre-tool.** Every edit, shell command and subagent dispatch is checked against the rules (listed in [Control and safety](control-and-safety.md)). `enforce` blocks a breach, `observe` warns, and both record a gap on the task.
 
 The hooks **fail open**: an error of their own lets the action through, with `sdlc: hook skipped: <reason>`. They are a referee for an agent that follows the rules, not a sandbox. The hard guarantees come from branch protection and from merging being yours. The [threat model](../threat-model.md) spells this out.
@@ -86,7 +86,7 @@ It runs from three places:
 
 ## Offline queue
 
-If GitHub cannot be reached, these commands are queued in `.sdlc/cache/outbox.jsonl` instead of failing: `stage start`, `stage publish`, `evidence add`, `review handoff`, `approve` and `task checkpoint`. Gaps recorded by the hooks wait in `.sdlc/cache/gaps.jsonl`. `sdlc sync` replays both. Session start and `sdlc status` show `Queued for sync: <n> write(s), <m> gap(s)` while something waits. `task new` and `deploy record` are never queued.
+If GitHub cannot be reached, these commands are queued in `.sdlc/cache/outbox.jsonl` instead of failing: `stage start`, `stage publish`, `evidence add`, `review handoff`, `approve` (never one with `--from-prompt`) and `task checkpoint`. Gaps recorded by the hooks wait in `.sdlc/cache/gaps.jsonl`. `sdlc sync` replays both. Session start and `sdlc status` show `Queued for sync: <n> write(s), <m> gap(s)` while something waits. `task new` and `deploy record` are never queued.
 
 ## Roles and the Superpowers route
 
