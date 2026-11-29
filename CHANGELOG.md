@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-29
+
 Superpowers and graphify become required parts of the kit: the install explains them, asks the owner to confirm each, installs them, keeps the graph current and warns when they are off.
 
 ### Added
@@ -137,7 +139,8 @@ First release. It installs an agentic SDLC into any repository: the task lifecyc
 - Secret guard: the pre-commit and pre-push hooks run 76 content rules and 10 file-name rules. Output is masked and the guard fails closed; gitleaks is optional.
 - `sdlc doctor`: preflight and install checks.
 
-[Unreleased]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.3.0...v0.3.1
