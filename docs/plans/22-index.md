@@ -20,7 +20,7 @@
 - PR and handoff.
 - After the merge and the owner's confirmation:
   1. tag `v0.4.1`;
-  2. `gh release create`;
+  2. check the GitHub Release (the workflow creates it, #19);
   3. `npm view`;
   4. reconcile, after which #15 is Done.
 

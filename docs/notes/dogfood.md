@@ -19,7 +19,7 @@ Consequences to know:
 `sdlc.config.yaml` was started with `sdlc config suggest --write` and edited:
 
 - `harnesses: [claude]` and `mode: observe`: hooks warn and record gaps on the task instead of blocking.
-- `kit_ref: v0.3.0`: the first version on npm, so the generated commands use `npx -y agentic-sdlc-kit@0.3.0`. Bump it with each release and run `sdlc upgrade` (the release tags `v0.1.0` and `v0.2.0` were never on npm).
+- `kit_ref: v0.4.0`: a version on npm, so the generated commands use `npx -y agentic-sdlc-kit@0.4.0`. Bump it with each release and run `sdlc upgrade` (the release tags `v0.1.0` and `v0.2.0` were never on npm).
 - `stack.actions: false`: the reconcile workflow needs the `SDLC_TOKEN` secret, which does not exist yet, so `init` does not render `.github/workflows/sdlc-reconcile.yml`.
 - `feature` and `bugfix` are on, with one target, `npm` (`deploy.via: release`, environment `npm`), since 2026-11-29 (#15). Work that ships in the package is a `feature` or `bugfix` task: after the merge it waits as Awaiting deployment until a published GitHub Release contains it. `tooling` is for changes that never reach the package (CI, repository setup). #8, #9, #11 and #12 were Done before this change; they shipped in 0.4.0. Enabling the two types needed `sdlc board ensure` for their board options and labels (now said by `upgrade`); #15 itself was switched to `feature`, so it waits for 0.4.1.
 - `quality_gate: [npm run typecheck, npm test, npm run build]`: the suggestion only found `npm test`.
