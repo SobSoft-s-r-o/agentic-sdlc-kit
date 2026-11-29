@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { basename, join } from 'node:path';
-import { Document, isMap, isScalar, visit } from 'yaml';
+import { Document, isMap, isScalar, parse as parseYaml, visit } from 'yaml';
 import type { Harness } from '../config/schema.js';
 import { BUILTIN_TYPES } from '../core/taskTypes.js';
 import { ghJson, ghText, type GhRunner } from '../github/gh.js';
@@ -17,6 +17,8 @@ export interface RepoProbe {
   /** Repo-relative paths (files and directories) to depth 3; `.git` and `node_modules` are skipped. */
   files: string[];
   workflowEnvironments: Array<{ workflow: string; environment: string }>;
+  /** Workflows that publish on a tag push or a release, with the target name `scanReleaseWorkflow` gave. */
+  releaseWorkflows: Array<{ workflow: string; name: string }>;
   packageScripts: Record<string, string>;
 }
 
@@ -29,7 +31,12 @@ export interface DetectedConfig {
 
 const NO_HARNESS_NOTE = 'no harness files found; defaulting to claude';
 const AGENTS_MD_NOTE = 'AGENTS.md found: choose codex or agents-md';
-const NO_TARGETS_NOTE = 'no deploy targets detected; feature/bugfix disabled until you add a target';
+const NO_TARGETS_NOTE =
+  'no deploy or release target detected: feature/bugfix are off and every merged task goes straight to Done; ' +
+  'add a target if merged work reaches users only after a deploy or a release';
+const releaseTargetNote = (name: string): string =>
+  `target "${name}" waits for a published GitHub Release that contains the merge; ` +
+  'publish one for every version (a tag alone does not count)';
 /** The script `npm init` writes; running it only fails. */
 const NPM_PLACEHOLDER_TEST = /no test specified/i;
 
@@ -38,7 +45,7 @@ const DEPLOY_ENDING_TYPES = ['feature', 'bugfix'];
 interface TargetSuggestion {
   name: string;
   environment: string;
-  deploy: { via: 'actions'; workflow: string };
+  deploy: { via: 'actions'; workflow: string } | { via: 'release' };
 }
 
 const stripSlashes = (path: string): string => path.replace(/\/+$/, '');
@@ -78,6 +85,7 @@ const isDeployWorkflow = (workflow: string): boolean => /^deploy/i.test(workflow
  */
 function deriveTargets(
   entries: RepoProbe['workflowEnvironments'],
+  releases: RepoProbe['releaseWorkflows'],
   notes: string[],
 ): TargetSuggestion[] {
   const workflowsByEnvironment = new Map<string, string[]>();
@@ -89,6 +97,17 @@ function deriveTargets(
 
   const taken = new Set<string>();
   const targets: TargetSuggestion[] = [];
+  const freeName = (candidates: string[]): string => {
+    let name = candidates.find(candidate => !taken.has(candidate));
+    if (name === undefined) {
+      const base = candidates[0] ?? 'target';
+      let n = 2;
+      while (taken.has(`${base}-${n}`)) n += 1;
+      name = `${base}-${n}`;
+    }
+    taken.add(name);
+    return name;
+  };
   for (const [environment, workflows] of workflowsByEnvironment) {
     const workflow = workflows.find(isDeployWorkflow) ?? workflows[0];
     if (workflows.length > 1) {
@@ -100,15 +119,23 @@ function deriveTargets(
     const stem = workflowStem(workflow);
     const fromWorkflow = /^deploy-/i.test(stem) ? slugify(stem.slice('deploy-'.length)) : '';
     const candidates = [fromWorkflow, slugify(environment)].filter(name => name !== '');
-    let name = candidates.find(candidate => !taken.has(candidate));
-    if (name === undefined) {
-      const base = candidates[0] ?? 'target';
-      let n = 2;
-      while (taken.has(`${base}-${n}`)) n += 1;
-      name = `${base}-${n}`;
-    }
-    taken.add(name);
+    const name = freeName(candidates);
     targets.push({ name, environment, deploy: { via: 'actions', workflow } });
+  }
+
+  const workflowsByRelease = new Map<string, string[]>();
+  for (const { workflow, name } of releases) {
+    const workflows = workflowsByRelease.get(name) ?? [];
+    if (!workflows.includes(workflow)) workflows.push(workflow);
+    workflowsByRelease.set(name, workflows);
+  }
+  for (const [release, workflows] of workflowsByRelease) {
+    if (workflows.length > 1) {
+      notes.push(`release target "${release}" is published by several workflows (${workflows.join(', ')})`);
+    }
+    const name = freeName([release]);
+    targets.push({ name, environment: name, deploy: { via: 'release' } });
+    notes.push(releaseTargetNote(name));
   }
   return targets;
 }
@@ -117,7 +144,7 @@ function deriveTargets(
 export function detectConfig(probe: RepoProbe): DetectedConfig {
   const notes: string[] = [];
   const harnesses = detectHarnesses(probe.files, notes);
-  const targets = deriveTargets(probe.workflowEnvironments, notes);
+  const targets = deriveTargets(probe.workflowEnvironments, probe.releaseWorkflows, notes);
 
   const testScript = probe.packageScripts.test;
   const qualityGate = testScript !== undefined && !NPM_PLACEHOLDER_TEST.test(testScript) ? ['npm test'] : [];
@@ -212,6 +239,53 @@ export function scanWorkflowEnvironments(text: string): string[] {
   return found;
 }
 
+/** Publish commands, in order of preference: a registry wins over a bare GitHub Release. */
+const PUBLISHERS: Array<[string, RegExp]> = [
+  ['npm', /\b(?:npm|pnpm) publish\b|\byarn npm publish\b/],
+  ['pypi', /\btwine upload\b|pypa\/gh-action-pypi-publish/],
+  ['crates', /\bcargo publish\b/],
+  ['release', /\bgh release create\b|softprops\/action-gh-release|goreleaser/],
+];
+
+/** Whether a workflow's `on:` value includes a tag push or a release. */
+function triggersOnRelease(on: unknown): boolean {
+  if (typeof on === 'string') return on === 'release';
+  if (Array.isArray(on)) return on.includes('release');
+  if (typeof on !== 'object' || on === null) return false;
+  const triggers = on as Record<string, unknown>;
+  if ('release' in triggers) return true;
+  const push = triggers.push;
+  return typeof push === 'object' && push !== null && 'tags' in push;
+}
+
+/**
+ * The release target name for a workflow that publishes on a tag push or a release: `npm`, `pypi`,
+ * `crates`, or `release` for a GitHub Release alone. `undefined` when the workflow is not triggered
+ * that way, publishes nothing (comments and `--dry-run` lines do not count) or is not valid YAML.
+ */
+export function scanReleaseWorkflow(text: string): string | undefined {
+  let doc: unknown;
+  try {
+    doc = parseYaml(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof doc !== 'object' || doc === null) return undefined;
+  const root = doc as Record<string, unknown>;
+  // A YAML 1.1 reader turns the key `on` into `true`.
+  if (!triggersOnRelease(root.on ?? root.true)) return undefined;
+
+  const lines = text
+    .split(/\r?\n/)
+    .filter(line => !line.trimStart().startsWith('#'))
+    .map(line => line.replace(/\s#.*$/, ''))
+    .filter(line => !line.includes('--dry-run'));
+  for (const [name, pattern] of PUBLISHERS) {
+    if (lines.some(line => pattern.test(line))) return name;
+  }
+  return undefined;
+}
+
 const MAX_DEPTH = 3;
 const SKIPPED_DIRECTORIES = new Set(['.git', 'node_modules']);
 
@@ -239,14 +313,17 @@ function listFiles(root: string): string[] {
 
 const WORKFLOWS_DIR = '.github/workflows';
 
-function readWorkflowEnvironments(root: string): RepoProbe['workflowEnvironments'] {
+function readWorkflows(
+  root: string,
+): Pick<RepoProbe, 'workflowEnvironments' | 'releaseWorkflows'> {
   let names: string[];
   try {
     names = readdirSync(join(root, WORKFLOWS_DIR)).filter(name => /\.ya?ml$/i.test(name)).sort();
   } catch {
-    return [];
+    return { workflowEnvironments: [], releaseWorkflows: [] };
   }
   const result: RepoProbe['workflowEnvironments'] = [];
+  const releaseWorkflows: RepoProbe['releaseWorkflows'] = [];
   for (const name of names) {
     let text: string;
     try {
@@ -257,8 +334,10 @@ function readWorkflowEnvironments(root: string): RepoProbe['workflowEnvironments
     for (const environment of scanWorkflowEnvironments(text)) {
       result.push({ workflow: `${WORKFLOWS_DIR}/${name}`, environment });
     }
+    const release = scanReleaseWorkflow(text);
+    if (release !== undefined) releaseWorkflows.push({ workflow: `${WORKFLOWS_DIR}/${name}`, name: release });
   }
-  return result;
+  return { workflowEnvironments: result, releaseWorkflows };
 }
 
 function readPackageScripts(root: string): Record<string, string> {
@@ -282,7 +361,7 @@ interface RepoView {
 
 /**
  * Reads what `detectConfig` needs: the repository and the authenticated login from `gh` (the
- * repository `gh` finds from the current directory), the file tree, the workflows' environments
+ * repository `gh` finds from the current directory), the file tree, the workflows' environments and release steps
  * and the `package.json` scripts from `root`. Read-only.
  */
 export async function probeRepo(run: GhRunner, root: string): Promise<RepoProbe> {
@@ -301,7 +380,7 @@ export async function probeRepo(run: GhRunner, root: string): Promise<RepoProbe>
     ownerType: view.isInOrganization ? 'org' : 'user',
     login,
     files: listFiles(root),
-    workflowEnvironments: readWorkflowEnvironments(root),
+    ...readWorkflows(root),
     packageScripts: readPackageScripts(root),
   };
 }
