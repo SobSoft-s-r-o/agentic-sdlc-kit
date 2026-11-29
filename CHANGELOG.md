@@ -8,7 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- The `release` workflow creates the GitHub release `v<version>` after it publishes to npm (#19). The notes are the version's `CHANGELOG.md` section, so that section must exist before the tag is pushed; a hyphenated version is marked as a prerelease and any other version becomes Latest. A release that already exists is left alone, so running a tag again is harmless. The new `github-release` job is the only one with write access to the repository, and it runs no repository code.
+- The `release` workflow creates the GitHub release `v<version>` after it publishes to npm (#19). The notes are the version's `CHANGELOG.md` section, so that section must exist before the tag is pushed: the `test` job checks it first, so a tag without it fails before anything reaches npm. A hyphenated version is marked as a prerelease, and any other version is left for GitHub to rank as Latest by date and version, so a release of an older line does not take Latest. A release that already exists is left alone, so running a tag again is harmless. The new `github-release` job is the only one with write access to the repository, and it runs no repository code; it refuses a `CHANGELOG.md` that is a symlink.
+
+### Changed
+
+- The kit's own configuration pins `kit_ref: v0.4.0`.
 
 ## [0.4.0] - 2026-11-29
 

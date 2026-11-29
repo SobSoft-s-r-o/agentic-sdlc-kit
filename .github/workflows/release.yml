@@ -20,8 +20,10 @@
 # A version that is already on npm is skipped, so a re-run of a tag is harmless.
 #
 # The GitHub release v<version> is created by `github-release` once npm has the version. Its notes are the version's
-# section of CHANGELOG.md, so that section must exist before the tag is pushed. A hyphenated version is marked as a
-# prerelease, any other version as Latest. A release that already exists is left alone.
+# section of CHANGELOG.md, so that section must exist before the tag is pushed: `test` checks it first, so a tag without
+# it fails before anything reaches npm. A hyphenated version is marked as a prerelease. Any other version is left for
+# GitHub to rank as Latest by date and version, so a release of an older line does not take Latest. A release that
+# already exists is left alone.
 # Actions are pinned to a full commit SHA (the tag in the comment), so a moved tag cannot change what runs.
 name: release
 
@@ -53,6 +55,28 @@ jobs:
           expected="v$(node -p "require('./package.json').version")"
           if [ "${GITHUB_REF_NAME}" != "$expected" ]; then
             echo "::error::The tag ${GITHUB_REF_NAME} does not match package.json, which says $expected"
+            exit 1
+          fi
+      # The GitHub release is made from this section after npm has the version, so a missing one must stop the release
+      # here, before anything is published. `github-release` starts with the same script and checks it again.
+      - name: Check CHANGELOG.md has a section for this version
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          notes="$RUNNER_TEMP/release-notes.md"
+          # A symlink could make the notes the contents of some other file on the runner.
+          if [ ! -f CHANGELOG.md ] || [ -L CHANGELOG.md ]; then
+            echo "::error::CHANGELOG.md is missing or is not a regular file (a symlink is refused)"
+            exit 1
+          fi
+          # The notes are the lines between the "## [<version>]" heading and the next "## [" heading. index() compares
+          # text, so the dots of the version are not patterns, and the closing bracket keeps 0.4.0 apart from 0.4.0-rc.1.
+          awk -v v="$V" '
+            found && index($0, "## [") == 1 { exit }
+            index($0, "## [" v "]") == 1 { found = 1; next }
+            found { print }
+          ' CHANGELOG.md > "$notes"
+          if ! grep -q '[^[:space:]]' "$notes"; then
+            echo "::error::CHANGELOG.md has no entries under \"## [$V]\"; add the section before tagging"
             exit 1
           fi
       - run: npm ci
@@ -132,14 +156,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The first part of this script is the CHANGELOG check of the `test` job, repeated here because this job is the one that
+      # reads the file with write access. A test keeps the two the same.
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          TAG="$GITHUB_REF_NAME"
           V="${GITHUB_REF_NAME#v}"
           notes="$RUNNER_TEMP/release-notes.md"
+          # A symlink could make the notes the contents of some other file on the runner.
+          if [ ! -f CHANGELOG.md ] || [ -L CHANGELOG.md ]; then
+            echo "::error::CHANGELOG.md is missing or is not a regular file (a symlink is refused)"
+            exit 1
+          fi
           # The notes are the lines between the "## [<version>]" heading and the next "## [" heading. index() compares
           # text, so the dots of the version are not patterns, and the closing bracket keeps 0.4.0 apart from 0.4.0-rc.1.
           awk -v v="$V" '
@@ -151,14 +181,16 @@ jobs:
             echo "::error::CHANGELOG.md has no entries under \"## [$V]\"; add the section before tagging"
             exit 1
           fi
+          TAG="$GITHUB_REF_NAME"
           # A failed lookup falls through to create, which refuses a release that exists, so a real error still fails the job.
           if gh release view "$TAG" > /dev/null 2>&1; then
             echo "The GitHub release $TAG already exists; nothing to create."
           else
-            # A version with a hyphen is a prerelease and must not become Latest.
+            args=(--verify-tag --title "$TAG" --notes-file "$notes")
+            # A version with a hyphen is a prerelease. Any other version is left for GitHub to rank as Latest by date and
+            # version, so a release of an older line does not take Latest from a newer one.
             case "$V" in
-              *-*) kind=--prerelease ;;
-              *) kind=--latest ;;
+              *-*) args+=(--prerelease) ;;
             esac
-            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$notes" "$kind"
+            gh release create "$TAG" "${args[@]}"
           fi

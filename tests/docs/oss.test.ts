@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -138,6 +138,9 @@ describe('open-source files', () => {
     // The workflow also creates the GitHub release from the version's CHANGELOG section, which must exist before the tag.
     expect(releases).toContain('GitHub release');
     expect(releases).toMatch(/section of `CHANGELOG\.md`/);
+    // A missing section fails the test job, so nothing reaches npm; Latest is left to GitHub, not forced.
+    expect(releases).toContain('before anything reaches npm');
+    expect(releases).not.toMatch(/becomes the Latest/);
     // The steps run in this order.
     const positions = BOOTSTRAP_STEPS.map(term => releases.indexOf(term));
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
@@ -235,10 +238,159 @@ describe('workflows', () => {
       expect(text.match(/id-token: write/g)).toHaveLength(1);
     });
 
+    const CHECK_NAME = 'Check CHANGELOG.md has a section for this version';
+    const changelog = [
+      '# Changelog',
+      '',
+      '## [Unreleased]',
+      '',
+      '- unreleased entry',
+      '',
+      '## [0.5.0-rc.1] - 2026-12-01',
+      '',
+      '- the rc entry',
+      '',
+      '## [0.4.0] - 2026-11-29',
+      '',
+      'Summary of 0.4.0.',
+      '',
+      '### Added',
+      '',
+      '- entry of 0.4.0',
+      '',
+      '## [0.3.1] - 2026-11-28',
+      '',
+      '- entry of 0.3.1',
+      '',
+      '## [1x0x0] - 2026-11-27',
+      '',
+      '- entry of a heading that only looks like 1.0.0',
+      '',
+      '## [0.3.0] - 2026-11-28',
+      '',
+      '## [0.2.0] - 2026-11-28',
+      '',
+      '- entry of 0.2.0',
+      '',
+    ].join('\n');
+    const fakeGh = [
+      '#!/bin/sh',
+      'echo "$*" >> "$GH_LOG"',
+      'case "$1 $2" in',
+      '  "release view") exit "$GH_VIEW_STATUS" ;;',
+      '  "release create")',
+      '    while [ "$#" -gt 0 ]; do',
+      '      if [ "$1" = "--notes-file" ]; then cp "$2" "$GH_NOTES_OUT"; fi',
+      '      shift',
+      '    done ;;',
+      'esac',
+      '',
+    ].join('\n');
+    /** What a run of a step's script left behind: the exit status, what it printed, the `gh` calls it made and the notes it gave `gh`. */
+    interface Outcome {
+      status: number | null;
+      output: string;
+      calls: string[];
+      notes: string;
+    }
+    /** How CHANGELOG.md is in the checkout a script runs in: a regular file, a symlink to one, or absent. */
+    type ChangelogKind = 'file' | 'symlink' | 'none';
+    /**
+     * Runs a step's script in a scratch directory with a `gh` that logs its calls. The shell is the one a runner gives a
+     * `bash` step: no profile, no rc file, `-e` and `pipefail`.
+     */
+    const run = (script: string, tag: string, options: { existing?: boolean; changelog?: ChangelogKind } = {}): Outcome => {
+      const dir = mkdtempSync(join(tmpdir(), 'release-job-'));
+      try {
+        mkdirSync(join(dir, 'bin'));
+        mkdirSync(join(dir, 'tmp'));
+        const kind = options.changelog ?? 'file';
+        if (kind === 'file') writeFileSync(join(dir, 'CHANGELOG.md'), changelog);
+        if (kind === 'symlink') {
+          writeFileSync(join(dir, 'CHANGELOG.real.md'), changelog);
+          symlinkSync('CHANGELOG.real.md', join(dir, 'CHANGELOG.md'));
+        }
+        writeFileSync(join(dir, 'bin', 'gh'), fakeGh);
+        chmodSync(join(dir, 'bin', 'gh'), 0o755);
+        const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${join(dir, 'bin')}:${process.env['PATH'] ?? ''}`,
+            GITHUB_REF_NAME: tag,
+            RUNNER_TEMP: join(dir, 'tmp'),
+            GH_LOG: join(dir, 'gh.log'),
+            GH_NOTES_OUT: join(dir, 'notes.out'),
+            GH_VIEW_STATUS: options.existing === true ? '0' : '1',
+          },
+        });
+        const log = existsSync(join(dir, 'gh.log')) ? readFileSync(join(dir, 'gh.log'), 'utf8') : '';
+        const notes = existsSync(join(dir, 'notes.out')) ? readFileSync(join(dir, 'notes.out'), 'utf8') : '';
+        return {
+          status: result.status,
+          output: `${result.stdout}${result.stderr}`,
+          calls: log.split('\n').filter(line => line !== '').map(line => line.replaceAll(dir, '<dir>')),
+          notes,
+        };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    /** The script of the step in the `github-release` job that creates the release. */
+    const releaseScript = (release.jobs['github-release'] ?? emptyJob).steps.find(entry => entry.run?.includes('gh release create'))?.run ?? '';
+
+    describe('CHANGELOG check in the test job', () => {
+      const check = test.steps.find(entry => entry.name === CHECK_NAME);
+      const script = check?.run ?? '';
+
+      it('runs after the tag check, before anything is installed or tested, so a missing section stops the release before npm', () => {
+        const names = test.steps.map(entry => entry.name);
+        const checkAt = names.indexOf(CHECK_NAME);
+        const tagAt = order(test).findIndex(entry => entry.includes('does not match package.json'));
+        expect(tagAt).toBeGreaterThan(-1);
+        expect(checkAt).toBeGreaterThan(tagAt);
+        expect(checkAt).toBeLessThan(order(test).indexOf('npm ci'));
+        expect(checkAt).toBeLessThan(order(test).indexOf('npm test'));
+      });
+
+      it('cuts the same section the same way, and fails with an error annotation when it is missing or empty', () => {
+        expect(script).toContain('${GITHUB_REF_NAME#v}');
+        expect(script).toContain('index($0, "## [" v "]") == 1');
+        expect(script).toContain('::error::');
+        expect(script).toContain('exit 1');
+        // It reads and prints nothing but the file, and asks GitHub nothing.
+        expect(script).not.toContain('gh ');
+      });
+
+      it('is the first part of the release job\'s script, so the two cannot drift apart', () => {
+        expect(script.length).toBeGreaterThan(0);
+        expect(releaseScript.startsWith(script)).toBe(true);
+      });
+
+      it('passes for a version with a section', () => {
+        expect(run(script, 'v0.4.0').status).toBe(0);
+        expect(run(script, 'v0.5.0-rc.1').status).toBe(0);
+      });
+
+      it.each([
+        ['has no section', 'v9.9.9', 'file'],
+        ['has an empty section', 'v0.3.0', 'file'],
+        ['only has a heading that looks like it', 'v1.0.0', 'file'],
+        ['is a symlink', 'v0.4.0', 'symlink'],
+        ['is missing', 'v0.4.0', 'none'],
+      ] as const)('fails with an error annotation when CHANGELOG.md %s', (_what, tag, kind) => {
+        const result = run(script, tag, { changelog: kind });
+        expect(result.status).toBe(1);
+        expect(result.output).toContain('::error::');
+        expect(result.calls).toEqual([]);
+      });
+    });
+
     describe('github-release job', () => {
       const job = release.jobs['github-release'] ?? emptyJob;
       const step = job.steps.find(entry => entry.run?.includes('gh release create'));
-      const script = step?.run ?? '';
+      const script = releaseScript;
 
       it('needs publish, and is the only job with write access, without an OIDC token', () => {
         expect(job.needs).toBe('publish');
@@ -277,6 +429,13 @@ describe('workflows', () => {
         expect(script).toContain('index($0, "## [") == 1');
       });
 
+      it('refuses a CHANGELOG.md that is not a regular file before it reads it', () => {
+        const guard = script.indexOf('-L CHANGELOG.md');
+        expect(guard).toBeGreaterThan(-1);
+        expect(script).toContain('-f CHANGELOG.md');
+        expect(guard).toBeLessThan(script.indexOf('awk'));
+      });
+
       it('fails on a missing or empty CHANGELOG section before it asks GitHub anything', () => {
         expect(script.indexOf('exit 1')).toBeGreaterThan(-1);
         expect(script.indexOf('exit 1')).toBeLessThan(script.indexOf('gh release view'));
@@ -292,132 +451,54 @@ describe('workflows', () => {
         expect(script.match(/--verify-tag/g)).toHaveLength(1);
       });
 
-      it('marks a version with a hyphen as a prerelease and makes any other version Latest', () => {
-        expect(script).toMatch(/case "\$V" in\s+\*-\*\)[^;]*--prerelease[^;]*;;\s+\*\)[^;]*--latest[^;]*;;\s+esac/);
+      it('marks a version with a hyphen as a prerelease and leaves Latest to GitHub for any other', () => {
+        expect(script).toMatch(/case "\$V" in\s+\*-\*\)[^;]*--prerelease[^;]*;;\s+esac/);
         expect(script.match(/--prerelease/g)).toHaveLength(1);
-        expect(script.match(/--latest/g)).toHaveLength(1);
+        // No explicit Latest: GitHub ranks a release by date and version, so a release of an older line does not take Latest.
+        expect(text).not.toContain('--latest');
       });
 
       describe('run with a fake gh', () => {
-        const changelog = [
-          '# Changelog',
-          '',
-          '## [Unreleased]',
-          '',
-          '- unreleased entry',
-          '',
-          '## [0.5.0-rc.1] - 2026-12-01',
-          '',
-          '- the rc entry',
-          '',
-          '## [0.4.0] - 2026-11-29',
-          '',
-          'Summary of 0.4.0.',
-          '',
-          '### Added',
-          '',
-          '- entry of 0.4.0',
-          '',
-          '## [0.3.1] - 2026-11-28',
-          '',
-          '- entry of 0.3.1',
-          '',
-          '## [1x0x0] - 2026-11-27',
-          '',
-          '- entry of a heading that only looks like 1.0.0',
-          '',
-          '## [0.3.0] - 2026-11-28',
-          '',
-          '## [0.2.0] - 2026-11-28',
-          '',
-          '- entry of 0.2.0',
-          '',
-        ].join('\n');
-        const fakeGh = [
-          '#!/bin/sh',
-          'echo "$*" >> "$GH_LOG"',
-          'case "$1 $2" in',
-          '  "release view") exit "$GH_VIEW_STATUS" ;;',
-          '  "release create")',
-          '    while [ "$#" -gt 0 ]; do',
-          '      if [ "$1" = "--notes-file" ]; then cp "$2" "$GH_NOTES_OUT"; fi',
-          '      shift',
-          '    done ;;',
-          'esac',
-          '',
-        ].join('\n');
-        /** Runs the step the way a runner does (`bash -e`), in a scratch directory with a `gh` that logs its calls. */
-        const run = (tag: string, existing = false): { status: number | null; calls: string[]; notes: string } => {
-          const dir = mkdtempSync(join(tmpdir(), 'release-job-'));
-          try {
-            mkdirSync(join(dir, 'bin'));
-            mkdirSync(join(dir, 'tmp'));
-            writeFileSync(join(dir, 'CHANGELOG.md'), changelog);
-            writeFileSync(join(dir, 'bin', 'gh'), fakeGh);
-            chmodSync(join(dir, 'bin', 'gh'), 0o755);
-            const result = spawnSync('bash', ['-e', '-c', script], {
-              cwd: dir,
-              encoding: 'utf8',
-              env: {
-                ...process.env,
-                PATH: `${join(dir, 'bin')}:${process.env['PATH'] ?? ''}`,
-                GITHUB_REF_NAME: tag,
-                RUNNER_TEMP: join(dir, 'tmp'),
-                GH_LOG: join(dir, 'gh.log'),
-                GH_NOTES_OUT: join(dir, 'notes.out'),
-                GH_VIEW_STATUS: existing ? '0' : '1',
-              },
-            });
-            const log = existsSync(join(dir, 'gh.log')) ? readFileSync(join(dir, 'gh.log'), 'utf8') : '';
-            const notes = existsSync(join(dir, 'notes.out')) ? readFileSync(join(dir, 'notes.out'), 'utf8') : '';
-            return { status: result.status, calls: log.split('\n').filter(line => line !== '').map(line => line.replaceAll(dir, '<dir>')), notes };
-          } finally {
-            rmSync(dir, { recursive: true, force: true });
-          }
-        };
-
-        it('creates the release from that version\'s section only, as Latest', () => {
-          const result = run('v0.4.0');
+        it('creates the release from that version\'s section only, and leaves Latest to GitHub', () => {
+          const result = run(script, 'v0.4.0');
           expect(result.status).toBe(0);
           expect(result.calls).toEqual([
             'release view v0.4.0',
-            'release create v0.4.0 --verify-tag --title v0.4.0 --notes-file <dir>/tmp/release-notes.md --latest',
+            'release create v0.4.0 --verify-tag --title v0.4.0 --notes-file <dir>/tmp/release-notes.md',
           ]);
           expect(result.notes).toContain('Summary of 0.4.0.');
           expect(result.notes).toContain('- entry of 0.4.0');
           for (const other of ['the rc entry', 'entry of 0.3.1', 'unreleased entry', '## [']) expect(result.notes, other).not.toContain(other);
         });
 
-        it('marks a hyphenated version as a prerelease, not as Latest', () => {
-          const result = run('v0.5.0-rc.1');
+        it('marks a hyphenated version as a prerelease', () => {
+          const result = run(script, 'v0.5.0-rc.1');
           expect(result.status).toBe(0);
-          expect(result.calls[1]).toContain('--prerelease');
-          expect(result.calls[1]).not.toContain('--latest');
+          expect(result.calls).toEqual([
+            'release view v0.5.0-rc.1',
+            'release create v0.5.0-rc.1 --verify-tag --title v0.5.0-rc.1 --notes-file <dir>/tmp/release-notes.md --prerelease',
+          ]);
           expect(result.notes).toContain('the rc entry');
           expect(result.notes).not.toContain('entry of 0.4.0');
         });
 
         it('leaves a release that exists alone', () => {
-          const result = run('v0.4.0', true);
+          const result = run(script, 'v0.4.0', { existing: true });
           expect(result.status).toBe(0);
           expect(result.calls).toEqual(['release view v0.4.0']);
         });
 
-        it('fails, without calling gh, when the version has no CHANGELOG section', () => {
-          const result = run('v9.9.9');
+        it.each([
+          ['has no section', 'v9.9.9', 'file'],
+          ['has an empty section', 'v0.3.0', 'file'],
+          // The dots of 1.0.0 are not patterns: the fixture only has a heading `1x0x0`.
+          ['only has a heading that looks like it', 'v1.0.0', 'file'],
+          ['is a symlink', 'v0.4.0', 'symlink'],
+          ['is missing', 'v0.4.0', 'none'],
+        ] as const)('fails with an error annotation, without calling gh, when CHANGELOG.md %s', (_what, tag, kind) => {
+          const result = run(script, tag, { changelog: kind });
           expect(result.status).toBe(1);
-          expect(result.calls).toEqual([]);
-        });
-
-        it('fails, without calling gh, when the section is empty', () => {
-          const result = run('v0.3.0');
-          expect(result.status).toBe(1);
-          expect(result.calls).toEqual([]);
-        });
-
-        it('does not read the dots of a version as any character', () => {
-          const result = run('v1.0.0');
-          expect(result.status).toBe(1);
+          expect(result.output).toContain('::error::');
           expect(result.calls).toEqual([]);
         });
       });
