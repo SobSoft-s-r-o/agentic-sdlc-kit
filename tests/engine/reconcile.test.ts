@@ -654,6 +654,38 @@ describe('approvals', () => {
     expect((await stateOf(h, 1)).stages.brainstorming?.approval?.ref).toBe(url);
   });
 
+  it('reports a command that names another task, or a number it cannot read, once, with why, and records nothing', async () => {
+    const h = setup();
+    h.tracker.seedTask(pausedOn(1));
+    const other = comment(h, 1, '/approve 12', AFTER);
+    const unreadable = comment(h, 1, '/approve 1a', AFTER);
+    const before = await stateOf(h, 1);
+
+    const result = await reconcile(h.ctx, {});
+
+    expect(result.errors).toBe(0);
+    expect(result.actions.filter(a => a.kind === 'ignored_approval')).toEqual([
+      { issue: 1, kind: 'ignored_approval', detail: `/approve (${other}): comment ${other} names #12, not #1` },
+      {
+        issue: 1,
+        kind: 'ignored_approval',
+        detail: `/approve (${unreadable}): comment ${unreadable}: its task number cannot be read; write it as /approve 1`,
+      },
+    ]);
+    expect(mutating(result.actions)).toEqual([]);
+    expect(await stateOf(h, 1)).toEqual(before);
+  });
+
+  it('takes /approve 1. as a command for #1', async () => {
+    const h = setup();
+    h.tracker.seedTask(pausedOn(1));
+    const url = comment(h, 1, '/approve 1.', AFTER);
+
+    await reconcile(h.ctx, {});
+
+    expect((await stateOf(h, 1)).stages.brainstorming?.approval?.ref).toBe(url);
+  });
+
   it('does not take a type-change approval (/approve type <id>) as a stage approval', async () => {
     const h = setup();
     h.tracker.seedTask(pausedOn(1));

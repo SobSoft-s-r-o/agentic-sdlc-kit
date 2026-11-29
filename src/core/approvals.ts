@@ -108,9 +108,10 @@ const isApprovalAction = (action: OwnerCommand['action']): action is ApprovalAct
 /**
  * The approval commands (`/approve`, `/accept`, `/ran`, `/cancel <reason>`, see `parseOwnerCommand`)
  * among `comments`, in their order, for task `issue`. Commands by a login in `owners` (any letter
- * case) are the array; the same commands by anyone else are in `ignored`. `/merge`, non-commands and
- * commands that name another task or a number that cannot be read (`commandFitsIssue`) are dropped:
- * `/approve 12` on #11 or on a PR of #11 is no decision on #11.
+ * case) are the array; the same commands by anyone else are in `ignored`, and so is any command that
+ * names another task or a number that cannot be read (`commandFitsIssue`), whoever wrote it:
+ * `/approve 12` on #11 or on a PR of #11 is no decision on #11, and the caller reports why instead
+ * of dropping it silently. `/merge` and non-commands are dropped.
  */
 export function parseApprovalCommands(
   comments: readonly IssueComment[],
@@ -121,14 +122,14 @@ export function parseApprovalCommands(
   const ignored: ApprovalCommand[] = [];
   for (const comment of comments) {
     const parsed = parseOwnerCommand(comment.body);
-    if (!parsed || !isApprovalAction(parsed.action) || !commandFitsIssue(parsed, issue)) continue;
+    if (!parsed || !isApprovalAction(parsed.action)) continue;
     const command: ApprovalCommand = {
       action: parsed.action,
       ...(parsed.reason !== undefined && { reason: parsed.reason }),
       ...(parsed.typeId !== undefined && { typeId: parsed.typeId }),
       comment,
     };
-    (isOwner(owners, comment.author) ? commands : ignored).push(command);
+    (commandFitsIssue(parsed, issue) && isOwner(owners, comment.author) ? commands : ignored).push(command);
   }
   return Object.assign(commands, { ignored });
 }
