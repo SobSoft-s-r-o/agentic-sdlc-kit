@@ -25,6 +25,22 @@ export interface StackInstallResult {
   manual: string[];
 }
 
+/** What the install steps share: the machine, and who is told before each command runs. */
+interface Env {
+  runner: StackRunner;
+  onRun: (command: string) => void;
+}
+
+/** What a caller of `installStack` can add. */
+export interface StackInstallOptions {
+  /**
+   * Called with a command line (what `succeeds` would run, as a display string) just before it runs,
+   * for a progress line: installing can take minutes. Not called for the plugin lists that are read
+   * first, nor for a command that is skipped. A throw is ignored.
+   */
+  onRun?: (command: string) => void;
+}
+
 /** The tools that install graphify, in the order they are tried. */
 const GRAPHIFY_INSTALLERS: ReadonlyArray<{ program: string; args: string[] }> = [
   { program: 'uv', args: ['tool', 'install', 'graphifyy'] },
@@ -41,10 +57,11 @@ async function onPath(runner: StackRunner, cmd: string): Promise<boolean> {
 }
 
 /** Runs one command line (words split on a space, as every command of the stack is written); true when it exits 0. A program that cannot run is a failure, not a throw. */
-async function succeeds(runner: StackRunner, line: string): Promise<boolean> {
+async function succeeds({ runner, onRun }: Env, line: string): Promise<boolean> {
   const [cmd, ...args] = line.split(' ');
   if (cmd === undefined) return false;
   try {
+    onRun(line);
     return (await runner.exec(cmd, args)).code === 0;
   } catch {
     return false;
@@ -52,11 +69,11 @@ async function succeeds(runner: StackRunner, line: string): Promise<boolean> {
 }
 
 /** Installs graphify with the first installer that is on the PATH and works; the command it ran, else `undefined`. */
-async function installGraphifyTool(runner: StackRunner): Promise<string | undefined> {
+async function installGraphifyTool(env: Env): Promise<string | undefined> {
   for (const { program, args } of GRAPHIFY_INSTALLERS) {
-    if (!(await onPath(runner, program))) continue;
+    if (!(await onPath(env.runner, program))) continue;
     const line = [program, ...args].join(' ');
-    if (await succeeds(runner, line)) return line;
+    if (await succeeds(env, line)) return line;
   }
   return undefined;
 }
@@ -76,25 +93,25 @@ async function hasSuperpowers(runner: StackRunner, harness: HookHarness): Promis
   }
 }
 
-async function installSuperpowers(cfg: Config, runner: StackRunner, result: StackInstallResult): Promise<void> {
+async function installSuperpowers(cfg: Config, env: Env, result: StackInstallResult): Promise<void> {
   const harnesses = [...new Set(cfg.harnesses)].filter((harness): harness is HookHarness => harness !== 'agents-md');
   for (const harness of harnesses) {
     const command = superpowersInstall(harness);
-    if (!(await onPath(runner, harness))) {
+    if (!(await onPath(env.runner, harness))) {
       result.manual.push(command);
-    } else if (await hasSuperpowers(runner, harness)) {
+    } else if (await hasSuperpowers(env.runner, harness)) {
       result.already.push(command);
     } else {
-      (await succeeds(runner, command) ? result.installed : result.manual).push(command);
+      (await succeeds(env, command) ? result.installed : result.manual).push(command);
     }
   }
 }
 
-async function installGraphify(cfg: Config, runner: StackRunner, result: StackInstallResult): Promise<void> {
+async function installGraphify(cfg: Config, env: Env, result: StackInstallResult): Promise<void> {
   // The first command installs the tool, the rest register its skill for each harness.
   const [, ...skills] = graphifyInstall(cfg.harnesses);
-  if (!(await onPath(runner, 'graphify'))) {
-    const installer = await installGraphifyTool(runner);
+  if (!(await onPath(env.runner, 'graphify'))) {
+    const installer = await installGraphifyTool(env);
     if (installer === undefined) {
       // Without the tool, the skill and the graph cannot be done either: hand all of it over.
       result.manual.push(...graphifyInstall(cfg.harnesses), GRAPHIFY_UPDATE);
@@ -103,7 +120,7 @@ async function installGraphify(cfg: Config, runner: StackRunner, result: StackIn
     result.installed.push(installer);
   }
   for (const command of [...skills, GRAPHIFY_UPDATE]) {
-    (await succeeds(runner, command) ? result.installed : result.manual).push(command);
+    (await succeeds(env, command) ? result.installed : result.manual).push(command);
   }
 }
 
@@ -113,9 +130,23 @@ async function installGraphify(cfg: Config, runner: StackRunner, result: StackIn
  * first graph. Never throws and never stops at a failure: whatever could not be done is returned in
  * `manual`, for the owner to run.
  */
-export async function installStack(cfg: Config, runner: StackRunner): Promise<StackInstallResult> {
+export async function installStack(
+  cfg: Config,
+  runner: StackRunner,
+  options: StackInstallOptions = {},
+): Promise<StackInstallResult> {
   const result: StackInstallResult = { installed: [], already: [], manual: [] };
-  if (cfg.stack.superpowers) await installSuperpowers(cfg, runner, result);
-  if (cfg.stack.graphify) await installGraphify(cfg, runner, result);
+  const env: Env = {
+    runner,
+    onRun: command => {
+      try {
+        options.onRun?.(command);
+      } catch {
+        // A progress line that cannot be printed is no reason to stop installing.
+      }
+    },
+  };
+  if (cfg.stack.superpowers) await installSuperpowers(cfg, env, result);
+  if (cfg.stack.graphify) await installGraphify(cfg, env, result);
   return result;
 }

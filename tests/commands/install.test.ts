@@ -488,11 +488,11 @@ describe('sdlc init', () => {
       ['config', 'ok'],
       ['files', 'ok'],
       ['git hooks path', 'ok'],
-      ['stack', 'skipped'],
       ['board', 'ok'],
       ['labels', 'ok'],
       ['branch protection', 'ok'],
       ['push protection', 'ok'],
+      ['stack', 'skipped'],
       ['next steps', 'ok'],
     ]);
     expect(report.plan.writes.map(w => w.path)).toEqual(INIT_PATHS.filter(p => p !== '.sdlc/manifest.json'));
@@ -631,16 +631,16 @@ describe('sdlc init', () => {
 
       expect(stack.execs).toEqual(STACK_COMMANDS);
       expect(stackStep(h)).toEqual({ name: 'stack', status: 'ok', details: STACK_COMMANDS.map(command => `installed: ${command}`) });
-      // it comes after the hooks path and before GitHub
+      // it comes last of the steps that do something, after GitHub, so a long install cannot keep the board from being provisioned
       expect(h.report().steps.map(s => s.name)).toEqual([
         'config',
         'files',
         'git hooks path',
-        'stack',
         'board',
         'labels',
         'branch protection',
         'push protection',
+        'stack',
         'next steps',
       ]);
       // what was installed is not left for the owner to run again
@@ -655,8 +655,71 @@ describe('sdlc init', () => {
       await h.go(['init']);
 
       expect(h.text()).toContain('[ok] stack\n  installed: claude plugin install superpowers@claude-plugins-official');
-      expect(h.text().indexOf('[ok] git hooks path')).toBeLessThan(h.text().indexOf('[ok] stack'));
-      expect(h.text().indexOf('[ok] stack')).toBeLessThan(h.text().indexOf('[ok] board'));
+      expect(h.text().indexOf('[ok] push protection')).toBeLessThan(h.text().indexOf('[ok] stack'));
+      expect(h.text().indexOf('[ok] stack')).toBeLessThan(h.text().indexOf('[ok] next steps'));
+    });
+
+    it('init provisions GitHub before the first stack command runs', async () => {
+      const base = fakeStack(['claude', 'codex', 'uv']);
+      let mutationsAtFirstRun: number | undefined;
+      const h = setup({
+        stack: {
+          which: base.which,
+          exec: async (cmd, args) => {
+            mutationsAtFirstRun ??= mutations(h.gh).length;
+            return base.exec(cmd, args);
+          },
+        },
+      });
+      h.useGh(emptyGithub(cfgOf(CONFIG), false));
+
+      await h.go(['init', '--json']);
+
+      expect(mutationsAtFirstRun).toBeGreaterThan(0);
+      expect(mutationsAtFirstRun).toBe(mutations(h.gh).length);
+    });
+
+    it('init prints "running: <command>" before each command, ahead of the stack step', async () => {
+      const h = setup({ stack: fakeStack(['claude', 'codex', 'uv']) });
+      h.useGh(emptyGithub(cfgOf(CONFIG), false));
+
+      await h.go(['init']);
+
+      const running = h.out.filter(line => line.startsWith('running: '));
+      expect(running).toEqual(STACK_COMMANDS.map(command => `running: ${command}`));
+      // one line each, printed before the step that reports the outcome and after the provisioning
+      const at = (text: string): number => h.out.findIndex(line => line.startsWith(text));
+      expect(at('[ok] push protection')).toBeLessThan(at('running: '));
+      expect(h.out.lastIndexOf(running[running.length - 1] as string)).toBeLessThan(at('[ok] stack'));
+    });
+
+    it('init --json prints nothing but the report, also while it installs', async () => {
+      const h = setup({ stack: fakeStack(['claude', 'codex', 'uv']) });
+      h.useGh(emptyGithub(cfgOf(CONFIG), false));
+
+      await h.go(['init', '--json']);
+
+      expect(h.out).toHaveLength(1);
+      expect(() => JSON.parse(h.out[0] as string)).not.toThrow();
+      expect(h.err).toEqual([]);
+    });
+
+    it('init prints no running line for what it does not run: a dry run, --skip-stack-install, a harness that has it', async () => {
+      const dry = setup({ stack: fakeStack(['claude', 'codex', 'uv']) });
+      dry.useGh(emptyGithub(cfgOf(CONFIG), true));
+      await dry.go(['init', '--dry-run']);
+      expect(dry.out.filter(line => line.startsWith('running: '))).toEqual([]);
+
+      const skipped = setup({ stack: fakeStack(['claude', 'codex', 'uv']) });
+      skipped.useGh(emptyGithub(cfgOf(CONFIG), false));
+      await skipped.go(['init', '--skip-stack-install']);
+      expect(skipped.out.filter(line => line.startsWith('running: '))).toEqual([]);
+
+      const listing = JSON.stringify([{ id: 'superpowers@claude-plugins-official', scope: 'user', enabled: true }]);
+      const has = setup({ stack: fakeStack(['claude', 'codex', 'uv'], {}, { 'claude plugin list --json': listing }) });
+      has.useGh(emptyGithub(cfgOf(CONFIG), false));
+      await has.go(['init']);
+      expect(has.out.filter(line => line.startsWith('running: '))).not.toContain(`running: ${SUPERPOWERS_CLAUDE}`);
     });
 
     it('init --dry-run lists but does not run', async () => {
@@ -936,11 +999,11 @@ describe('sdlc init', () => {
       ['config', 'ok'],
       ['files', 'skipped'],
       ['git hooks path', 'skipped'],
-      ['stack', 'skipped'],
       ['board', 'ok'],
       ['labels', 'skipped'],
       ['branch protection', 'skipped'],
       ['push protection', 'skipped'],
+      ['stack', 'skipped'],
       ['next steps', 'ok'],
     ]);
     const details = (name: string): string => report.steps.find(s => s.name === name)?.details.join('\n') ?? '';
@@ -966,11 +1029,11 @@ describe('sdlc init', () => {
       ['config', 'ok'],
       ['files', 'ok'],
       ['git hooks path', 'ok'],
-      ['stack', 'skipped'],
       ['board', 'skipped'],
       ['labels', 'skipped'],
       ['branch protection', 'skipped'],
       ['push protection', 'skipped'],
+      ['stack', 'skipped'],
       ['next steps', 'ok'],
     ]);
     expect(report.steps.find(s => s.name === 'board')?.details).toEqual(['--skip-github']);
@@ -1091,11 +1154,11 @@ describe('sdlc init', () => {
       ['config', 'ok'],
       ['files', 'failed'],
       ['git hooks path', 'skipped'],
-      ['stack', 'skipped'],
       ['board', 'ok'],
       ['labels', 'ok'],
       ['branch protection', 'ok'],
       ['push protection', 'ok'],
+      ['stack', 'skipped'],
       ['next steps', 'ok'],
     ]);
     expect(report.plan.errors).toEqual([{ path: '.mcp.json', message: 'EACCES: permission denied' }]);
@@ -1142,11 +1205,11 @@ describe('sdlc init', () => {
       ['config', 'ok'],
       ['files', 'ok'],
       ['git hooks path', 'ok'],
-      ['stack', 'skipped'],
       ['board', 'ok'],
       ['labels', 'failed'],
       ['branch protection', 'ok'],
       ['push protection', 'ok'],
+      ['stack', 'skipped'],
       ['next steps', 'ok'],
     ]);
     expect(h.report().steps.find(s => s.name === 'labels')?.details.join('\n')).toContain('Bad credentials');

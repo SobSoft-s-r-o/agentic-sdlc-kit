@@ -86,6 +86,11 @@ export class Reporter {
     if (!this.json) this.ctx.out([`[${status}] ${name}`, ...details.map(line => `  ${line}`)].join('\n'));
   }
 
+  /** A line of progress while a step is still running (a person sees it at once); `--json` prints nothing extra. */
+  progress(text: string): void {
+    if (!this.json) this.ctx.out(text);
+  }
+
   /** Runs one step: `run` adds its details and returns its status; a throw is a failed step. */
   async guarded(name: string, run: (details: string[]) => Promise<StepStatus> | StepStatus): Promise<void> {
     const details: string[] = [];

@@ -74,8 +74,8 @@ async function provisionGithub(ctx: InstallContext, cfg: Config, report: Reporte
 }
 
 /**
- * Step 4: install Superpowers and graphify (`commands` are what that runs), unless a dry run (which
- * lists them), `--skip-stack-install` or a context without a runner (which leave them to the owner).
+ * The stack step, after GitHub is provisioned: install Superpowers and graphify (`commands` are what
+ * that runs), unless a dry run (which lists them), `--skip-stack-install` or a context without a runner (which leave them to the owner).
  * A command that fails or a program that is missing is reported as `run yourself`; the step is `ok`
  * all the same, and a failure here never fails `init`. Returns the commands left for the next steps.
  */
@@ -106,7 +106,10 @@ async function installStackStep(
       leftForOwner = commands;
       return 'skipped';
     }
-    const { installed, already, manual } = await installStack(cfg, ctx.stack);
+    // The commands can take minutes: say which one is running, before the step reports its outcome.
+    const { installed, already, manual } = await installStack(cfg, ctx.stack, {
+      onRun: command => report.progress(`running: ${command}`),
+    });
     details.push(
       ...installed.map(command => `installed: ${command}`),
       ...already.map(command => `already installed: ${command}`),
@@ -124,7 +127,7 @@ function stackOffNotes(cfg: Config): string[] {
     .map(tool => `stack.${tool} is off: ${STACK_WHY[tool]}; doctor will keep warning`);
 }
 
-/** Step 5: what the owner does next, and what the install could not do for them. */
+/** The last step: what the owner does next, and what the install could not do for them. */
 function nextSteps(report: Reporter, cfg: Config, rendered: { userCommands: string[]; notes: string[] }, dryRun: boolean): void {
   report.step('next steps', 'ok', [
     ...rendered.userCommands.map(command => `run yourself: ${command}`),
@@ -140,11 +143,11 @@ function nextSteps(report: Reporter, cfg: Config, rendered: { userCommands: stri
 }
 
 /**
- * `sdlc init`: validate the config, write the managed files, point git at the hooks, install
+ * `sdlc init`: validate the config, write the managed files, point git at the hooks, (unless
+ * `skipGithub`) provision the board, labels, branch protection and push protection, then install
  * Superpowers and graphify (unless `skipStackInstall`, a dry run, or a context without a runner),
- * then (unless `skipGithub`) provision the board, labels, branch protection and push protection.
- * Commits nothing. The exit code is 1 when a step failed; an invalid config stops everything, any other
- * failure leaves the later steps to run.
+ * last because that can take minutes. Commits nothing. The exit code is 1 when a step failed; an
+ * invalid config stops everything, any other failure leaves the later steps to run.
  */
 export async function runInit(ctx: InstallContext, options: InitOptions): Promise<InstallReport> {
   const dryRun = options.dryRun === true;
@@ -159,15 +162,16 @@ export async function runInit(ctx: InstallContext, options: InitOptions): Promis
     showKit: false,
   });
   await installHooksPath(ctx, report, dryRun, rendered.status);
-  const stackForOwner = await installStackStep(ctx, cfg, report, rendered.stackCommands, {
-    dryRun,
-    skip: options.skipStackInstall === true,
-  });
   if (options.skipGithub === true) {
     for (const name of GITHUB_STEPS) report.step(name, 'skipped', ['--skip-github']);
   } else {
     await provisionGithub(ctx, cfg, report, dryRun);
   }
+  // Last, just before the next steps: installing can take minutes and must not hold up the board.
+  const stackForOwner = await installStackStep(ctx, cfg, report, rendered.stackCommands, {
+    dryRun,
+    skip: options.skipStackInstall === true,
+  });
   nextSteps(
     report,
     cfg,

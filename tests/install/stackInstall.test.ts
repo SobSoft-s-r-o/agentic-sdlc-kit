@@ -293,6 +293,65 @@ describe('installStack', () => {
     });
   });
 
+  describe('announcing what runs', () => {
+    it('calls onRun with each command line just before it runs, and not for a plugin list', async () => {
+      const events: string[] = [];
+      const runner = fakeRunner(['claude', 'uv']);
+      const original = runner.exec;
+      runner.exec = async (cmd, args) => {
+        events.push(`exec ${[cmd, ...args].join(' ')}`);
+        return original(cmd, args);
+      };
+
+      await installStack(cfgOf('[claude, codex]'), runner, { onRun: command => events.push(`running ${command}`) });
+
+      expect(events).toEqual([
+        `exec ${LIST_CLAUDE}`,
+        `running ${SUPERPOWERS_CLAUDE}`,
+        `exec ${SUPERPOWERS_CLAUDE}`,
+        'running uv tool install graphifyy',
+        'exec uv tool install graphifyy',
+        'running graphify install',
+        'exec graphify install',
+        'running graphify install --platform codex',
+        'exec graphify install --platform codex',
+        'running graphify update .',
+        'exec graphify update .',
+      ]);
+    });
+
+    it('does not announce what is not run: a missing CLI, a harness that has it, an installer that is not on the PATH', async () => {
+      const ran: string[] = [];
+      const runner = fakeRunner(['claude', 'pipx'], {}, { [LIST_CLAUDE]: CLAUDE_LISTING });
+
+      await installStack(cfgOf('[claude, gemini]'), runner, { onRun: command => ran.push(command) });
+
+      expect(ran).toEqual(['pipx install graphifyy', 'graphify install', 'graphify install --platform gemini', 'graphify update .']);
+    });
+
+    it('announces a command that then fails, and works without onRun', async () => {
+      const ran: string[] = [];
+      const failing = fakeRunner(['uv', 'pipx'], { 'uv tool install graphifyy': 1, 'pipx install graphifyy': 1 });
+
+      await installStack(cfgOf('[claude]', 'stack: { superpowers: false }'), failing, { onRun: command => ran.push(command) });
+      expect(ran).toEqual(['uv tool install graphifyy', 'pipx install graphifyy']);
+
+      await expect(installStack(cfgOf('[claude]'), fakeRunner(['claude', 'uv']))).resolves.toBeDefined();
+    });
+
+    it('a onRun that throws does not stop the install', async () => {
+      const runner = fakeRunner(['claude']);
+
+      const result = await installStack(cfgOf('[claude]', 'stack: { graphify: false }'), runner, {
+        onRun: () => {
+          throw new Error('stdout closed');
+        },
+      });
+
+      expect(result.installed).toEqual([SUPERPOWERS_CLAUDE]);
+    });
+  });
+
   it('does nothing for a stack key that is off', async () => {
     const runner = fakeRunner(['claude', 'codex', 'uv', 'graphify']);
 

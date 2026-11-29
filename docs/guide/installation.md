@@ -67,7 +67,7 @@ After your OK, the agent runs `init`:
 
 ![init: files written, project #3 created, labels, branch protection and push protection set](../images/installation-04-init.png)
 
-`init` also installs Superpowers and graphify when you said yes, and builds the first graph. A step that fails (no network, no `uv` or `pipx`) is printed as `run yourself: <command>` and does not fail `init`. `--dry-run` lists these commands without running them, and so does `--skip-stack-install`.
+`init` also installs Superpowers and graphify when you said yes, and builds the first graph. It does that last, after the board and the other GitHub setup, because it can take minutes; it prints `running: <command>` before each command. A harness that already has Superpowers is not installed again (`already installed: <command>`). A step that fails (no network, no `uv` or `pipx`) is printed as `run yourself: <command>` and does not fail `init`. `--dry-run` lists these commands without running them, and so does `--skip-stack-install`.
 
 `init` never edits your config. If it created a board, it prints `Created project #N`, and the agent adds `number: N` under `github.project`. Without the number, every later `init` would create another board. Run `init` again and the files do not change.
 
