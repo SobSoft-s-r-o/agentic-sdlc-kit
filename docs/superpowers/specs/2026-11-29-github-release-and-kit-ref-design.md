@@ -7,7 +7,7 @@ Status: draft for the owner's approval.
 - This repo pins `kit_ref: v0.3.0`, so the generated instructions run `npx -y agentic-sdlc-kit@0.3.0`, while 0.4.0 has been on npm since 2026-11-29.
 
 ## Goals
-- G1. A pushed `v*` tag that publishes to npm also creates the GitHub release `v<version>`. Its notes are the version's `CHANGELOG.md` section. A hyphenated version is marked as a prerelease. Any other version becomes Latest.
+- G1. A pushed `v*` tag that publishes to npm also creates the GitHub release `v<version>`. Its notes are the version's `CHANGELOG.md` section. A hyphenated version is marked as a prerelease. Any other version is left to GitHub's automatic Latest (by date and version), so a normal release becomes Latest and a backport does not (refined after review).
 - G2. Re-running a tag is harmless. A release that already exists is left alone, as with the npm skip.
 - G3. This repo pins `kit_ref: v0.4.0`. The managed files (CLAUDE.md block, manifest) are regenerated with `upgrade`, and the stale comment above `kit_ref` is fixed.
 
