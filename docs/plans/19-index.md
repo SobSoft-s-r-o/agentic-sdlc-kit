@@ -30,3 +30,5 @@
 
 - Final review again if the reviewers want it, then the PR (`Related to #19`, `Scope: final`) and `sdlc review handoff`.
 - The runner runs a `run` step without `shell:` as `bash -e {0}`; the tests use the stricter `--noprofile --norc -eo pipefail` that `shell: bash` gives. The scripts have no pipes, so the two behave the same; `shell: bash` was not added.
+
+- PR #21 opened; handed over for review. Next: owner merge.
