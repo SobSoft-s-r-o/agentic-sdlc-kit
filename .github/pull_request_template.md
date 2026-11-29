@@ -2,6 +2,8 @@ Related to #
 
 Scope: final
 <!-- Write "Scope: partial" instead when this PR does only part of the task: the task then stays open and waits for the final PR. -->
+Targets: npm
+<!-- Keep only the targets this PR deploys. -->
 
 ## Verification
 

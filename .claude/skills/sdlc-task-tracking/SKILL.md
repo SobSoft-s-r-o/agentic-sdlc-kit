@@ -24,6 +24,8 @@ sdlc task new --issue <n> --type <id> [--summary "<one line>"]
 
 The second form adopts an existing issue that has no task state yet; it keeps its title and body. Both print the issue number and URL. Task types enabled here:
 
+- `feature`: Feature
+- `bugfix`: Bug fix
 - `tooling`: Tooling
 - `analysis`: Analysis
 - `production-data`: Production data

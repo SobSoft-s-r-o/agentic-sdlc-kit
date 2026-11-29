@@ -31,6 +31,7 @@ From the sdlc config:
   - `npm run typecheck`
   - `npm test`
   - `npm run build`
+- Deployment target `npm`: environment `npm`, a GitHub Release.
 
 Not in the config:
 

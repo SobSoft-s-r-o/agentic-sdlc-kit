@@ -13,8 +13,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `init` and `upgrade` register `/approve`, `/accept`, `/ran` and `/cancel` as Claude Code skills and Gemini CLI commands, so the harness delivers the typed line to the hook instead of answering "Unknown command". In both harnesses the expanded command starts with its command line (`/approve <arguments>`), so the hook reads it as typed.
 - Approval entries in the guide's FAQ (`docs/guide/faq.md`) and a section on how a decision is recorded in `docs/guide/control-and-safety.md`; threat-model items 21 (an agent that misjudges or lies about intent can record `prompt-judged`, and a prompt sent by an SDK or orchestrator such as `claude -p` counts as the owner's) and 22 (one prompt can record decisions on several tasks); the old items 21 to 30 are now 23 to 32.
 
+- `config suggest` proposes a target with `deploy.via: release` for a workflow that publishes on a tag push or a release (`npm`, `pypi` or `crates` after the registry, else `release`), and keeps `feature` and `bugfix` on (#15). Its note says that tasks wait until a published GitHub Release contains the merge. A publish in a comment or with `--dry-run` does not count.
+- The instruction block says which type ships when a type that ends on a deploy is enabled: work that reaches users is such a type and waits as Awaiting deployment after the merge; `tooling` is for changes that never ship (#15).
+
 ### Changed
 
+- INSTALL.md always asks about deploy and release targets (question 5), also when none was detected, and says that a release target needs a published GitHub Release, not a tag. The no-target note of `config suggest` says that every merged task then goes straight to Done (#15).
 - The prompt hook's deadline is 20 s (it was 6 s), for writing an approval; finding the waiting task (the task of the branch, or the board) still has 6 s of it. When that read does not answer in time, the reminder is left out, and a typed command that names no task records nothing and asks for the task to be named. A deadline that passes while an approval is being written says that the outcome is unknown instead of "not recorded".
 - The outbox never queues a command with `--from-prompt`: its prompt text is on stdin, and a replay has none.
 - The prompt log keeps a normalised hash of each prompt, which `--from-prompt` checks the text against; forging the log is now part of threat-model item 18.
