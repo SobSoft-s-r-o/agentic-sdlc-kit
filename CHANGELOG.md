@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- The npm description names the coding agents the kit works with, and the package has three more keywords: `ai-agents`, `coding-agents`, `guardrails` (#28).
+
 ## [0.5.0] - 2026-11-29
 
 Superpowers and graphify become required parts of the kit: the install explains them, asks the owner to confirm each, installs them, keeps the graph current and warns when they are off.
