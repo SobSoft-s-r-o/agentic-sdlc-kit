@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig, parseConfig, type Config } from '../../src/config/schema.js';
 import { formatEnsureResult, registerBoardCommand } from '../../src/commands/board.js';
 import { desiredFields, type EnsureBoardResult } from '../../src/github/board.js';
-import { fakeGh, type FakeGhStep } from '../support/fakeGh.js';
+import { fakeGh, labelListStep, type FakeGhStep } from '../support/fakeGh.js';
 
 const cfg = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
 
@@ -34,8 +34,20 @@ const emptyProject: FakeGhStep = {
   }),
 };
 
-async function runBoard(args: string[], script: FakeGhStep[], config: Config = cfg) {
-  const run = fakeGh(script);
+/** Every label the fixture config needs, so `board ensure` creates none. */
+const ALL_LABELS = [
+  'sdlc:task',
+  'sdlc:partial',
+  ...['feature', 'bugfix', 'tooling', 'analysis', 'production-data', 'artifact', 'spike', 'infra-change'].map(id => `type:${id}`),
+];
+
+async function runBoard(
+  args: string[],
+  script: FakeGhStep[],
+  config: Config = cfg,
+  labelSteps: FakeGhStep[] = [labelListStep(ALL_LABELS)],
+) {
+  const run = fakeGh([...script, ...labelSteps]);
   const out: string[] = [];
   const err: string[] = [];
   const program = new Command().exitOverride();
@@ -84,8 +96,11 @@ afterEach(() => {
 describe('sdlc board ensure', () => {
   it('prints machine-readable JSON with --json and issues only queries with --dry-run', async () => {
     const { run, out } = await runBoard(['--dry-run', '--json'], [emptyProject]);
-    expect(run.calls).toHaveLength(1);
+    // The project query and the label listing; nothing is written.
+    expect(run.calls).toHaveLength(2);
+    expect(run.calls.some(args => args.includes('create'))).toBe(false);
     const printed = JSON.parse(out.join('\n'));
+    expect(printed.labelsCreated).toEqual([]);
     expect(printed).toMatchObject({
       dryRun: true,
       projectNumber: 7,
@@ -256,5 +271,32 @@ describe('formatEnsureResult', () => {
       true,
     );
     expect(text).toContain('No project configured; a new one would be created');
+  });
+
+  it('creates the type labels the config needs and the repository lacks, and says so', async () => {
+    const { run, out } = await runBoard(
+      [],
+      [provisionedProject(['Board', 'In flight', 'Awaiting deployment', 'Waiting on owner'])],
+      cfg,
+      [
+        labelListStep(ALL_LABELS.filter(name => name !== 'type:bugfix')),
+        { match: ['label', 'create', 'type:bugfix', '--repo', 'acme/shop'] },
+      ],
+    );
+    expect(run.calls.some(args => args.includes('label') && args.includes('type:bugfix'))).toBe(true);
+    expect(out.join('\n')).toContain('Created labels: type:bugfix');
+  });
+
+  it('only lists the labels it would create on a dry run', async () => {
+    const { run, out } = await runBoard(['--dry-run'], [emptyProject], cfg, [
+      labelListStep(ALL_LABELS.filter(name => name !== 'type:spike')),
+    ]);
+    expect(run.calls.some(args => args.includes('create'))).toBe(false);
+    expect(out.join('\n')).toContain('Would create labels: type:spike');
+  });
+
+  it('says when the labels are up to date', async () => {
+    const { out } = await runBoard([], [provisionedProject(['Board', 'In flight', 'Awaiting deployment', 'Waiting on owner'])]);
+    expect(out.join('\n')).toContain('Labels are up to date');
   });
 });

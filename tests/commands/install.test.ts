@@ -1,3 +1,4 @@
+import { UPGRADE_GITHUB_HINT } from '../../src/commands/upgrade.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli.js';
 import type { InstallContext } from '../../src/commands/install.js';
@@ -943,6 +944,7 @@ describe('sdlc upgrade', () => {
     expect(gh.calls).toEqual([]);
     const files = h.report().steps.find(s => s.name === 'files');
     expect(files?.details).toEqual([`kit ${packageVersion()} → ${packageVersion()}`, 'Everything is up to date']);
+    // nothing changed, so there is no reminder to bring GitHub in line
     expect(h.report().steps.map(s => s.name)).toEqual(['config', 'files', 'git hooks path']);
     expect(process.exitCode).toBeUndefined();
   });
@@ -980,6 +982,11 @@ describe('sdlc upgrade', () => {
     expect(readManifest(h.fs)?.kit).toBe(packageVersion());
     expect(process.exitCode).toBeUndefined();
     expect(gh.calls).toEqual([]);
+    expect(report.steps.find(s => s.name === 'github')).toEqual({
+      name: 'github',
+      status: 'skipped',
+      details: [UPGRADE_GITHUB_HINT],
+    });
   });
 
   it('dropping codex removes only our hooks from a .codex/hooks.json the user already had, and restores it byte for byte', async () => {

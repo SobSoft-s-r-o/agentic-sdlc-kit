@@ -140,7 +140,7 @@ A package or app that reaches users through a release gets a target with `deploy
 |---|---|
 | mode | `sdlc config set mode enforce` (owner), then `sdlc upgrade` |
 | types, targets, roles, models, stack, harnesses | `sdlc config validate`, then `sdlc upgrade` |
-| board fields or views missing | `sdlc board ensure` |
+| board fields, options, views or labels missing (for example after enabling a task type) | `sdlc board ensure` |
 | labels, branch protection | `sdlc init` (idempotent) |
 
 Next: [CLI reference](cli-reference.md)
