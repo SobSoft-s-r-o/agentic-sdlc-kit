@@ -54,16 +54,16 @@ Key `mode`: `observe` (default) records gaps and warns; `enforce` blocks. In `en
 
 #### 4. Task types
 
-Key `task_types.enabled`; built-in ids are `feature`, `bugfix`, `tooling`, `analysis`, `production-data`, `artifact`, `spike`. Keep `tooling`: the install PR is a `tooling` task. `feature` and `bugfix` end on a deploy and need at least one target, so they are off when no target was detected. Custom types go under `task_types.custom`; see [the design, Task types](https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/blob/main/docs/superpowers/specs/2026-11-27-agentic-sdlc-design.md#7-task-types).
+Key `task_types.enabled`; built-in ids are `feature`, `bugfix`, `tooling`, `analysis`, `production-data`, `artifact`, `spike`. Keep `tooling`: the install PR is a `tooling` task. `feature` and `bugfix` end on a deploy and need at least one target, so `config suggest` turns them off when it found no target; question 5 decides. Custom types go under `task_types.custom`; see [the design, Task types](https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/blob/main/docs/superpowers/specs/2026-11-27-agentic-sdlc-design.md#7-task-types).
 
 #### 5. Deploy targets
 
-Only when a type that ends on a deploy is enabled. Key `targets`, for each: `name` (kebab-case), `environment` (the GitHub environment; default `production` for one target, `production-<name>` for several; each must be unique), `deploy.via` and optionally `paths` (globs that suggest which targets a PR touches).
+Always ask, even when nothing was detected: does merged work reach users only after a deploy or a release (a package, a GitHub Release, an app build)? If it does, add a target and enable `feature` and `bugfix`; without one, every merged task goes straight to Done. Key `targets`, for each: `name` (kebab-case), `environment` (the GitHub environment; default `production` for one target, `production-<name>` for several; each must be unique), `deploy.via` and optionally `paths` (globs that suggest which targets a PR touches).
 
 - `deploy.via: script` with `command`;
 - `deploy.via: actions` with `workflow` (detected from workflows that name an `environment:`);
 - `deploy.via: manual`;
-- `deploy.via: release` (a GitHub Release).
+- `deploy.via: release`: a published GitHub Release whose commit contains the merge; a tag alone does not count. `config suggest` proposes one for a workflow that publishes on a tag or release (npm, PyPI, crates.io, a GitHub Release).
 
 #### 6. Quality gate
 

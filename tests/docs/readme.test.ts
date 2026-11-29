@@ -304,6 +304,14 @@ describe('INSTALL.md', () => {
     expect(install).toMatch(/^# /m);
   });
 
+  it('always asks about deploy and release targets, and says a release must be published', () => {
+    const section = install.slice(install.indexOf('#### 5. Deploy targets'), install.indexOf('#### 6.'));
+    expect(section).not.toContain('Only when a type that ends on a deploy is enabled');
+    expect(section).toContain('Always ask');
+    expect(section).toContain('published GitHub Release');
+    expect(section).toContain('config suggest');
+  });
+
   it('starts with the preflight, as the design says, run through npx', () => {
     expect(install).toContain('npx -y agentic-sdlc-kit@<version> doctor --preflight');
   });
