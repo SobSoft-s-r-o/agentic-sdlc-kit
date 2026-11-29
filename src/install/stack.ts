@@ -45,6 +45,9 @@ export function graphifyInstall(harnesses: readonly Harness[]): string[] {
   ];
 }
 
+/** Builds the graph of the repository (AST only, no model is called); run in the repository root. */
+export const GRAPHIFY_UPDATE = 'graphify update .';
+
 /** The arguments of the plugin list command, in the form `superpowersInstalled` reads (JSON). */
 export function superpowersListArgs(harness: HookHarness): string[] {
   return harness === 'gemini' ? ['extensions', 'list', '-o', 'json'] : ['plugin', 'list', '--json'];
