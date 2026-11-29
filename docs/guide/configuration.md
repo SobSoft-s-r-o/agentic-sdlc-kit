@@ -30,7 +30,7 @@ targets:
     paths: ["apps/web/**"]
 models:
   claude: { deep: opus, standard: sonnet, fast: haiku }
-stack: { superpowers: true, graphify: false, branch_protection: true, actions: true }
+stack: { superpowers: true, graphify: true, branch_protection: true, actions: true }
 mcp:
   servers: [github]
   scope: project               # project | user
@@ -117,8 +117,9 @@ A package or app that reaches users through a release gets a target with `deploy
 
 ### `stack`
 
-- `superpowers` (default on) adds the Superpowers skill route to the instructions. You install the plugin yourself.
-- `graphify` (default on) adds the graphify rules and ignores `graphify-out/`. You install graphify yourself.
+- `superpowers` (default on) adds the Superpowers skill route to the instructions, and `init` installs the plugin for each harness that has plugins. The kit relies on it: it gives the agent the design, plan, test-first, debugging and review skills the phases expect.
+- `graphify` (default on) adds the graphify rules and ignores `graphify-out/`. `init` installs graphify, registers its skill and builds the first graph, and the git hooks keep the graph current. The kit relies on it: the agent queries a map of the repository instead of grepping it on every task.
+- Set `superpowers` or `graphify` to `false` only when you refuse the tool. `init` then installs nothing, and `doctor` warns on every run (`turned off; the kit relies on it`). Set it back to `true` and run `sdlc init` to install it.
 - `branch_protection` (default on): `init` protects the default branch.
 - `actions` (default on) installs `.github/workflows/sdlc-reconcile.yml`, which needs the `SDLC_TOKEN` secret. It runs on closed PRs, `/` comments, successful deployments, published releases, closed or reopened issues, hourly, and by hand. On a private repository that is roughly 720 short runs a month against your Actions minutes.
 

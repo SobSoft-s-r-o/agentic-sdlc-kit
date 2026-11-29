@@ -13,6 +13,9 @@ import { registerDoctorCommand, type DoctorContext } from './commands/doctor.js'
 import { registerEvidenceCommand } from './commands/evidence.js';
 import {
   exitAfterFlush,
+  GRAPHIFY_LOG_MAX_BYTES,
+  graphifyUpdateArgv,
+  nodeGraphifyLock,
   readAllStdin,
   registerGitHookCommand,
   spawnDetachedLogged,
@@ -43,6 +46,8 @@ import { execProgram, findOnPath } from './secrets/gitleaks.js';
 import { packageVersion } from './version.js';
 
 const CONFIG_FILE = 'sdlc.config.yaml';
+/** A plugin install fetches from the network and the first graph reads the whole repository: far more than the 2 minutes of a lookup. */
+const STACK_EXEC_TIMEOUT_MS = 10 * 60 * 1000;
 
 export interface CliDeps {
   /** Builds the context of the commands that run through `runCommand`; defaults to config + `gh`. */
@@ -253,6 +258,12 @@ export function buildProgram(deps: CliDeps = {}): Command {
         fs: nodeRepoFs(root),
         git: createGitRunner(root),
         gh: defaultGhRunner,
+        // The only place a real installer is wired; `init` uses it unless `--dry-run` or `--skip-stack-install`.
+        stack: {
+          repoRoot: root,
+          which: async command => findOnPath(command, process.env) !== undefined,
+          exec: execProgram(root, STACK_EXEC_TIMEOUT_MS),
+        },
         loadConfig: () => loadConfig(configPath),
         out,
         err,
@@ -305,6 +316,18 @@ export function buildProgram(deps: CliDeps = {}): Command {
           const config = configOption === undefined ? [] : ['--config', resolve(cwd, configOption)];
           spawnDetachedLogged({ command: process.execPath, args: [entry, ...config, 'reconcile'], cwd: repoRoot, logPath });
         },
+        spawnGraphifyUpdate: logPath => {
+          // A program and its arguments, never a shell; the hook has already found graphify on the PATH.
+          const { command, args } = graphifyUpdateArgv();
+          return spawnDetachedLogged({
+            command: findOnPath(command, process.env) ?? command,
+            args,
+            cwd: repoRoot,
+            logPath,
+            maxLogBytes: GRAPHIFY_LOG_MAX_BYTES,
+          });
+        },
+        graphifyLock: nodeGraphifyLock,
         out,
         err,
         exit: code => exitAfterFlush(code),

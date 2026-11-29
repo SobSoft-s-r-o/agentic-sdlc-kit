@@ -2,6 +2,8 @@ import type { Command } from 'commander';
 import type { Config } from '../config/schema.js';
 import { ensureBoard } from '../github/board.js';
 import { ensureBranchProtection, ensureLabels, ensurePushProtection } from '../install/provision.js';
+import { STACK_WHY } from '../install/stack.js';
+import { installStack } from '../install/stackInstall.js';
 import { formatEnsureResult } from './board.js';
 import {
   Reporter,
@@ -20,6 +22,8 @@ export interface InitOptions {
   dryRun?: boolean;
   overwriteModified?: boolean;
   skipGithub?: boolean;
+  /** Install neither Superpowers nor graphify; list their commands for the owner instead. */
+  skipStackInstall?: boolean;
   json?: boolean;
 }
 
@@ -69,7 +73,61 @@ async function provisionGithub(ctx: InstallContext, cfg: Config, report: Reporte
   });
 }
 
-/** Step 5: what the owner does next, and what the install could not do for them. */
+/**
+ * The stack step, after GitHub is provisioned: install Superpowers and graphify (`commands` are what
+ * that runs), unless a dry run (which lists them), `--skip-stack-install` or a context without a runner (which leave them to the owner).
+ * A command that fails or a program that is missing is reported as `run yourself`; the step is `ok`
+ * all the same, and a failure here never fails `init`. Returns the commands left for the next steps.
+ */
+async function installStackStep(
+  ctx: InstallContext,
+  cfg: Config,
+  report: Reporter,
+  commands: string[],
+  options: { dryRun: boolean; skip: boolean },
+): Promise<string[]> {
+  let leftForOwner: string[] = [];
+  await report.guarded('stack', async details => {
+    if (commands.length === 0) {
+      details.push('nothing to install');
+      return 'skipped';
+    }
+    if (options.skip) {
+      details.push('--skip-stack-install');
+      leftForOwner = commands;
+      return 'skipped';
+    }
+    if (options.dryRun) {
+      details.push(...commands.map(command => `dry run: would run ${command}`));
+      return 'skipped';
+    }
+    if (ctx.stack === undefined) {
+      details.push('no installer in this context');
+      leftForOwner = commands;
+      return 'skipped';
+    }
+    // The commands can take minutes: say which one is running, before the step reports its outcome.
+    const { installed, already, manual } = await installStack(cfg, ctx.stack, {
+      onRun: command => report.progress(`running: ${command}`),
+    });
+    details.push(
+      ...installed.map(command => `installed: ${command}`),
+      ...already.map(command => `already installed: ${command}`),
+      ...manual.map(command => `run yourself: ${command}`),
+    );
+    return 'ok';
+  });
+  return leftForOwner;
+}
+
+/** What `init` says about a stack key that is turned off: why the kit wants it, and that `doctor` will keep warning. */
+function stackOffNotes(cfg: Config): string[] {
+  return (['superpowers', 'graphify'] as const)
+    .filter(tool => !cfg.stack[tool])
+    .map(tool => `stack.${tool} is off: ${STACK_WHY[tool]}; doctor will keep warning`);
+}
+
+/** The last step: what the owner does next, and what the install could not do for them. */
 function nextSteps(report: Reporter, cfg: Config, rendered: { userCommands: string[]; notes: string[] }, dryRun: boolean): void {
   report.step('next steps', 'ok', [
     ...rendered.userCommands.map(command => `run yourself: ${command}`),
@@ -85,10 +143,11 @@ function nextSteps(report: Reporter, cfg: Config, rendered: { userCommands: stri
 }
 
 /**
- * `sdlc init`: validate the config, write the managed files, point git at the hooks, then (unless
- * `skipGithub`) provision the board, labels, branch protection and push protection. Commits
- * nothing. The exit code is 1 when a step failed; an invalid config stops everything, any other
- * failure leaves the later steps to run.
+ * `sdlc init`: validate the config, write the managed files, point git at the hooks, (unless
+ * `skipGithub`) provision the board, labels, branch protection and push protection, then install
+ * Superpowers and graphify (unless `skipStackInstall`, a dry run, or a context without a runner),
+ * last because that can take minutes. Commits nothing. The exit code is 1 when a step failed; an
+ * invalid config stops everything, any other failure leaves the later steps to run.
  */
 export async function runInit(ctx: InstallContext, options: InitOptions): Promise<InstallReport> {
   const dryRun = options.dryRun === true;
@@ -108,11 +167,21 @@ export async function runInit(ctx: InstallContext, options: InitOptions): Promis
   } else {
     await provisionGithub(ctx, cfg, report, dryRun);
   }
-  nextSteps(report, cfg, rendered, dryRun);
+  // Last, just before the next steps: installing can take minutes and must not hold up the board.
+  const stackForOwner = await installStackStep(ctx, cfg, report, rendered.stackCommands, {
+    dryRun,
+    skip: options.skipStackInstall === true,
+  });
+  nextSteps(
+    report,
+    cfg,
+    { userCommands: [...rendered.userCommands, ...stackForOwner], notes: [...rendered.notes, ...stackOffNotes(cfg)] },
+    dryRun,
+  );
   return report.finish();
 }
 
-/** Registers `sdlc init [--dry-run] [--overwrite-modified] [--skip-github] [--json]`; `--config` is the program's. */
+/** Registers `sdlc init [--dry-run] [--overwrite-modified] [--skip-github] [--skip-stack-install] [--json]`; `--config` is the program's. */
 export function registerInitCommand(program: Command, makeContext: InstallContextFactory): void {
   program
     .command('init')
@@ -120,6 +189,7 @@ export function registerInitCommand(program: Command, makeContext: InstallContex
     .option('--dry-run', 'print the plan and what GitHub would get; change nothing')
     .option('--overwrite-modified', 'also replace managed files and blocks that were edited by hand')
     .option('--skip-github', 'leave GitHub alone: no board, labels, branch protection or push protection')
+    .option('--skip-stack-install', 'install neither Superpowers nor graphify; list their commands to run yourself')
     .option('--json', 'print machine-readable JSON')
     .action((options: InitOptions) => runInstallAction(makeContext, options, ctx => runInit(ctx, options)));
 }

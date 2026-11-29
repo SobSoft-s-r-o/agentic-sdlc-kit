@@ -17,6 +17,19 @@ Works with Claude Code, OpenAI Codex, Gemini CLI and any `AGENTS.md`-aware agent
 - **Secrets stay out.** A commit and push guard blocks credentials in every mode, and push protection backs it up on GitHub.
 - **Survives restarts.** A new session is told its task, phase and next step.
 
+## Why Superpowers and graphify
+
+The kit's phases rest on two tools, so the kit installs both, after you confirm.
+
+- **[Superpowers](https://github.com/obra/superpowers)** gives the agent the discipline the phases expect: a design before code, a written plan, test-driven development, systematic debugging and code review. Without it the phases still run, but the agent has no skills for doing each one well.
+- **graphify** (`graphifyy` on PyPI) gives the agent a map of the repository: a knowledge graph it queries instead of grepping the code base on every task. That is faster and saves tokens. The kit builds only the free AST graph; no model is called.
+
+How it works:
+
+- During install, the agent explains both tools and asks you to confirm each one. On a yes, `sdlc init` installs it (`stack.superpowers`, `stack.graphify`); on a no, the key is set to `false` and nothing is installed. `--skip-stack-install` lists the commands instead of running them, and `sdlc upgrade` never installs anything.
+- After a commit, a merge or a branch checkout, the git hooks (`post-commit`, `post-merge`, `post-checkout`) start `graphify update .` in the background, so the graph stays current without slowing git down. They do it only when `stack.graphify` is on and graphify is on the PATH. Output goes to `.sdlc/cache/graphify.log`.
+- `sdlc doctor` warns when either tool is missing or turned off, and when there is no graph. It never fails over them.
+
 ## Install
 
 Ask your coding agent to install it. In the repository you want to set up, give it this prompt:
@@ -92,7 +105,7 @@ Installing and checking:
 
 - `sdlc config validate | suggest` - check `sdlc.config.yaml`, or print one suggested from the repository (`suggest --write` creates it when it does not exist).
 - `sdlc config set mode <observe|enforce>` - switch the enforcement mode (`--dry-run` only reports). Owners only: a login listed under `agents` is refused, and the harness hooks block an agent from running it. Run `sdlc upgrade` afterwards so the instructions and hooks match, and commit and push the config. The harness hooks read the mode from the main checkout, so run it there and it applies to all worktrees at once; the rest of the config is per checkout.
-- `sdlc init` - install the managed files, git hooks and GitHub setup (board, labels, branch and push protection) for `sdlc.config.yaml` (`--dry-run` only reports, `--skip-github` leaves GitHub alone, `--overwrite-modified` replaces files you edited). It commits nothing.
+- `sdlc init` - install the managed files, git hooks and GitHub setup (board, labels, branch and push protection) for `sdlc.config.yaml`, and install Superpowers and graphify when their `stack` keys are on (`--dry-run` only reports, `--skip-github` leaves GitHub alone, `--skip-stack-install` lists the Superpowers and graphify commands instead of running them, `--overwrite-modified` replaces files you edited). It commits nothing.
 - `sdlc upgrade` - bring the managed files up to the installed kit version and remove what it no longer generates (`--dry-run`, `--overwrite-modified`). It never touches GitHub.
 - `sdlc uninstall` - remove the managed files and the git hooks path, keeping everything you wrote and edited (`--dry-run`). The board, labels and issues on GitHub remain.
 - `sdlc doctor` - check the machine and the installation, with a fix for each failure (`--preflight` runs only the checks that need no config).

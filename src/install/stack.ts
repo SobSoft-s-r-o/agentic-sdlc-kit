@@ -1,15 +1,16 @@
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { Harness } from '../config/schema.js';
+import type { Config, Harness } from '../config/schema.js';
 import type { HookHarness } from '../hooks/types.js';
 
 /**
  * The commands and outputs of the stack the kit recommends next to itself: Superpowers (a plugin of
  * each harness) and graphify (one tool, registered as a skill per harness), and the `mcp list`
- * commands of the harness CLIs. The install commands are what `sdlc init` lists for the owner to run
- * (`renderAll` puts them in `userCommands`); the list commands and their parsers are what
+ * commands of the harness CLIs. The install commands are what `sdlc init` runs, through
+ * `installStack`, once the owner has confirmed, and lists for the owner when it does not
+ * (`renderAll` returns them as `stackCommands`); the list commands and their parsers are what
  * `sdlc doctor` checks the result with. The formats are the ones recorded in
- * `docs/notes/harness-hooks-2026-11.md`; none of the commands is run by the kit on its own.
+ * `docs/notes/harness-hooks-2026-11.md`.
  */
 
 /** The install command of Superpowers for one harness. */
@@ -43,6 +44,32 @@ export function graphifyInstall(harnesses: readonly Harness[]): string[] {
     'uv tool install graphifyy',
     ...[...registered].map(harness => ['graphify', 'install', ...GRAPHIFY_PLATFORM[harness]].join(' ')),
   ];
+}
+
+/** Builds the graph of the repository (AST only, no model is called); run in the repository root. */
+export const GRAPHIFY_UPDATE = 'graphify update .';
+
+/** Why each stack tool is part of the kit, in one line; `init` and `doctor` say it when the owner has turned the tool off. */
+export const STACK_WHY = {
+  superpowers: 'it gives the agent the design, plan, TDD, debugging and review skills the phases expect',
+  graphify: 'it gives the agent a map of the repository instead of grepping it on every task',
+} as const;
+
+/**
+ * Every command `sdlc init` runs for the stack keys that are on, in the order it runs them:
+ * Superpowers once per harness that has plugins, then graphify (the tool, its skill for each
+ * harness, the first graph). `installStack` works through these (graphify's tool with `pipx`
+ * when `uv` is missing or fails); what it does not run, the owner does.
+ */
+export function stackCommands(cfg: Config): string[] {
+  const commands: string[] = [];
+  if (cfg.stack.superpowers) {
+    for (const harness of new Set(cfg.harnesses)) {
+      if (harness !== 'agents-md') commands.push(superpowersInstall(harness));
+    }
+  }
+  if (cfg.stack.graphify) commands.push(...graphifyInstall(cfg.harnesses), GRAPHIFY_UPDATE);
+  return commands;
 }
 
 /** The arguments of the plugin list command, in the form `superpowersInstalled` reads (JSON). */

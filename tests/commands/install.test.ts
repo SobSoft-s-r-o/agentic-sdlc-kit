@@ -7,6 +7,7 @@ import { loadConfigFromString, type Config } from '../../src/config/schema.js';
 import { readManifest } from '../../src/install/manifest.js';
 import type { GitRunner, HookFileState } from '../../src/install/provision.js';
 import type { RepoFs } from '../../src/install/repoFs.js';
+import type { StackRunner } from '../../src/install/stackInstall.js';
 import type { Change, JsonKeysChange } from '../../src/render/changes.js';
 import { mergeChanges, renderAll } from '../../src/render/plan.js';
 import { packageVersion } from '../../src/version.js';
@@ -41,7 +42,7 @@ const ROLES = [
 const SKILLS = ['sdlc-delivery', 'sdlc-orientation', 'sdlc-task-tracking'];
 /** The owner commands: skills of Claude Code, with the three kit skills. */
 const OWNER_COMMANDS = ['accept', 'approve', 'cancel', 'ran'];
-const GITHOOKS = ['post-checkout', 'post-merge', 'pre-commit', 'pre-push'].map(name => `.sdlc/githooks/${name}`);
+const GITHOOKS = ['post-checkout', 'post-commit', 'post-merge', 'pre-commit', 'pre-push'].map(name => `.sdlc/githooks/${name}`);
 
 /** Every file `sdlc init` creates for CONFIG in an empty repository, sorted. */
 const INIT_PATHS = [
@@ -155,6 +156,36 @@ function isMutation(args: string[], input: string | undefined): boolean {
 }
 const mutations = (gh: FakeGh): string[][] => gh.calls.filter((args, i) => isMutation(args, gh.inputs[i]));
 
+// --- the stack runner -----------------------------------------------------------------------------
+
+interface FakeStack extends StackRunner {
+  /** Every program run that is not a plugin list, as one display string. */
+  execs: string[];
+}
+
+/** The plugin list commands of the three harnesses (what `installStack` reads before it installs). */
+const PLUGIN_LISTS = new Set(['claude plugin list --json', 'codex plugin list --json', 'gemini extensions list -o json']);
+
+/**
+ * A runner that finds `onPath` and exits 0 for every command except those in `results` (an exit
+ * code, or `reject`). A plugin list is not recorded in `execs` and prints what `listings` has for it:
+ * nothing, which is not a plugin list, by default.
+ */
+function fakeStack(onPath: string[], results: Record<string, number | 'reject'> = {}, listings: Record<string, string> = {}): FakeStack {
+  const execs: string[] = [];
+  return {
+    execs,
+    which: async cmd => onPath.includes(cmd),
+    exec: async (cmd, args) => {
+      const line = [cmd, ...args].join(' ');
+      if (!PLUGIN_LISTS.has(line)) execs.push(line);
+      const result = results[line] ?? 0;
+      if (result === 'reject') throw new Error(`could not run ${cmd}`);
+      return { code: result, stdout: listings[line] ?? '', stderr: '' };
+    },
+  };
+}
+
 // --- harness --------------------------------------------------------------------------------------
 
 interface Report {
@@ -192,6 +223,8 @@ function setup(
     wrapFs?: (fs: MemoryFs) => RepoFs;
     /** The repository's own hooks in `.git/hooks`, by name. */
     legacyHooks?: Record<string, HookFileState>;
+    /** What installs the stack; without it `init` installs nothing and lists the commands. */
+    stack?: StackRunner;
   } = {},
 ): Harness {
   const fs = memoryFs(options.files ?? {});
@@ -208,6 +241,7 @@ function setup(
       return path.startsWith(prefix) ? (options.legacyHooks?.[path.slice(prefix.length)] ?? 'missing') : 'missing';
     },
     loadConfig: () => loadConfigFromString(configText),
+    ...(options.stack === undefined ? {} : { stack: options.stack }),
     out: text => out.push(text),
     err: text => err.push(text),
   };
@@ -322,41 +356,47 @@ describe('renderAll', () => {
     const SUPERPOWERS_CLAUDE = 'claude plugin install superpowers@claude-plugins-official';
     const SUPERPOWERS_GEMINI = 'gemini extensions install https://github.com/obra/superpowers --consent';
 
-    it('puts the Superpowers command of each hook harness, then the graphify commands, in userCommands', () => {
-      const { userCommands } = all(configWith('stack: { superpowers: true, graphify: true }', '[claude, gemini]'));
-      expect(userCommands).toEqual([
+    it('puts the Superpowers command of each hook harness, then the graphify commands, in stackCommands', () => {
+      const { stackCommands } = all(configWith('stack: { superpowers: true, graphify: true }', '[claude, gemini]'));
+      expect(stackCommands).toEqual([
         SUPERPOWERS_CLAUDE,
         SUPERPOWERS_GEMINI,
         'uv tool install graphifyy',
         'graphify install',
         'graphify install --platform gemini',
+        'graphify update .',
       ]);
     });
 
-    it('follows the commands of the MCP servers, and each stack part has its own switch', () => {
+    it('keeps them apart from the commands of the MCP servers, and each stack part has its own switch', () => {
       const mcp = all(configWith(`mcp: { scope: user }\n${STACK_OFF}`, '[claude, codex]')).userCommands;
       expect(mcp).toHaveLength(2);
 
-      const both = all(configWith('mcp: { scope: user }', '[claude, codex]')).userCommands;
-      expect(both.slice(0, 2)).toEqual(mcp);
-      expect(both.slice(2)).toEqual([
+      const both = all(configWith('mcp: { scope: user }', '[claude, codex]'));
+      // the install commands are not among the user commands: init runs them, the MCP ones are the owner's
+      expect(both.userCommands).toEqual(mcp);
+      expect(both.stackCommands).toEqual([
         SUPERPOWERS_CLAUDE,
         'codex plugin add superpowers@openai-curated',
         'uv tool install graphifyy',
         'graphify install',
         'graphify install --platform codex',
+        'graphify update .',
       ]);
 
-      expect(all(configWith('stack: { graphify: false }', '[claude]')).userCommands).toEqual([SUPERPOWERS_CLAUDE]);
-      expect(all(configWith('stack: { superpowers: false }', '[claude]')).userCommands).toEqual([
+      expect(all(configWith('stack: { graphify: false }', '[claude]')).stackCommands).toEqual([SUPERPOWERS_CLAUDE]);
+      expect(all(configWith('stack: { superpowers: false }', '[claude]')).stackCommands).toEqual([
         'uv tool install graphifyy',
         'graphify install',
+        'graphify update .',
       ]);
-      expect(all(configWith(STACK_OFF, '[claude, codex, gemini]')).userCommands).toEqual([]);
+      expect(all(configWith(STACK_OFF, '[claude, codex, gemini]')).stackCommands).toEqual([]);
     });
 
-    it('has no plugin for AGENTS.md alone, which still gets the graphify tool', () => {
-      expect(all(configWith('', '[agents-md]')).userCommands).toEqual(['uv tool install graphifyy']);
+    it('has no plugin for AGENTS.md alone, which still gets the graphify tool and the graph', () => {
+      const { stackCommands, userCommands } = all(configWith('', '[agents-md]'));
+      expect(stackCommands).toEqual(['uv tool install graphifyy', 'graphify update .']);
+      expect(userCommands).toEqual([]);
     });
   });
 
@@ -452,6 +492,7 @@ describe('sdlc init', () => {
       ['labels', 'ok'],
       ['branch protection', 'ok'],
       ['push protection', 'ok'],
+      ['stack', 'skipped'],
       ['next steps', 'ok'],
     ]);
     expect(report.plan.writes.map(w => w.path)).toEqual(INIT_PATHS.filter(p => p !== '.sdlc/manifest.json'));
@@ -567,6 +608,272 @@ describe('sdlc init', () => {
     expect(h.text()).toContain('  run yourself: graphify install --platform codex');
   });
 
+  describe('the stack step', () => {
+    const SUPERPOWERS_CLAUDE = 'claude plugin install superpowers@claude-plugins-official';
+    const SUPERPOWERS_CODEX = 'codex plugin add superpowers@openai-curated';
+    const STACK_COMMANDS = [
+      SUPERPOWERS_CLAUDE,
+      SUPERPOWERS_CODEX,
+      'uv tool install graphifyy',
+      'graphify install',
+      'graphify install --platform codex',
+      'graphify update .',
+    ];
+    const stackStep = (h: Harness) => h.report().steps.find(s => s.name === 'stack');
+    const nextDetails = (h: Harness) => h.report().steps.find(s => s.name === 'next steps')?.details ?? [];
+
+    it('init runs the stack install and reports installed commands', async () => {
+      const stack = fakeStack(['claude', 'codex', 'uv']);
+      const h = setup({ stack });
+      h.useGh(emptyGithub(cfgOf(CONFIG), false));
+
+      await h.go(['init', '--json']);
+
+      expect(stack.execs).toEqual(STACK_COMMANDS);
+      expect(stackStep(h)).toEqual({ name: 'stack', status: 'ok', details: STACK_COMMANDS.map(command => `installed: ${command}`) });
+      // it comes last of the steps that do something, after GitHub, so a long install cannot keep the board from being provisioned
+      expect(h.report().steps.map(s => s.name)).toEqual([
+        'config',
+        'files',
+        'git hooks path',
+        'board',
+        'labels',
+        'branch protection',
+        'push protection',
+        'stack',
+        'next steps',
+      ]);
+      // what was installed is not left for the owner to run again
+      expect(nextDetails(h).filter(line => line.startsWith('run yourself: '))).toEqual([]);
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it('init prints the installed commands for a person, in the step', async () => {
+      const h = setup({ stack: fakeStack(['claude', 'codex', 'uv']) });
+      h.useGh(emptyGithub(cfgOf(CONFIG), false));
+
+      await h.go(['init']);
+
+      expect(h.text()).toContain('[ok] stack\n  installed: claude plugin install superpowers@claude-plugins-official');
+      expect(h.text().indexOf('[ok] push protection')).toBeLessThan(h.text().indexOf('[ok] stack'));
+      expect(h.text().indexOf('[ok] stack')).toBeLessThan(h.text().indexOf('[ok] next steps'));
+    });
+
+    it('init provisions GitHub before the first stack command runs', async () => {
+      const base = fakeStack(['claude', 'codex', 'uv']);
+      let mutationsAtFirstRun: number | undefined;
+      const h = setup({
+        stack: {
+          which: base.which,
+          exec: async (cmd, args) => {
+            mutationsAtFirstRun ??= mutations(h.gh).length;
+            return base.exec(cmd, args);
+          },
+        },
+      });
+      h.useGh(emptyGithub(cfgOf(CONFIG), false));
+
+      await h.go(['init', '--json']);
+
+      expect(mutationsAtFirstRun).toBeGreaterThan(0);
+      expect(mutationsAtFirstRun).toBe(mutations(h.gh).length);
+    });
+
+    it('init prints "running: <command>" before each command, ahead of the stack step', async () => {
+      const h = setup({ stack: fakeStack(['claude', 'codex', 'uv']) });
+      h.useGh(emptyGithub(cfgOf(CONFIG), false));
+
+      await h.go(['init']);
+
+      const running = h.out.filter(line => line.startsWith('running: '));
+      expect(running).toEqual(STACK_COMMANDS.map(command => `running: ${command}`));
+      // one line each, printed before the step that reports the outcome and after the provisioning
+      const at = (text: string): number => h.out.findIndex(line => line.startsWith(text));
+      expect(at('[ok] push protection')).toBeLessThan(at('running: '));
+      expect(h.out.lastIndexOf(running[running.length - 1] as string)).toBeLessThan(at('[ok] stack'));
+    });
+
+    it('init --json prints nothing but the report, also while it installs', async () => {
+      const h = setup({ stack: fakeStack(['claude', 'codex', 'uv']) });
+      h.useGh(emptyGithub(cfgOf(CONFIG), false));
+
+      await h.go(['init', '--json']);
+
+      expect(h.out).toHaveLength(1);
+      expect(() => JSON.parse(h.out[0] as string)).not.toThrow();
+      expect(h.err).toEqual([]);
+    });
+
+    it('init prints no running line for what it does not run: a dry run, --skip-stack-install, a harness that has it', async () => {
+      const dry = setup({ stack: fakeStack(['claude', 'codex', 'uv']) });
+      dry.useGh(emptyGithub(cfgOf(CONFIG), true));
+      await dry.go(['init', '--dry-run']);
+      expect(dry.out.filter(line => line.startsWith('running: '))).toEqual([]);
+
+      const skipped = setup({ stack: fakeStack(['claude', 'codex', 'uv']) });
+      skipped.useGh(emptyGithub(cfgOf(CONFIG), false));
+      await skipped.go(['init', '--skip-stack-install']);
+      expect(skipped.out.filter(line => line.startsWith('running: '))).toEqual([]);
+
+      const listing = JSON.stringify([{ id: 'superpowers@claude-plugins-official', scope: 'user', enabled: true }]);
+      const has = setup({ stack: fakeStack(['claude', 'codex', 'uv'], {}, { 'claude plugin list --json': listing }) });
+      has.useGh(emptyGithub(cfgOf(CONFIG), false));
+      await has.go(['init']);
+      expect(has.out.filter(line => line.startsWith('running: '))).not.toContain(`running: ${SUPERPOWERS_CLAUDE}`);
+    });
+
+    it('init --dry-run lists but does not run', async () => {
+      const stack = fakeStack(['claude', 'codex', 'uv']);
+      const h = setup({ stack });
+      h.useGh(emptyGithub(cfgOf(CONFIG), true));
+
+      await h.go(['init', '--dry-run', '--json']);
+
+      expect(stack.execs).toEqual([]);
+      expect(stackStep(h)).toEqual({ name: 'stack', status: 'skipped', details: STACK_COMMANDS.map(command => `dry run: would run ${command}`) });
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it('init --skip-stack-install prints run yourself lines', async () => {
+      const stack = fakeStack(['claude', 'codex', 'uv']);
+      const h = setup({ stack });
+      h.useGh(emptyGithub(cfgOf(CONFIG), false));
+
+      await h.go(['init', '--skip-stack-install', '--json']);
+
+      expect(stack.execs).toEqual([]);
+      expect(stackStep(h)).toEqual({ name: 'stack', status: 'skipped', details: ['--skip-stack-install'] });
+      expect(nextDetails(h).filter(line => line.startsWith('run yourself: '))).toEqual(STACK_COMMANDS.map(command => `run yourself: ${command}`));
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it('without a stack runner it installs nothing and lists the commands after the MCP ones', async () => {
+      const config = configWith('stack: { actions: true }\nmcp: { scope: user }');
+      const { userCommands } = renderAll(cfgOf(config), memoryFs());
+      const h = setup({ config });
+      h.useGh(emptyGithub(cfgOf(config), false));
+
+      await h.go(['init', '--json']);
+
+      expect(stackStep(h)?.status).toBe('skipped');
+      expect(nextDetails(h).filter(line => line.startsWith('run yourself: '))).toEqual(
+        [...userCommands, ...STACK_COMMANDS].map(command => `run yourself: ${command}`),
+      );
+    });
+
+    it('a harness that already has Superpowers is not installed again, and is reported as already installed', async () => {
+      const listing = JSON.stringify([{ id: 'superpowers@claude-plugins-official', scope: 'user', enabled: true }]);
+      const stack = fakeStack(['claude', 'codex', 'uv'], {}, { 'claude plugin list --json': listing });
+      const h = setup({ stack });
+      h.useGh(emptyGithub(cfgOf(CONFIG), false));
+
+      await h.go(['init', '--json']);
+
+      expect(stack.execs).toEqual(STACK_COMMANDS.filter(command => command !== SUPERPOWERS_CLAUDE));
+      expect(stackStep(h)).toEqual({
+        name: 'stack',
+        status: 'ok',
+        details: [
+          ...STACK_COMMANDS.filter(command => command !== SUPERPOWERS_CLAUDE).map(command => `installed: ${command}`),
+          `already installed: ${SUPERPOWERS_CLAUDE}`,
+        ],
+      });
+      expect(nextDetails(h).filter(line => line.startsWith('run yourself: '))).toEqual([]);
+    });
+
+    it('a failed stack command does not fail init', async () => {
+      const stack = fakeStack(['claude', 'codex', 'uv', 'pipx'], {
+        [SUPERPOWERS_CLAUDE]: 1,
+        'uv tool install graphifyy': 'reject',
+        'pipx install graphifyy': 1,
+      });
+      const h = setup({ stack });
+      h.useGh(emptyGithub(cfgOf(CONFIG), false));
+
+      await h.go(['init', '--json']);
+
+      expect(process.exitCode).toBeUndefined();
+      expect(h.report().steps.map(s => s.status)).not.toContain('failed');
+      expect(stackStep(h)).toEqual({
+        name: 'stack',
+        status: 'ok',
+        details: [
+          `installed: ${SUPERPOWERS_CODEX}`,
+          `run yourself: ${SUPERPOWERS_CLAUDE}`,
+          'run yourself: uv tool install graphifyy',
+          'run yourself: graphify install',
+          'run yourself: graphify install --platform codex',
+          'run yourself: graphify update .',
+        ],
+      });
+      // the rest of init went on
+      expect(h.report().steps.find(s => s.name === 'next steps')?.status).toBe('ok');
+      expect(mutations(h.gh).length).toBeGreaterThan(0);
+    });
+
+    it('a runner that throws as a whole does not fail init either', async () => {
+      const stack: StackRunner = {
+        which: () => {
+          throw new Error('boom');
+        },
+        exec: () => {
+          throw new Error('boom');
+        },
+      };
+      const h = setup({ stack });
+      h.useGh(emptyGithub(cfgOf(CONFIG), false));
+
+      await h.go(['init', '--json']);
+
+      expect(process.exitCode).toBeUndefined();
+      expect(stackStep(h)?.status).toBe('ok');
+      expect(stackStep(h)?.details).toEqual(STACK_COMMANDS.map(command => `run yourself: ${command}`));
+    });
+
+    it('upgrade does not install the stack', async () => {
+      const h = await installed();
+      const stack = fakeStack(['claude', 'codex', 'uv']);
+      h.context.stack = stack;
+      h.useGh([]);
+
+      await h.go(['upgrade', '--json']);
+      await h.go(['upgrade', '--dry-run', '--json']);
+
+      expect(stack.execs).toEqual([]);
+      expect(h.report().steps.map(s => s.name)).not.toContain('stack');
+    });
+
+    it('with both keys off there is nothing to install, and each key says why it matters', async () => {
+      const stack = fakeStack(['claude', 'codex', 'uv']);
+      const h = setup({ stack, config: configWith(STACK_OFF) });
+      h.useGh(emptyGithub(cfgOf(configWith(STACK_OFF)), false));
+
+      await h.go(['init', '--json']);
+
+      expect(stack.execs).toEqual([]);
+      expect(stackStep(h)).toEqual({ name: 'stack', status: 'skipped', details: ['nothing to install'] });
+      const notes = nextDetails(h).filter(line => line.startsWith('note: stack.'));
+      expect(notes).toEqual([
+        'note: stack.superpowers is off: it gives the agent the design, plan, TDD, debugging and review skills the phases expect; doctor will keep warning',
+        'note: stack.graphify is off: it gives the agent a map of the repository instead of grepping it on every task; doctor will keep warning',
+      ]);
+    });
+
+    it('a key that is on adds no note, and the other key is still installed', async () => {
+      const config = configWith('stack: { graphify: false }', '[claude]');
+      const stack = fakeStack(['claude']);
+      const h = setup({ stack, config });
+      h.useGh(emptyGithub(cfgOf(config), false));
+
+      await h.go(['init', '--json']);
+
+      expect(stack.execs).toEqual([SUPERPOWERS_CLAUDE]);
+      expect(nextDetails(h).filter(line => line.startsWith('note: stack.'))).toEqual([
+        'note: stack.graphify is off: it gives the agent a map of the repository instead of grepping it on every task; doctor will keep warning',
+      ]);
+    });
+  });
+
   it('leaves out the SDLC_TOKEN step when Actions are off', async () => {
     const h = setup({ config: configWith('stack: { actions: false }') });
     h.useGh(emptyGithub(cfgOf(CONFIG), false));
@@ -592,7 +899,8 @@ describe('sdlc init', () => {
     const report = h.report();
     expect(report.plan).toEqual({ writes: [], notices: [], errors: [] });
     expect(report.steps.find(s => s.name === 'files')?.details).toContain('Everything is up to date');
-    expect(report.steps.every(s => s.status === 'ok')).toBe(true);
+    // `installed()` has no stack runner, so the stack step is skipped; every other step found nothing to do
+    expect(report.steps.filter(s => s.name !== 'stack').every(s => s.status === 'ok')).toBe(true);
     expect(mutations(gh)).toEqual([]);
     // the hooks path is already set, so nothing is written to the git config
     expect(h.git.calls.slice(gitCallsAfterFirst)).toEqual([['config', '--get', 'core.hooksPath'], ['rev-parse', '--git-common-dir']]);
@@ -695,6 +1003,7 @@ describe('sdlc init', () => {
       ['labels', 'skipped'],
       ['branch protection', 'skipped'],
       ['push protection', 'skipped'],
+      ['stack', 'skipped'],
       ['next steps', 'ok'],
     ]);
     const details = (name: string): string => report.steps.find(s => s.name === name)?.details.join('\n') ?? '';
@@ -724,6 +1033,7 @@ describe('sdlc init', () => {
       ['labels', 'skipped'],
       ['branch protection', 'skipped'],
       ['push protection', 'skipped'],
+      ['stack', 'skipped'],
       ['next steps', 'ok'],
     ]);
     expect(report.steps.find(s => s.name === 'board')?.details).toEqual(['--skip-github']);
@@ -780,7 +1090,7 @@ describe('sdlc init', () => {
     });
 
     it('keeps the number in the report when provisioning the new project fails, and exits 1', async () => {
-      const h = setup({ config: NEW_CONFIG });
+      const h = setup({ config: NEW_CONFIG, stack: fakeStack(['claude', 'uv']) });
       h.useGh([
         ...created(),
         newProject(cfgOf(NEW_CONFIG)),
@@ -848,6 +1158,7 @@ describe('sdlc init', () => {
       ['labels', 'ok'],
       ['branch protection', 'ok'],
       ['push protection', 'ok'],
+      ['stack', 'skipped'],
       ['next steps', 'ok'],
     ]);
     expect(report.plan.errors).toEqual([{ path: '.mcp.json', message: 'EACCES: permission denied' }]);
@@ -898,6 +1209,7 @@ describe('sdlc init', () => {
       ['labels', 'failed'],
       ['branch protection', 'ok'],
       ['push protection', 'ok'],
+      ['stack', 'skipped'],
       ['next steps', 'ok'],
     ]);
     expect(h.report().steps.find(s => s.name === 'labels')?.details.join('\n')).toContain('Bad credentials');

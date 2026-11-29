@@ -52,7 +52,7 @@ Every `sdlc` command in one line each, with the options you will use most. For t
 | `config suggest [--write]` | Print a config detected from the repository. `--write` creates the file when there is none |
 | `config validate` | Check the config: `Config OK` or the issues |
 | `config set mode observe\|enforce [--dry-run]` | Switch the mode. Owners only; the hooks block an agent from running it |
-| `init [--dry-run] [--skip-github] [--overwrite-modified]` | Install the managed files, git hooks, board, labels, branch and push protection. Commits nothing; idempotent |
+| `init [--dry-run] [--skip-github] [--skip-stack-install] [--overwrite-modified]` | Install the managed files, git hooks, board, labels, branch and push protection, and Superpowers and graphify for the `stack` keys that are on. `--skip-stack-install` and `--dry-run` list the stack commands instead of running them. Commits nothing; the files are idempotent |
 | `upgrade [--dry-run] [--overwrite-modified]` | Re-render the managed files from the installed kit version. Never touches GitHub |
 | `uninstall [--dry-run]` | Remove the managed files and the git hooks path. Keeps your config, custom roles and edits. GitHub is left alone |
 

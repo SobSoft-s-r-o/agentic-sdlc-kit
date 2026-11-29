@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, closeSync, mkdirSync, openSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Command } from 'commander';
 import type { Config } from '../config/schema.js';
@@ -8,13 +8,14 @@ import { StateCommentError } from '../core/stateComment.js';
 import type { TaskState } from '../core/types.js';
 import { GhError } from '../github/gh.js';
 import type { GitRunner } from '../install/provision.js';
+import { GRAPHIFY_UPDATE } from '../install/stack.js';
 import { pushedChanges, stagedChanges, type ChangeSet } from '../secrets/gitDiff.js';
 import { runGitleaks, type Exec, type Which } from '../secrets/gitleaks.js';
 import { formatFinding, scanChanges } from '../secrets/scan.js';
 import { NoStateCommentError, type Tracker } from '../tracker/types.js';
 
 /**
- * The logic behind the four scripts in `.sdlc/githooks/` (`sdlc githook <name> [args…]`). The
+ * The logic behind the five scripts in `.sdlc/githooks/` (`sdlc githook <name> [args…]`). The
  * decisions are pure functions over what git hands the hook; everything that touches the outside
  * (git, the config, the tracker, stdin, the background process, the output) comes in through
  * `GitHookContext`. A hook never blocks over a problem of its own: a config that cannot be read, an
@@ -23,11 +24,48 @@ import { NoStateCommentError, type Tracker } from '../tracker/types.js';
  * both modes, runs first, and fails closed (a guard that cannot scan blocks, whatever the reason).
  */
 
-export const HOOK_NAMES = ['pre-commit', 'pre-push', 'post-merge', 'post-checkout'] as const;
+export const HOOK_NAMES = ['pre-commit', 'post-commit', 'pre-push', 'post-merge', 'post-checkout'] as const;
 export type HookName = (typeof HOOK_NAMES)[number];
 
 /** Where post-merge's background reconcile writes, relative to the repository root. */
 export const RECONCILE_LOG = '.sdlc/cache/reconcile.log';
+
+/** Where the background `graphify update .` of post-commit, post-merge and post-checkout writes, relative to the repository root. */
+export const GRAPHIFY_LOG = '.sdlc/cache/graphify.log';
+
+/** The graphify log is started afresh when it is over this size, so it cannot grow for ever. */
+export const GRAPHIFY_LOG_MAX_BYTES = 1024 * 1024;
+
+/**
+ * Where the pid of the running `graphify update .` is kept, relative to the repository root, so that
+ * a commit, a merge or a checkout right after another does not start a second run on the same graph.
+ */
+export const GRAPHIFY_LOCK = '.sdlc/cache/graphify.lock';
+
+/** The hooks that start the graph update: after a commit, a merge or a branch checkout the tree has changed. */
+const GRAPH_HOOKS: ReadonlySet<HookName> = new Set(['post-commit', 'post-merge', 'post-checkout']);
+
+/** The hooks that say nothing about a problem of their own: a commit or a checkout must stay quiet. */
+const QUIET_HOOKS: ReadonlySet<HookName> = new Set(['post-commit', 'post-checkout']);
+
+/** `graphify update .` as a program and its arguments, to spawn without a shell. */
+export function graphifyUpdateArgv(): { command: string; args: string[] } {
+  const [command = 'graphify', ...args] = GRAPHIFY_UPDATE.split(' ');
+  return { command, args };
+}
+
+/**
+ * What the graph update's lock needs from the file system and the process table, injected. Paths are
+ * absolute. Every call may throw; the hook swallows it.
+ */
+export interface GraphifyLock {
+  /** The text of the lock file; `undefined` when there is none. */
+  read(path: string): string | undefined;
+  /** Writes the lock file, replacing what is there. */
+  write(path: string, text: string): void;
+  /** Whether a process with this pid is running. */
+  alive(pid: number): boolean;
+}
 
 export interface HookMessage {
   level: 'warn' | 'error';
@@ -55,13 +93,20 @@ export interface GitHookContext {
   readStdin(): Promise<string>;
   /** Starts `sdlc reconcile` detached, appending its output to `logPath`; must not wait for it. */
   spawnReconcile(logPath: string): void | Promise<void>;
+  /**
+   * Starts `graphify update .` detached in the repository root, appending its output to `logPath`;
+   * must not wait for it. Gives the pid of the process it started, `undefined` when it has none.
+   */
+  spawnGraphifyUpdate(logPath: string): number | undefined | Promise<number | undefined>;
+  /** The lock that keeps two graph updates from running at once. */
+  graphifyLock: GraphifyLock;
   /** Prints one line to stdout. */
   out(text: string): void;
   /** Prints one line to stderr. */
   err(text: string): void;
   /** Runs a program (gitleaks, in pre-commit); without it, and without `which`, gitleaks is not used. */
   exec?: Exec;
-  /** Finds a program on the PATH (gitleaks). */
+  /** Finds a program on the PATH (gitleaks, graphify); without it graphify is not started. */
   which?: Which;
   /** How long the hooks wait for the tracker; the defaults are `PRE_PUSH_LOOKUP_TIMEOUT_MS` and `POST_CHECKOUT_LOOKUP_TIMEOUT_MS`. */
   timeouts?: { prePushMs?: number; postCheckoutMs?: number };
@@ -489,6 +534,40 @@ async function postMerge(ctx: GitHookContext, config: ConfigReader): Promise<num
   return 0;
 }
 
+/** Whether the lock at `path` holds the pid of a process that is running. A lock that is missing, cannot be read or is no pid is stale. */
+function lockedByLiveProcess(lock: GraphifyLock, path: string): boolean {
+  try {
+    const text = lock.read(path)?.trim();
+    if (text === undefined || !/^\d+$/.test(text)) return false;
+    const pid = Number(text);
+    return Number.isSafeInteger(pid) && pid > 0 && lock.alive(pid);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Keeps the graphify graph current: starts `graphify update .` in the background, without waiting
+ * for it, when the config loads, `stack.graphify` is on, graphify is on the PATH and no earlier run
+ * is still going (the pid in `GRAPHIFY_LOCK` is a live process; a stale lock is overwritten with the
+ * pid of the new run). Whatever goes wrong (no config, no graphify, a start that fails) is swallowed
+ * without a word: a commit, a merge or a checkout must never be slowed down, blocked or made noisy
+ * by the graph. It never throws.
+ */
+async function startGraphifyUpdate(ctx: GitHookContext, config: ConfigReader): Promise<void> {
+  try {
+    const cfg = config();
+    if (cfg === undefined || !cfg.stack.graphify || ctx.which === undefined) return;
+    if ((await ctx.which('graphify')) === undefined) return;
+    const lockPath = join(ctx.repoRoot, ...GRAPHIFY_LOCK.split('/'));
+    if (lockedByLiveProcess(ctx.graphifyLock, lockPath)) return;
+    const pid = await ctx.spawnGraphifyUpdate(join(ctx.repoRoot, ...GRAPHIFY_LOG.split('/')));
+    if (pid !== undefined) ctx.graphifyLock.write(lockPath, `${pid}\n`);
+  } catch {
+    // Nothing to report it to that would not get in the way.
+  }
+}
+
 /** One status line when a task branch is checked out; says nothing when it cannot (it must never get in the way). */
 async function postCheckout(
   ctx: GitHookContext,
@@ -511,14 +590,14 @@ const isHookName = (name: string): name is HookName => (HOOK_NAMES as readonly s
 /**
  * Runs the hook `name` with the arguments git gave the script and returns the exit code for it. An
  * unknown name is ignored with a warning (a script of a newer kit must not block git), and so is
- * an unexpected failure; post-checkout stays silent about every failure.
+ * an unexpected failure; post-commit and post-checkout stay silent about every failure.
  */
 export async function runGitHook(name: string, args: readonly string[], ctx: GitHookContext): Promise<number> {
   if (!isHookName(name)) {
     ctx.err(warning(`unknown git hook "${name}"; ignored`));
     return 0;
   }
-  const quiet = name === 'post-checkout';
+  const quiet = QUIET_HOOKS.has(name);
   const config = configReader(ctx, name, quiet);
   const deadline = deadlineOf(
     quiet
@@ -530,6 +609,9 @@ export async function runGitHook(name: string, args: readonly string[], ctx: Git
     switch (name) {
       case 'pre-commit':
         code = await preCommit(ctx, config);
+        break;
+      case 'post-commit':
+        // Nothing but the graph update, below.
         break;
       case 'pre-push':
         code = await prePush(ctx, config, deadline);
@@ -548,28 +630,46 @@ export async function runGitHook(name: string, args: readonly string[], ctx: Git
   } finally {
     deadline.stop();
   }
+  // Also when the hook's own work failed: it never waits and never throws, so it comes before the exit below.
+  // A file checkout (the third argument is 0) leaves the branch's tree alone: only a branch checkout (1) counts.
+  if (GRAPH_HOOKS.has(name) && (name !== 'post-checkout' || args[2] === '1')) await startGraphifyUpdate(ctx, config);
   if (deadline.abandoned) ctx.exit?.(code);
   return code;
 }
 
 // -- real I/O ------------------------------------------------------------------------------------------
 
+/** Whether the file at `path` is bigger than `maxBytes`; false when it is not there or cannot be looked at. */
+function overSize(path: string, maxBytes: number): boolean {
+  try {
+    return statSync(path).size > maxBytes;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Starts `command` detached in `cwd`, with stdout and stderr appended to `logPath` (its directory is
- * created), and does not wait for it. A command that cannot start is written to the log.
+ * created; with `maxLogBytes`, a log that is already bigger is started afresh instead), and does not
+ * wait for it. A command that cannot start is written to the log. Gives the pid of the child,
+ * `undefined` when it has none (it could not start).
  */
 export function spawnDetachedLogged(options: {
   command: string;
   args: readonly string[];
   cwd: string;
   logPath: string;
-}): void {
+  maxLogBytes?: number;
+}): number | undefined {
   mkdirSync(dirname(options.logPath), { recursive: true });
-  const log = openSync(options.logPath, 'a');
+  const truncate = options.maxLogBytes !== undefined && overSize(options.logPath, options.maxLogBytes);
+  const log = openSync(options.logPath, truncate ? 'w' : 'a');
   try {
     const child = spawn(options.command, [...options.args], {
       cwd: options.cwd,
       detached: true,
+      // No console window flashing up on Windows; the other platforms ignore it.
+      windowsHide: true,
       stdio: ['ignore', log, log],
     });
     child.on('error', error => {
@@ -580,10 +680,36 @@ export function spawnDetachedLogged(options: {
       }
     });
     child.unref();
+    return child.pid;
   } finally {
     closeSync(log);
   }
 }
+
+/** The real lock: a file of the file system, and `process.kill(pid, 0)` for whether a pid is running. */
+export const nodeGraphifyLock: GraphifyLock = {
+  read: path => {
+    try {
+      return readFileSync(path, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    }
+  },
+  write: (path, text) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+  },
+  alive: pid => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      // EPERM: the process is there, but it is not ours to signal.
+      return (error as NodeJS.ErrnoException).code === 'EPERM';
+    }
+  },
+};
 
 /** Everything on `stdin`, or nothing when it is a terminal (the command was run by hand). */
 export async function readAllStdin(stdin: NodeJS.ReadStream = process.stdin): Promise<string> {

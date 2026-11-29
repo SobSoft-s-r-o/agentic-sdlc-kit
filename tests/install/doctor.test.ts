@@ -13,7 +13,7 @@ import { applyPlan, planApply } from '../../src/install/apply.js';
 import { describeError, hookEnvironment, parseTokenScopes, runDoctor, runPreflight, type Check, type DoctorEnv, type ExecOptions } from '../../src/install/doctor.js';
 import { MANIFEST_PATH } from '../../src/install/manifest.js';
 import type { GitRunner } from '../../src/install/provision.js';
-import { graphifyInstall, superpowersInstall } from '../../src/install/stack.js';
+import { GRAPHIFY_UPDATE, graphifyInstall, STACK_WHY, superpowersInstall } from '../../src/install/stack.js';
 import { renderAll } from '../../src/render/plan.js';
 import { scanFileName } from '../../src/secrets/scan.js';
 import { fakeGh, labelListStep, type FakeGh, type FakeGhStep } from '../support/fakeGh.js';
@@ -274,7 +274,8 @@ function installedFs(cfg: Config, files: Record<string, string> = {}): MemoryFs 
 
 function harness(options: EnvOptions = {}): Harness {
   const cfg = options.cfg ?? cfgOf(CONFIG);
-  const fs = options.fs ?? installedFs(cfg);
+  // A healthy checkout has the graph `graphify update .` built.
+  const fs = options.fs ?? installedFs(cfg, { 'graphify-out/graph.json': '{}' });
   const gh = fakeGh(options.gh ?? ghScript(cfg));
   const git = fakeGit({ hooksPath: '.sdlc/githooks', ...options.git });
   const installed = new Set(options.installed ?? ['git', 'gh', 'sdlc', 'npx', 'claude', 'graphify']);
@@ -1144,7 +1145,7 @@ describe('runDoctor', () => {
   describe('actions.workflow and actions.secret', () => {
     it('are not run without stack.actions', async () => {
       const cfg = cfgOf(`${HEADER}harnesses: [claude]\nstack: { actions: false }\n`);
-      const h = harness({ cfg, fs: installedFs(cfg), configText: `${HEADER}harnesses: [claude]\nstack: { actions: false }\n` });
+      const h = harness({ cfg, fs: installedFs(cfg, { 'graphify-out/graph.json': '{}' }), configText: `${HEADER}harnesses: [claude]\nstack: { actions: false }\n` });
       const checks = await runDoctor(h.env, cfg);
 
       expect(checks.map(c => c.id)).toEqual([...PREFLIGHT_IDS, ...INSTALL_IDS.filter(id => !id.startsWith('actions.'))]);
@@ -1626,13 +1627,20 @@ describe('stack.superpowers', () => {
     expect(check.fix).toBe(superpowersInstall('claude'));
   });
 
-  it('is skipped when stack.superpowers is off, and runs no command', async () => {
+  it('warns when stack.superpowers is off, says why the kit relies on it, and runs no command', async () => {
     const cfg = cfgOf(configWith('stack: { superpowers: false }', THREE));
     const h = allThree({ cfg });
     const check = byId(await runDoctor(h.env, cfg), 'stack.superpowers');
 
-    expect(check).toMatchObject({ status: 'ok' });
-    expect(check.message).toMatch(/skipped/);
+    expect(check).toEqual({
+      id: 'stack.superpowers',
+      status: 'warn',
+      message: `turned off; the kit relies on it: ${STACK_WHY.superpowers}`,
+      fix: 'set stack.superpowers: true in sdlc.config.yaml and run sdlc init',
+    });
+    expect(check.message).toBe(
+      'turned off; the kit relies on it: it gives the agent the design, plan, TDD, debugging and review skills the phases expect',
+    );
     expect(execLines(h, 'claude', 'codex', 'gemini').filter(line => / (plugin|extensions) /.test(line))).toEqual([]);
   });
 
@@ -1736,14 +1744,89 @@ describe('stack.graphify', () => {
     }
   });
 
-  it('is skipped when stack.graphify is off', async () => {
+  it('warns when stack.graphify is off, says why the kit relies on it, and runs no command', async () => {
     const cfg = cfgOf(configWith('stack: { graphify: false }'));
     const h = harness({ cfg, fs: installedFs(cfg), installed: ['git', 'gh', 'sdlc'] });
     const check = byId(await runDoctor(h.env, cfg), 'stack.graphify');
 
-    expect(check.status).toBe('ok');
-    expect(check.message).toMatch(/skipped/);
+    expect(check).toEqual({
+      id: 'stack.graphify',
+      status: 'warn',
+      message: `turned off; the kit relies on it: ${STACK_WHY.graphify}`,
+      fix: 'set stack.graphify: true in sdlc.config.yaml and run sdlc init',
+    });
+    expect(check.message).toBe('turned off; the kit relies on it: it gives the agent a map of the repository instead of grepping it on every task');
     expect(execLines(h, 'graphify')).toEqual([]);
+  });
+
+  describe('the graph', () => {
+    const GRAPH = 'graphify-out/graph.json';
+    const withoutGraph = (): MemoryFs => {
+      const fs = installedFs(cfgOf(CONFIG));
+      fs.remove(GRAPH);
+      return fs;
+    };
+
+    it('warns when graph.json is missing, with graphify update . as the fix', async () => {
+      const h = harness({ fs: withoutGraph() });
+      const check = byId(await runDoctor(h.env, h.cfg), 'stack.graphify');
+
+      expect(check).toEqual({
+        id: 'stack.graphify',
+        status: 'warn',
+        message: 'graphify 0.9.122 is installed, but there is no graph (graphify-out/graph.json)',
+        fix: 'graphify update .',
+      });
+      expect(check.fix).toBe(GRAPHIFY_UPDATE);
+    });
+
+    it('is ok when graph.json exists', async () => {
+      const fs = installedFs(cfgOf(CONFIG), { [GRAPH]: '{}' });
+      const h = harness({ fs });
+      const check = byId(await runDoctor(h.env, h.cfg), 'stack.graphify');
+
+      expect(check.status).toBe('ok');
+      expect(check.message).toContain('0.9.122');
+      expect(check.fix).toBeUndefined();
+    });
+
+    it('does not ask for the graph when graphify itself is missing or broken: the install fix comes first', async () => {
+      const missing = harness({ fs: withoutGraph(), installed: ['git', 'gh', 'sdlc', 'npx', 'claude'] });
+      expect(byId(await runDoctor(missing.env, missing.cfg), 'stack.graphify').fix).toBe(graphifyInstall(missing.cfg.harnesses).join(' && '));
+
+      const broken = harness({ fs: withoutGraph(), exec: { graphify: { stdout: '', code: 1, stderr: 'ModuleNotFoundError' } } });
+      expect(byId(await runDoctor(broken.env, broken.cfg), 'stack.graphify').fix).toBe(graphifyInstall(broken.cfg.harnesses).join(' && '));
+    });
+
+    it('names no version when graphify prints none', async () => {
+      const h = harness({ fs: withoutGraph(), exec: { graphify: stdoutOf('graphify\n') } });
+      const check = byId(await runDoctor(h.env, h.cfg), 'stack.graphify');
+
+      expect(check.status).toBe('warn');
+      expect(check.message).toBe('graphify is installed, but there is no graph (graphify-out/graph.json)');
+    });
+
+    it('warns, never fails, when the directory cannot be listed', async () => {
+      const fs = installedFs(cfgOf(CONFIG));
+      const list = fs.list.bind(fs);
+      fs.list = (dir, depth) => {
+        if (dir === 'graphify-out') throw new Error('refusing to write outside the repository: graphify-out');
+        return list(dir, depth);
+      };
+      const h = harness({ fs });
+      const check = byId(await runDoctor(h.env, h.cfg), 'stack.graphify');
+
+      expect(check.status).toBe('warn');
+      expect(check.fix).toBe('graphify update .');
+    });
+
+    it('looks for the file only: a directory without graph.json is no graph', async () => {
+      const h = harness({ fs: installedFs(cfgOf(CONFIG), { 'graphify-out/cache/other.json': '{}' }) });
+      const check = byId(await runDoctor(h.env, h.cfg), 'stack.graphify');
+
+      expect(check.status).toBe('warn');
+      expect(check.fix).toBe('graphify update .');
+    });
   });
 });
 

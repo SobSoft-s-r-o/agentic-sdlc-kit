@@ -46,13 +46,13 @@ export function renderGithub(cfg: Config, data: RenderData): Change[] {
 }
 
 /** The git hooks, in the order `git` is likely to run them. */
-export const GIT_HOOKS = ['pre-commit', 'pre-push', 'post-merge', 'post-checkout'] as const;
+export const GIT_HOOKS = ['pre-commit', 'post-commit', 'pre-push', 'post-merge', 'post-checkout'] as const;
 
 /** The hooks that carry the secret guard: when sdlc is missing, they say the guard is off. */
 const GUARDED_HOOKS: ReadonlySet<string> = new Set(['pre-commit', 'pre-push']);
 
 /**
- * The four git hook scripts at `.sdlc/githooks/<name>` (mode 0755; `core.hooksPath` points there).
+ * The five git hook scripts at `.sdlc/githooks/<name>` (mode 0755; `core.hooksPath` points there).
  * Each one hands over to `sdlc githook <name>`, or skips with a notice when sdlc is not installed,
  * so a missing install never blocks a commit. When that step passes, it runs the repository's own
  * hook of the same name from `$(git rev-parse --git-common-dir)/hooks`, which `core.hooksPath`

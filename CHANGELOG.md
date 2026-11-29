@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+Superpowers and graphify become required parts of the kit: the install explains them, asks the owner to confirm each, installs them, keeps the graph current and warns when they are off.
+
+### Added
+
+- `sdlc init` installs Superpowers and graphify for the `stack` keys that are on (#24). Superpowers goes in through each configured harness CLI that is on the PATH. graphify goes in with `uv tool install graphifyy`, falling back to `pipx install graphifyy`; then `graphify install [--platform <harness>]` registers its skill and `graphify update .` builds the first graph (AST only, no model is called). The commands run one at a time, without a shell. The stack step runs last, after the board and the other GitHub setup, so a long install cannot keep the board from being provisioned; it prints `running: <command>` before each command (not with `--json`). A harness whose plugin list already shows Superpowers in use is not installed again and is reported as `already installed: <command>`; a list that cannot be read falls through to the install. A command that fails or a program that is missing is printed as `run yourself: <command>` and never fails `init`. `--dry-run` lists the commands, and the new `--skip-stack-install` lists them as `run yourself:` and installs nothing, for CI. `upgrade` installs nothing.
+- A fifth managed git hook, `post-commit` (#24). With `post-merge` and `post-checkout` (branch checkouts only) it starts `graphify update .` in the background, so the graph stays current without making git wait. It runs only when `stack.graphify` is on and graphify is on the PATH, never blocks or fails git, and logs to `.sdlc/cache/graphify.log` (started afresh when it is over 1 MB). The pid of the running update is kept in `.sdlc/cache/graphify.lock`: a hook that finds it alive starts nothing, and a stale lock is overwritten.
+- `doctor` (`stack.graphify`) warns when `graphify-out/graph.json` does not exist, with `graphify update .` as the fix (#24).
+
+### Changed
+
+- INSTALL.md question 11 has the installing agent explain both tools to the owner, in the owner's language, and ask for a confirmation of each one separately. A yes sets the key to `true` and `init` installs the tool; a no sets it to `false`; the agent never answers for the owner. The manual commands, including Codex's `/plugins` route, stay as the fallback (#24).
+- A `stack.superpowers` or `stack.graphify` key set to `false` is now a `doctor` warning, `turned off; the kit relies on it: <why>`, instead of `ok ... skipped`, and `init` prints the same reason in its next steps. These checks never fail (#24).
+- README has a section, "Why Superpowers and graphify". The guide says where each tool is used in the phases, and the instruction block tells the agent that the git hooks update the graph, to query it before grepping and to run `graphify update . --force` after deleting code (#24).
+- The kit's own configuration no longer sets `stack.graphify: false`; `graphify-out/` joins its managed `.gitignore` block (#24).
+
+### Upgrading from 0.4.1
+
+- An unset `stack.superpowers` or `stack.graphify` key now means `init` installs the tool (it used to mean nothing was installed). If the owner has not confirmed the tools, set the keys to `false` in `sdlc.config.yaml`, or pass `--skip-stack-install`, before you run `init` again.
+- After the package bump, the `post-merge` and `post-checkout` hooks already in the repository start graphify in the background when it is installed and its key is on: their scripts call `sdlc githook`, which now does this. `sdlc upgrade` adds the new `post-commit` hook, the `graphify-out/` line in the managed `.gitignore` block and the graphify section of the instruction block.
+- A `false` key and a missing `graphify-out/graph.json` are now `doctor` warnings. They never fail.
+
 ## [0.4.1] - 2026-11-29
 
 Merged work waits for its release: release targets from the install on, `board ensure` adds missing labels, and the release workflow creates the GitHub release.
