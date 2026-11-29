@@ -72,7 +72,7 @@ One worktree per task, from fresh `origin/main`: `sdlc worktree start <issue>` (
 Keep a running work index beside the plan (for example `docs/plans/<issue>-index.md`): goal, decisions, files touched, what is done, what is next, PR and commit refs. Update it after every step and re-read it first after a compaction or restart. Mirror progress on the board with `sdlc task checkpoint <issue> --current "<step>" --next "<step>"`.
 
 ### graphify
-`graphify-out/` is a knowledge graph of this repository. Query it before grepping (`graphify query "<question>"`): it is a map of the code base, so you do not search it from scratch on every task. The git hooks update the graph automatically after a commit, a merge and a branch checkout. Run `graphify update .` yourself only after code changes you have not committed yet, or when `graphify-out/graph.json` is missing. `graphify-out/` is never committed.
+`graphify-out/` is a knowledge graph of this repository. Query it before grepping (`graphify query "<question>"`): it is a map of the code base, so you do not search it from scratch on every task. The git hooks update the graph automatically after a commit, a merge and a branch checkout. Run `graphify update .` yourself only after code changes you have not committed yet, or when `graphify-out/graph.json` is missing. After deleting code, run `graphify update . --force`, so the graph forgets what is gone. `graphify-out/` is never committed.
 
 ### Roles
 Delegate to the `sdlc-<role>` agent where the harness has them, otherwise take the role yourself. The tier is the model class to use. Agents never spawn agents.
