@@ -12,14 +12,17 @@
 **Plan.** `docs/superpowers/plans/2026-11-29-awaiting-release.md`, approved; native execution.
 
 **Done.**
-- Task 1, release workflow detection (`src/install/detect.ts`): b269fd0.
+- Task 1, release workflow detection: b269fd0.
 - Task 2, the type line in the instruction block: 9b083ee.
 - Task 3, INSTALL.md question 5 and the guide: dea482c.
-- Task 4, config, upgrade, dogfood release steps, CHANGELOG.
+- Task 4, config, upgrade, dogfood release steps, CHANGELOG: c5eea64.
+- Task 5 (owner's request): `board ensure` adds the missing labels; `upgrade` hints to run it: ffda6da.
+- Merged origin/main (0.4.0): e76fe19.
+- Final review fixes: 7c5ab21. Gate green: 4418 tests.
+- #15 type switched to feature, so it waits for 0.4.1.
 
 **Next.**
-- Full quality gate.
-- Final review.
 - PR and handoff.
+- After the merge: release 0.4.1 (version PR, tag, GitHub Release), then reconcile.
 
 **Refs.** Issue #15. Branch `task/15-mark-merged-tasks-that-wait-for-a`.
