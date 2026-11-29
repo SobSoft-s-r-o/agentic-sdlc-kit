@@ -159,22 +159,29 @@ const mutations = (gh: FakeGh): string[][] => gh.calls.filter((args, i) => isMut
 // --- the stack runner -----------------------------------------------------------------------------
 
 interface FakeStack extends StackRunner {
-  /** Every program run, as one display string. */
+  /** Every program run that is not a plugin list, as one display string. */
   execs: string[];
 }
 
-/** A runner that finds `onPath` and exits 0 for every command except those in `results` (an exit code, or `reject`). */
-function fakeStack(onPath: string[], results: Record<string, number | 'reject'> = {}): FakeStack {
+/** The plugin list commands of the three harnesses (what `installStack` reads before it installs). */
+const PLUGIN_LISTS = new Set(['claude plugin list --json', 'codex plugin list --json', 'gemini extensions list -o json']);
+
+/**
+ * A runner that finds `onPath` and exits 0 for every command except those in `results` (an exit
+ * code, or `reject`). A plugin list is not recorded in `execs` and prints what `listings` has for it:
+ * nothing, which is not a plugin list, by default.
+ */
+function fakeStack(onPath: string[], results: Record<string, number | 'reject'> = {}, listings: Record<string, string> = {}): FakeStack {
   const execs: string[] = [];
   return {
     execs,
     which: async cmd => onPath.includes(cmd),
     exec: async (cmd, args) => {
       const line = [cmd, ...args].join(' ');
-      execs.push(line);
+      if (!PLUGIN_LISTS.has(line)) execs.push(line);
       const result = results[line] ?? 0;
       if (result === 'reject') throw new Error(`could not run ${cmd}`);
-      return { code: result, stdout: '', stderr: '' };
+      return { code: result, stdout: listings[line] ?? '', stderr: '' };
     },
   };
 }
@@ -689,6 +696,26 @@ describe('sdlc init', () => {
       expect(nextDetails(h).filter(line => line.startsWith('run yourself: '))).toEqual(
         [...userCommands, ...STACK_COMMANDS].map(command => `run yourself: ${command}`),
       );
+    });
+
+    it('a harness that already has Superpowers is not installed again, and is reported as already installed', async () => {
+      const listing = JSON.stringify([{ id: 'superpowers@claude-plugins-official', scope: 'user', enabled: true }]);
+      const stack = fakeStack(['claude', 'codex', 'uv'], {}, { 'claude plugin list --json': listing });
+      const h = setup({ stack });
+      h.useGh(emptyGithub(cfgOf(CONFIG), false));
+
+      await h.go(['init', '--json']);
+
+      expect(stack.execs).toEqual(STACK_COMMANDS.filter(command => command !== SUPERPOWERS_CLAUDE));
+      expect(stackStep(h)).toEqual({
+        name: 'stack',
+        status: 'ok',
+        details: [
+          ...STACK_COMMANDS.filter(command => command !== SUPERPOWERS_CLAUDE).map(command => `installed: ${command}`),
+          `already installed: ${SUPERPOWERS_CLAUDE}`,
+        ],
+      });
+      expect(nextDetails(h).filter(line => line.startsWith('run yourself: '))).toEqual([]);
     });
 
     it('a failed stack command does not fail init', async () => {

@@ -1,20 +1,27 @@
 import type { Config } from '../config/schema.js';
 import type { HookHarness } from '../hooks/types.js';
-import { GRAPHIFY_UPDATE, graphifyInstall, superpowersInstall } from './stack.js';
+import { GRAPHIFY_UPDATE, graphifyInstall, superpowersInstall, superpowersInstalled, superpowersListArgs } from './stack.js';
 
 /**
  * What `installStack` needs from the machine, injected: whether a program is on the PATH, and a
  * program run with its arguments (never through a shell) in the repository root. A non-zero exit is
- * returned; a program that cannot run rejects.
+ * returned; a program that cannot run rejects. `repoRoot` is that repository: a Claude plugin
+ * installed for one project counts as installed only there; without it only a user-scope plugin does.
  */
 export interface StackRunner {
+  repoRoot?: string;
   which(cmd: string): Promise<boolean>;
   exec(cmd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
 }
 
-/** The commands of the stack as display strings: what ran and exited 0, and what the owner has to run. */
+/**
+ * The commands of the stack as display strings: what ran and exited 0 (`installed`), what the
+ * harness already had, so that nothing ran (`already`; the install command it makes unnecessary),
+ * and what the owner has to run (`manual`).
+ */
 export interface StackInstallResult {
   installed: string[];
+  already: string[];
   manual: string[];
 }
 
@@ -54,12 +61,32 @@ async function installGraphifyTool(runner: StackRunner): Promise<string | undefi
   return undefined;
 }
 
+/**
+ * Whether `harness` already has Superpowers in use here, from its plugin list. A list that cannot
+ * be had (it does not run, exits non-zero, or is not the list the harness prints) is not an answer:
+ * false, so the install runs.
+ */
+async function hasSuperpowers(runner: StackRunner, harness: HookHarness): Promise<boolean> {
+  try {
+    const list = await runner.exec(harness, superpowersListArgs(harness));
+    if (list.code !== 0) return false;
+    return superpowersInstalled(harness, list.stdout, runner.repoRoot === undefined ? [] : [runner.repoRoot]);
+  } catch {
+    return false;
+  }
+}
+
 async function installSuperpowers(cfg: Config, runner: StackRunner, result: StackInstallResult): Promise<void> {
   const harnesses = [...new Set(cfg.harnesses)].filter((harness): harness is HookHarness => harness !== 'agents-md');
   for (const harness of harnesses) {
     const command = superpowersInstall(harness);
-    const done = (await onPath(runner, harness)) && (await succeeds(runner, command));
-    (done ? result.installed : result.manual).push(command);
+    if (!(await onPath(runner, harness))) {
+      result.manual.push(command);
+    } else if (await hasSuperpowers(runner, harness)) {
+      result.already.push(command);
+    } else {
+      (await succeeds(runner, command) ? result.installed : result.manual).push(command);
+    }
   }
 }
 
@@ -82,12 +109,12 @@ async function installGraphify(cfg: Config, runner: StackRunner, result: StackIn
 
 /**
  * Installs the stack for the keys of `cfg.stack` that are on: Superpowers through each harness CLI
- * that is on the PATH, then graphify (with `uv`, else `pipx`), its skill for each harness and the
+ * that is on the PATH (unless its plugin list says it is already there), then graphify (with `uv`, else `pipx`), its skill for each harness and the
  * first graph. Never throws and never stops at a failure: whatever could not be done is returned in
  * `manual`, for the owner to run.
  */
 export async function installStack(cfg: Config, runner: StackRunner): Promise<StackInstallResult> {
-  const result: StackInstallResult = { installed: [], manual: [] };
+  const result: StackInstallResult = { installed: [], already: [], manual: [] };
   if (cfg.stack.superpowers) await installSuperpowers(cfg, runner, result);
   if (cfg.stack.graphify) await installGraphify(cfg, runner, result);
   return result;

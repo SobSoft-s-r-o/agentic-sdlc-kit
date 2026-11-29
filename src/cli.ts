@@ -258,6 +258,7 @@ export function buildProgram(deps: CliDeps = {}): Command {
         gh: defaultGhRunner,
         // The only place a real installer is wired; `init` uses it unless `--dry-run` or `--skip-stack-install`.
         stack: {
+          repoRoot: root,
           which: async command => findOnPath(command, process.env) !== undefined,
           exec: execProgram(root, STACK_EXEC_TIMEOUT_MS),
         },

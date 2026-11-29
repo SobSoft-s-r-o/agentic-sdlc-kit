@@ -106,8 +106,12 @@ async function installStackStep(
       leftForOwner = commands;
       return 'skipped';
     }
-    const { installed, manual } = await installStack(cfg, ctx.stack);
-    details.push(...installed.map(command => `installed: ${command}`), ...manual.map(command => `run yourself: ${command}`));
+    const { installed, already, manual } = await installStack(cfg, ctx.stack);
+    details.push(
+      ...installed.map(command => `installed: ${command}`),
+      ...already.map(command => `already installed: ${command}`),
+      ...manual.map(command => `run yourself: ${command}`),
+    );
     return 'ok';
   });
   return leftForOwner;
