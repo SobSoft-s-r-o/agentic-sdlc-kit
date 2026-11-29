@@ -109,6 +109,8 @@ Where the code is deployed. Each target has:
 
 A PR names its targets with a `Targets:` line, and the task stays in Awaiting deployment until each one is recorded as deployed.
 
+A package or app that reaches users through a release gets a target with `deploy.via: release`, for example `{ name: npm, environment: npm, deploy: { via: release } }`. Its tasks wait in Awaiting deployment until a published GitHub Release contains their merge; a tag alone does not count. `config suggest` proposes such a target for a workflow that publishes on a tag or release.
+
 ### `models`
 
 `models.<harness>: { deep, standard, fast }`. Claude defaults to `opus`, `sonnet` and `haiku`. Codex and Gemini have no default, so their agent files leave the model to the harness.
@@ -138,7 +140,7 @@ A PR names its targets with a `Targets:` line, and the task stays in Awaiting de
 |---|---|
 | mode | `sdlc config set mode enforce` (owner), then `sdlc upgrade` |
 | types, targets, roles, models, stack, harnesses | `sdlc config validate`, then `sdlc upgrade` |
-| board fields or views missing | `sdlc board ensure` |
+| board fields, options, views or labels missing (for example after enabling a task type) | `sdlc board ensure` |
 | labels, branch protection | `sdlc init` (idempotent) |
 
 Next: [CLI reference](cli-reference.md)

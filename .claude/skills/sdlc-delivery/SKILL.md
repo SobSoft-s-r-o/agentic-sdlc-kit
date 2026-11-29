@@ -13,7 +13,7 @@ The path of a task to Done: review, merge (owner) and, for a type that ends on a
    - `npm run typecheck`
    - `npm test`
    - `npm run build`
-2. Open the PR from `task/<issue>-<slug>` against `main`. Its body has `Related to #<issue>`, `Scope: partial` or `Scope: final`, and a short account of what you verified and the result. Never use `Fixes`, `Closes` or `Resolves`.
+2. Open the PR from `task/<issue>-<slug>` against `main`. Its body has `Related to #<issue>`, `Scope: partial` or `Scope: final`, `Targets: <name>, <name>`, and a short account of what you verified and the result. Never use `Fixes`, `Closes` or `Resolves`.
 3. `sdlc review handoff <issue> --pr <number>`, then wait. Answer review findings with new commits on the same branch; never rewrite published history and never `git push --force`.
 
 ## 2. Merge
@@ -30,7 +30,20 @@ Partial PRs: a task may have several PRs. `Scope: partial` merges are recorded b
 
 Only for types that end on deploy, and only after the owner's explicit confirmation in the current turn. A merge, a green check or an earlier "go ahead" is not confirmation.
 
-No deployment targets are configured, so no type here ends on a deployment.
+Deployment targets:
+
+- `npm`: environment `npm`, a GitHub Release.
+
+Record a deployment that happened (it never deploys anything):
+
+```
+sdlc deploy record --target <name> --sha <commit> [--verify "<command that exits 0 when the deploy is live>"]
+```
+
+- The commit must be on `main`; use the merge commit or a later one.
+- A workflow that deploys through a GitHub environment records the deployment itself; `deploy record` is then only a fallback. For `release` targets a published GitHub Release counts.
+- Recording is evidence, not authorization. Reconcile runs right after it: when every pending target has a successful deployment containing every merged PR, it posts the delivery comment, closes the issue and sets Done.
+- A later rollback does not reopen a Done task. Track it as a new bugfix task.
 
 ## 4. Types that end on the owner
 

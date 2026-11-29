@@ -7,6 +7,7 @@ import { loadConfigFromString } from '../../src/config/schema.js';
 import {
   detectConfig,
   probeRepo,
+  scanReleaseWorkflow,
   scanWorkflowEnvironments,
   type RepoProbe,
 } from '../../src/install/detect.js';
@@ -21,6 +22,7 @@ function probe(overrides: Partial<RepoProbe> = {}): RepoProbe {
     login: 'shop-owner',
     files: ['README.md'],
     workflowEnvironments: [],
+    releaseWorkflows: [],
     packageScripts: {},
     ...overrides,
   };
@@ -32,6 +34,7 @@ const detect = (overrides: Partial<RepoProbe> = {}) => {
 };
 
 const WEB_DEPLOY = { workflow: '.github/workflows/deploy-web.yml', environment: 'production' };
+const NPM_RELEASE = { workflow: '.github/workflows/release.yml', name: 'npm' };
 
 describe('detectConfig', () => {
   describe('harnesses', () => {
@@ -137,6 +140,54 @@ describe('detectConfig', () => {
     });
   });
 
+  describe('release targets', () => {
+    it('turns a release workflow into a release target, with a note on published releases', () => {
+      const { parsed, notes } = detect({ releaseWorkflows: [NPM_RELEASE] });
+      expect(parsed.targets).toEqual([{ name: 'npm', environment: 'npm', deploy: { via: 'release' } }]);
+      expect(notes.some(n => /published GitHub Release/.test(n))).toBe(true);
+    });
+
+    it('does not reuse a name an environment target took', () => {
+      const { parsed } = detect({
+        workflowEnvironments: [{ workflow: '.github/workflows/ci.yml', environment: 'npm' }],
+        releaseWorkflows: [NPM_RELEASE],
+      });
+      expect(parsed.targets.map((t: { name: string }) => t.name)).toEqual(['npm', 'npm-2']);
+    });
+
+    it('adds no release target for a workflow that already gave an environment target', () => {
+      const { parsed } = detect({
+        workflowEnvironments: [{ workflow: '.github/workflows/publish.yml', environment: 'pypi' }],
+        releaseWorkflows: [{ workflow: '.github/workflows/publish.yml', name: 'pypi' }],
+      });
+      expect(parsed.targets).toEqual([
+        { name: 'pypi', environment: 'pypi', deploy: { via: 'actions', workflow: '.github/workflows/publish.yml' } },
+      ]);
+    });
+
+    it('gives a release target an environment no other target uses, so the config loads', () => {
+      const text = detectConfig(
+        probe({
+          workflowEnvironments: [{ workflow: '.github/workflows/deploy-web.yml', environment: 'npm' }],
+          releaseWorkflows: [NPM_RELEASE],
+        }),
+      ).yaml;
+      const cfg = loadConfigFromString(text);
+      expect(cfg.targets.map(t => [t.name, t.environment])).toEqual([
+        ['web', 'npm'],
+        ['npm', 'npm-2'],
+      ]);
+    });
+
+    it('makes one target for several workflows publishing to the same place, and names them', () => {
+      const { parsed, notes } = detect({
+        releaseWorkflows: [NPM_RELEASE, { workflow: '.github/workflows/publish.yml', name: 'npm' }],
+      });
+      expect(parsed.targets).toHaveLength(1);
+      expect(notes.some(n => n.includes('.github/workflows/release.yml') && n.includes('.github/workflows/publish.yml'))).toBe(true);
+    });
+  });
+
   describe('quality gate', () => {
     it('uses npm test when package.json has a test script', () => {
       expect(detect({ packageScripts: { test: 'vitest run' } }).parsed.quality_gate).toEqual(['npm test']);
@@ -157,7 +208,7 @@ describe('detectConfig', () => {
     it('disables feature and bugfix without targets, and says so', () => {
       const { parsed, notes } = detect();
       expect(parsed.task_types.enabled).toEqual(['tooling', 'analysis', 'production-data', 'artifact', 'spike']);
-      expect(notes).toContain('no deploy targets detected; feature/bugfix disabled until you add a target');
+      expect(notes.some(n => /straight to Done/.test(n))).toBe(true);
     });
 
     it('enables all seven built-ins when there is a target', () => {
@@ -171,7 +222,13 @@ describe('detectConfig', () => {
         'artifact',
         'spike',
       ]);
-      expect(notes.some(n => n.includes('no deploy targets'))).toBe(false);
+      expect(notes.some(n => /straight to Done/.test(n))).toBe(false);
+    });
+
+    it('keeps feature and bugfix with only a release workflow', () => {
+      const { parsed } = detect({ releaseWorkflows: [NPM_RELEASE] });
+      expect(parsed.task_types.enabled).toContain('feature');
+      expect(parsed.task_types.enabled).toContain('bugfix');
     });
   });
 
@@ -230,11 +287,58 @@ describe('detectConfig', () => {
       expect(cfg.taskTypes.enabled).toHaveLength(7);
     });
 
+    it('emits YAML that loadConfigFromString accepts, with an environment and a release target', () => {
+      const cfg = loadConfigFromString(
+        detectConfig(probe({ workflowEnvironments: [WEB_DEPLOY], releaseWorkflows: [NPM_RELEASE] })).yaml,
+      );
+      expect(cfg.targets.map(t => [t.name, t.deploy.via])).toEqual([
+        ['web', 'actions'],
+        ['npm', 'release'],
+      ]);
+    });
+
     it('keeps notes out of the YAML body', () => {
       const { yaml, notes } = detectConfig(probe());
       expect(notes.length).toBeGreaterThan(0);
       for (const note of notes) expect(yaml).not.toContain(note);
     });
+  });
+});
+
+describe('scanReleaseWorkflow', () => {
+  const wf = (on: string, step: string): string => `name: release\non: ${on}\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - ${step}\n`;
+  const TAGS = "{ push: { tags: ['v*'] } }";
+
+  it('finds npm on a tag push', () => {
+    expect(scanReleaseWorkflow(wf(TAGS, 'run: npm publish'))).toBe('npm');
+  });
+  it('finds pypi on a published release', () => {
+    expect(scanReleaseWorkflow(wf('{ release: { types: [published] } }', 'uses: pypa/gh-action-pypi-publish@release/v1'))).toBe('pypi');
+  });
+  it('finds crates when release is in a trigger list', () => {
+    expect(scanReleaseWorkflow(wf('[push, release]', 'run: cargo publish'))).toBe('crates');
+  });
+  it('finds a GitHub Release action', () => {
+    expect(scanReleaseWorkflow(wf(TAGS, 'uses: softprops/action-gh-release@v2'))).toBe('release');
+  });
+  it('prefers the registry over the GitHub Release step', () => {
+    expect(scanReleaseWorkflow(wf(TAGS, 'run: gh release create v1 && npm publish'))).toBe('npm');
+  });
+  it('ignores a push without tags', () => {
+    expect(scanReleaseWorkflow(wf('push', 'run: npm publish'))).toBeUndefined();
+  });
+  it('ignores a publish in a comment', () => {
+    expect(scanReleaseWorkflow(wf(TAGS, 'run: echo hi # npm publish\n      # npm publish'))).toBeUndefined();
+  });
+  it('ignores a dry run', () => {
+    expect(scanReleaseWorkflow(wf(TAGS, 'run: npm publish --dry-run'))).toBeUndefined();
+  });
+  it('ignores a tag workflow that does not publish', () => {
+    expect(scanReleaseWorkflow(wf(TAGS, 'run: npm test'))).toBeUndefined();
+  });
+  it('returns nothing for YAML it cannot parse', () => {
+    expect(() => scanReleaseWorkflow('on: [\n')).not.toThrow();
+    expect(scanReleaseWorkflow('on: [\n')).toBeUndefined();
   });
 });
 

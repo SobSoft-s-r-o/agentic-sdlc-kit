@@ -43,7 +43,7 @@ Then the agent asks you **13 questions, one at a time**, each with the detected 
 | 2 | Use an existing board or create one? | `github.project` | create `<repo> SDLC tasks` |
 | 3 | Warn or block? | `mode` | `observe` |
 | 4 | Which task types? | `task_types.enabled` | all that need no deploy target |
-| 5 | Where do you deploy, and how? | `targets` | none detected → `feature` and `bugfix` off |
+| 5 | Where do you deploy or release, and how? | `targets` | always asked; a release workflow → a `release` target; none → `feature` and `bugfix` off, merged tasks go straight to Done |
 | 6 | What must pass before review? | `quality_gate` | the `test` script |
 | 7 | Who merges? | `merge_policy` | `owner_only` |
 | 8 | Which MCP servers, project or user scope? | `mcp` | `github`, project scope, remote |

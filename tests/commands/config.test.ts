@@ -157,7 +157,7 @@ describe('config suggest', () => {
     expect(cfg.github.repo).toBe('acme/shop');
     expect(cfg.owners).toEqual(['shop-owner']);
     expect(h.err.join('\n')).toContain('no harness files found; defaulting to claude');
-    expect(h.err.join('\n')).toContain('no deploy targets detected');
+    expect(h.err.join('\n')).toContain('no deploy or release target detected');
     expect(existsSync(h.configPath)).toBe(false);
     expect(process.exitCode).toBeUndefined();
   });

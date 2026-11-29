@@ -48,6 +48,8 @@ export type RenderData = {
   types: RenderType[];
   /** The `production-data` task type is enabled. */
   productionData: boolean;
+  /** A type that ends on a deploy (or a release) is enabled. */
+  deployTypes: boolean;
   targets: RenderTarget[];
   qualityGate: string[];
   graphify: boolean;
@@ -173,6 +175,7 @@ export function renderData(cfg: Config, roles: readonly RenderRole[] = builtinRo
     defaultBranch: cfg.github.defaultBranch,
     types,
     productionData: types.some(type => type.id === 'production-data'),
+    deployTypes: types.some(type => type.endsOn === 'deploy'),
     targets: cfg.targets.map(
       (target): RenderTarget => ({
         name: target.name,

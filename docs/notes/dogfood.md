@@ -21,9 +21,18 @@ Consequences to know:
 - `harnesses: [claude]` and `mode: observe`: hooks warn and record gaps on the task instead of blocking.
 - `kit_ref: v0.4.0`: a version on npm, so the generated commands use `npx -y agentic-sdlc-kit@0.4.0`. Bump it with each release and run `sdlc upgrade` (the release tags `v0.1.0` and `v0.2.0` were never on npm).
 - `stack.actions: false`: the reconcile workflow needs the `SDLC_TOKEN` secret, which does not exist yet, so `init` does not render `.github/workflows/sdlc-reconcile.yml`.
+- `feature` and `bugfix` are on, with one target, `npm` (`deploy.via: release`, environment `npm`), since 2026-11-29 (#15). Work that ships in the package is a `feature` or `bugfix` task: after the merge it waits as Awaiting deployment until a published GitHub Release contains it. `tooling` is for changes that never reach the package (CI, repository setup). #8, #9, #11 and #12 were Done before this change; they shipped in 0.4.0. Enabling the two types needed `sdlc board ensure` for their board options and labels (now said by `upgrade`); #15 itself was switched to `feature`, so it waits for 0.4.1.
 - `quality_gate: [npm run typecheck, npm test, npm run build]`: the suggestion only found `npm test`.
 - `stack.graphify: false`: this repository ships no `graphify-out/` knowledge graph, so the generated `CLAUDE.md` has no graphify section. The managed files were re-rendered with `sdlc upgrade` after this change.
 - `owners` holds the owner's GitHub login, which the kit requires. It is a public handle. The managed skill `sdlc-task-tracking` renders the same list from the config, as it does in every installation.
+
+## Releasing
+
+1. Bump `version` in `package.json` and move the CHANGELOG's Unreleased entries under the new version, in a PR.
+2. After the merge, push the tag `v<version>` on `main`; `.github/workflows/release.yml` publishes to npm.
+3. Publish the GitHub Release for the tag, for example `gh release create v<version> --verify-tag --notes-file <notes.md>`. The `npm` target counts only a published release, not the tag.
+4. Run `sdlc reconcile` from the main checkout: tasks the release contains move from Awaiting deployment to Done. The reconcile workflow would do this on `release: published`, but it is off until `SDLC_TOKEN` exists.
+5. Bump `kit_ref` and run `sdlc upgrade` (see Configuration choices).
 
 ## What `sdlc doctor` reports before the follow-ups
 

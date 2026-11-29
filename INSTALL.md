@@ -54,16 +54,16 @@ Key `mode`: `observe` (default) records gaps and warns; `enforce` blocks. In `en
 
 #### 4. Task types
 
-Key `task_types.enabled`; built-in ids are `feature`, `bugfix`, `tooling`, `analysis`, `production-data`, `artifact`, `spike`. Keep `tooling`: the install PR is a `tooling` task. `feature` and `bugfix` end on a deploy and need at least one target, so they are off when no target was detected. Custom types go under `task_types.custom`; see [the design, Task types](https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/blob/main/docs/superpowers/specs/2026-11-27-agentic-sdlc-design.md#7-task-types).
+Key `task_types.enabled`; built-in ids are `feature`, `bugfix`, `tooling`, `analysis`, `production-data`, `artifact`, `spike`. Keep `tooling`: the install PR is a `tooling` task. `feature` and `bugfix` end on a deploy and need at least one target, so `config suggest` turns them off when it found no target; question 5 decides. A type enabled later, after the install, also needs `sdlc upgrade` (the instruction blocks) and `sdlc board ensure` (its board options and its `type:<id>` label). Custom types go under `task_types.custom`; see [the design, Task types](https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/blob/main/docs/superpowers/specs/2026-11-27-agentic-sdlc-design.md#7-task-types).
 
 #### 5. Deploy targets
 
-Only when a type that ends on a deploy is enabled. Key `targets`, for each: `name` (kebab-case), `environment` (the GitHub environment; default `production` for one target, `production-<name>` for several; each must be unique), `deploy.via` and optionally `paths` (globs that suggest which targets a PR touches).
+Always ask, even when nothing was detected: does merged work reach users only after a deploy or a release (a package, a GitHub Release, an app build)? If it does, add a target and enable `feature` and `bugfix`; without one, every merged task goes straight to Done. Key `targets`, for each: `name` (kebab-case), `environment` (the GitHub environment; default `production` for one target, `production-<name>` for several; each must be unique), `deploy.via` and optionally `paths` (globs that suggest which targets a PR touches).
 
 - `deploy.via: script` with `command`;
 - `deploy.via: actions` with `workflow` (detected from workflows that name an `environment:`);
 - `deploy.via: manual`;
-- `deploy.via: release` (a GitHub Release).
+- `deploy.via: release`: a published GitHub Release whose commit contains the merge; a tag alone does not count. `config suggest` proposes one for a workflow that publishes on a tag or release (npm, PyPI, crates.io, a GitHub Release).
 
 #### 6. Quality gate
 
@@ -382,7 +382,7 @@ Role files are templates: `{{...}}` is filled in when the file is rendered. To w
 | `git.legacyHooks` | the repository's own hooks in `.git/hooks` that the kit's hooks run after their own step; a warning names one that is not executable and is skipped: `chmod +x` it |
 | `sdlc.onPath` (warning), `secrets.guard` (failure) | the hooks cannot find `sdlc` (they look on the PATH, then run `npx --no-install sdlc`), so the secret guard is not active: install the dev dependency or a global install (Step 4). Under `npx -y` doctor leaves out the PATH entries npx added for its own run, as a hook does not see them |
 | `kit.ref` | failure: a release `kit_ref` from `v0.3.0` on is not published on npm, so the generated `npx -y agentic-sdlc-kit@<version>` commands fail: set `kit_ref` to a published version or `main`. Warning: a branch (or a tag below `v0.3.0`) `kit_ref` does not exist in the kit's repository, so the generated `npx -y github:...#<kit_ref>` commands fail: set it to `main` or the ref you installed from. `v0.1.0` and `v0.2.0` (never on npm) are looked up in git, pass, and say to move to `v0.3.0` or later. "cannot verify" means `npm view` (release) or `git ls-remote` (branch, old tag) could not reach the registry or GitHub |
-| `board.fields`, `labels` | no board number in the config, or fields, options or views missing: `sdlc board ensure`; labels missing: `sdlc init`. A view the API cannot create is a warning and a manual step |
+| `board.fields`, `labels` | no board number in the config, or fields, options, views or labels missing: `sdlc board ensure`. A view the API cannot create is a warning and a manual step |
 | `actions.workflow`, `actions.secret` | the workflow file is missing (`sdlc init`) or `SDLC_TOKEN` is not set (`gh secret set SDLC_TOKEN`); without admin rights the secret cannot be checked and `doctor` only warns |
 | `mcp.token`, `mcp.<harness>` | export `GITHUB_PERSONAL_ACCESS_TOKEN` from the OS keystore in the shell profile ("Secrets"); `mcp.claude`, `mcp.codex` and `mcp.gemini` warn when `<harness> mcp list` does not show the configured servers: approve or add the server, and trust the project in Codex and Gemini |
 | `git.version` | git is older than 2.31, which the hooks and worktrees need: upgrade git |
