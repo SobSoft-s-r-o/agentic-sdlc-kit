@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- The `release` workflow creates the GitHub release `v<version>` after it publishes to npm (#19). The notes are the version's `CHANGELOG.md` section, so that section must exist before the tag is pushed; a hyphenated version is marked as a prerelease and any other version becomes Latest. A release that already exists is left alone, so running a tag again is harmless. The new `github-release` job is the only one with write access to the repository, and it runs no repository code.
+
 ## [0.4.0] - 2026-11-29
 
 Free-form owner approvals: decide in your own words, in any language, or with registered `/approve` commands; plus a developer guide.

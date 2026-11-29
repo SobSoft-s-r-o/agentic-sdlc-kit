@@ -1,4 +1,6 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -133,6 +135,9 @@ describe('open-source files', () => {
     expect(releases).toContain('provenance');
     expect(releases).toContain('clean checkout');
     expect(releases).toMatch(/tag `v<version>`|`v\*` tag/);
+    // The workflow also creates the GitHub release from the version's CHANGELOG section, which must exist before the tag.
+    expect(releases).toContain('GitHub release');
+    expect(releases).toMatch(/section of `CHANGELOG\.md`/);
     // The steps run in this order.
     const positions = BOOTSTRAP_STEPS.map(term => releases.indexOf(term));
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
@@ -221,13 +226,201 @@ describe('workflows', () => {
     });
 
     it('splits the work: the job that runs the repository code cannot ask for an OIDC token', () => {
-      expect(Object.keys(release.jobs).sort()).toEqual(['publish', 'test']);
+      expect(Object.keys(release.jobs).sort()).toEqual(['github-release', 'publish', 'test']);
       expect(test.permissions).toEqual({ contents: 'read' });
       expect(test.steps.some(step => step.with?.['registry-url'] !== undefined)).toBe(false);
       expect(publish.needs).toBe('test');
       expect(test.needs).toBeUndefined();
       // id-token: write appears once, on the publish job.
       expect(text.match(/id-token: write/g)).toHaveLength(1);
+    });
+
+    describe('github-release job', () => {
+      const job = release.jobs['github-release'] ?? emptyJob;
+      const step = job.steps.find(entry => entry.run?.includes('gh release create'));
+      const script = step?.run ?? '';
+
+      it('needs publish, and is the only job with write access, without an OIDC token', () => {
+        expect(job.needs).toBe('publish');
+        expect(job.permissions).toEqual({ contents: 'write' });
+        expect(job['runs-on']).toBe('ubuntu-latest');
+        // contents: write appears once, on this job; id-token: write still appears once, on publish.
+        expect(text.match(/contents: write/g)).toHaveLength(1);
+        expect(text.match(/id-token: write/g)).toHaveLength(1);
+        expect(Object.entries(release.jobs).filter(([, other]) => other.permissions?.contents === 'write').map(([name]) => name)).toEqual(['github-release']);
+        expect(job.permissions).not.toHaveProperty('id-token');
+      });
+
+      it('runs no repository code: only a credential-free checkout and a shell step with gh', () => {
+        expect(job.steps.some(entry => entry.uses?.startsWith('actions/setup-node@'))).toBe(false);
+        expect(job.steps.filter(entry => entry.uses !== undefined).map(entry => entry.uses)).toEqual([CHECKOUT]);
+        const checkout = job.steps.find(entry => entry.uses === CHECKOUT);
+        expect(checkout?.with?.['persist-credentials']).toBe(false);
+        const commands = commandsOf(job);
+        expect(commands).toHaveLength(1);
+        for (const command of commands) {
+          expect(command).not.toMatch(/\b(?:npm|npx|node|yarn|pnpm)\b/);
+          expect(command).not.toMatch(/(?:^|\s)(?:\.\/|bash\s|sh\s|source\s)/);
+        }
+      });
+
+      it('gives gh the job token and the repository, and uses no secret', () => {
+        expect(step?.env?.['GH_TOKEN']).toBe('${{ github.token }}');
+        expect(step?.env?.['GH_REPO']).toBe('${{ github.repository }}');
+        expect(text).not.toMatch(/secrets\./);
+      });
+
+      it('takes the version from the tag and cuts the exact CHANGELOG heading with awk', () => {
+        expect(script).toContain('${GITHUB_REF_NAME#v}');
+        // index() compares text, so the dots of 0.4.0 do not match other characters; the closing bracket keeps 0.4.0-rc.1 out.
+        expect(script).toContain('index($0, "## [" v "]") == 1');
+        expect(script).toContain('index($0, "## [") == 1');
+      });
+
+      it('fails on a missing or empty CHANGELOG section before it asks GitHub anything', () => {
+        expect(script.indexOf('exit 1')).toBeGreaterThan(-1);
+        expect(script.indexOf('exit 1')).toBeLessThan(script.indexOf('gh release view'));
+      });
+
+      it('skips a release that exists, and creates the rest against a tag that exists', () => {
+        const view = script.indexOf('gh release view');
+        const create = script.indexOf('gh release create');
+        expect(view).toBeGreaterThan(-1);
+        expect(view).toBeLessThan(create);
+        expect(script).toContain('--verify-tag');
+        expect(script.match(/gh release create/g)).toHaveLength(1);
+        expect(script.match(/--verify-tag/g)).toHaveLength(1);
+      });
+
+      it('marks a version with a hyphen as a prerelease and makes any other version Latest', () => {
+        expect(script).toMatch(/case "\$V" in\s+\*-\*\)[^;]*--prerelease[^;]*;;\s+\*\)[^;]*--latest[^;]*;;\s+esac/);
+        expect(script.match(/--prerelease/g)).toHaveLength(1);
+        expect(script.match(/--latest/g)).toHaveLength(1);
+      });
+
+      describe('run with a fake gh', () => {
+        const changelog = [
+          '# Changelog',
+          '',
+          '## [Unreleased]',
+          '',
+          '- unreleased entry',
+          '',
+          '## [0.5.0-rc.1] - 2026-12-01',
+          '',
+          '- the rc entry',
+          '',
+          '## [0.4.0] - 2026-11-29',
+          '',
+          'Summary of 0.4.0.',
+          '',
+          '### Added',
+          '',
+          '- entry of 0.4.0',
+          '',
+          '## [0.3.1] - 2026-11-28',
+          '',
+          '- entry of 0.3.1',
+          '',
+          '## [1x0x0] - 2026-11-27',
+          '',
+          '- entry of a heading that only looks like 1.0.0',
+          '',
+          '## [0.3.0] - 2026-11-28',
+          '',
+          '## [0.2.0] - 2026-11-28',
+          '',
+          '- entry of 0.2.0',
+          '',
+        ].join('\n');
+        const fakeGh = [
+          '#!/bin/sh',
+          'echo "$*" >> "$GH_LOG"',
+          'case "$1 $2" in',
+          '  "release view") exit "$GH_VIEW_STATUS" ;;',
+          '  "release create")',
+          '    while [ "$#" -gt 0 ]; do',
+          '      if [ "$1" = "--notes-file" ]; then cp "$2" "$GH_NOTES_OUT"; fi',
+          '      shift',
+          '    done ;;',
+          'esac',
+          '',
+        ].join('\n');
+        /** Runs the step the way a runner does (`bash -e`), in a scratch directory with a `gh` that logs its calls. */
+        const run = (tag: string, existing = false): { status: number | null; calls: string[]; notes: string } => {
+          const dir = mkdtempSync(join(tmpdir(), 'release-job-'));
+          try {
+            mkdirSync(join(dir, 'bin'));
+            mkdirSync(join(dir, 'tmp'));
+            writeFileSync(join(dir, 'CHANGELOG.md'), changelog);
+            writeFileSync(join(dir, 'bin', 'gh'), fakeGh);
+            chmodSync(join(dir, 'bin', 'gh'), 0o755);
+            const result = spawnSync('bash', ['-e', '-c', script], {
+              cwd: dir,
+              encoding: 'utf8',
+              env: {
+                ...process.env,
+                PATH: `${join(dir, 'bin')}:${process.env['PATH'] ?? ''}`,
+                GITHUB_REF_NAME: tag,
+                RUNNER_TEMP: join(dir, 'tmp'),
+                GH_LOG: join(dir, 'gh.log'),
+                GH_NOTES_OUT: join(dir, 'notes.out'),
+                GH_VIEW_STATUS: existing ? '0' : '1',
+              },
+            });
+            const log = existsSync(join(dir, 'gh.log')) ? readFileSync(join(dir, 'gh.log'), 'utf8') : '';
+            const notes = existsSync(join(dir, 'notes.out')) ? readFileSync(join(dir, 'notes.out'), 'utf8') : '';
+            return { status: result.status, calls: log.split('\n').filter(line => line !== '').map(line => line.replaceAll(dir, '<dir>')), notes };
+          } finally {
+            rmSync(dir, { recursive: true, force: true });
+          }
+        };
+
+        it('creates the release from that version\'s section only, as Latest', () => {
+          const result = run('v0.4.0');
+          expect(result.status).toBe(0);
+          expect(result.calls).toEqual([
+            'release view v0.4.0',
+            'release create v0.4.0 --verify-tag --title v0.4.0 --notes-file <dir>/tmp/release-notes.md --latest',
+          ]);
+          expect(result.notes).toContain('Summary of 0.4.0.');
+          expect(result.notes).toContain('- entry of 0.4.0');
+          for (const other of ['the rc entry', 'entry of 0.3.1', 'unreleased entry', '## [']) expect(result.notes, other).not.toContain(other);
+        });
+
+        it('marks a hyphenated version as a prerelease, not as Latest', () => {
+          const result = run('v0.5.0-rc.1');
+          expect(result.status).toBe(0);
+          expect(result.calls[1]).toContain('--prerelease');
+          expect(result.calls[1]).not.toContain('--latest');
+          expect(result.notes).toContain('the rc entry');
+          expect(result.notes).not.toContain('entry of 0.4.0');
+        });
+
+        it('leaves a release that exists alone', () => {
+          const result = run('v0.4.0', true);
+          expect(result.status).toBe(0);
+          expect(result.calls).toEqual(['release view v0.4.0']);
+        });
+
+        it('fails, without calling gh, when the version has no CHANGELOG section', () => {
+          const result = run('v9.9.9');
+          expect(result.status).toBe(1);
+          expect(result.calls).toEqual([]);
+        });
+
+        it('fails, without calling gh, when the section is empty', () => {
+          const result = run('v0.3.0');
+          expect(result.status).toBe(1);
+          expect(result.calls).toEqual([]);
+        });
+
+        it('does not read the dots of a version as any character', () => {
+          const result = run('v1.0.0');
+          expect(result.status).toBe(1);
+          expect(result.calls).toEqual([]);
+        });
+      });
     });
 
     it('runs on version tags only', () => {

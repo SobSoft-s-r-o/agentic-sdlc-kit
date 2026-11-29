@@ -92,6 +92,8 @@ Releases are cut by the maintainers. The package is published to npm by the `rel
 
 Bump the version in `package.json`, move the `## [Unreleased]` entries of `CHANGELOG.md` under the new version, and push a `v*` tag, `v<version>`, that matches `package.json`. The `release` workflow checks that the tag matches, runs the tests, the typecheck, the build and the pack smoke test, and publishes. A version with a hyphen in it (a prerelease such as `0.4.0-rc.1`) is published under the `next` dist-tag instead of the default one. The workflow skips a version that is already on npm, so running a tag again is harmless.
 
+Once npm has the version, the workflow also creates the GitHub release `v<version>`, with the `## [<version>]` section of `CHANGELOG.md` as its notes. That section must exist before you push the tag: the job reads the tagged commit and fails when the section is missing or empty, and the version is then on npm without a GitHub release, which you create by hand. A prerelease is marked as a prerelease on GitHub, and any other version becomes the Latest release. A GitHub release that already exists is left as it is.
+
 ### First publish (bootstrap)
 
 npm needs the package to exist before it can trust a workflow, so the owner publishes the first version by hand. `publishConfig.provenance: true` in `package.json` makes a local `npm publish` fail, because provenance needs the OIDC token of a CI run, so the first publish turns it off:
