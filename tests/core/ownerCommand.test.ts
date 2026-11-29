@@ -63,6 +63,16 @@ describe('parseOwnerCommand', () => {
       ['/approve 11 thanks', { action: 'approve', issue: 11 }],
       ['/approve #11 thanks, looks good', { action: 'approve', issue: 11 }],
       ['/accept 7\tok', { action: 'accept', issue: 7 }],
+      ['/approve 11.', { action: 'approve', issue: 11 }],
+      ['/approve #11,', { action: 'approve', issue: 11 }],
+      ['/accept 7!', { action: 'accept', issue: 7 }],
+      ['/ran 11?', { action: 'ran', issue: 11 }],
+      ['/approve 11) thanks', { action: 'approve', issue: 11 }],
+      ['/approve 11. Thanks', { action: 'approve', issue: 11 }],
+      ['/approve 11, thanks', { action: 'approve', issue: 11 }],
+      ['/approve #11;', { action: 'approve', issue: 11 }],
+      ['/approve 11:', { action: 'approve', issue: 11 }],
+      ['/approve 11...', { action: 'approve', issue: 11 }],
     ])('reads %s', (body, expected) => {
       expect(parseOwnerCommand(body)).toEqual(expected);
     });
@@ -80,7 +90,9 @@ describe('parseOwnerCommand', () => {
       '/approve #0',
       '/approve 11a',
       '/approve 1.5',
-      '/approve 11, thanks',
+      '/approve 11.5',
+      '/approve #11x',
+      '/approve 11.a',
       '/approve #x',
       '/approve #',
       '/accept # 7',

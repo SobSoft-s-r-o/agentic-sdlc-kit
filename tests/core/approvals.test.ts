@@ -71,14 +71,31 @@ describe('parseApprovalCommands', () => {
     expect(parseApprovalCommands([comment('/cancel', 'owner')], ['owner'], 11)).toHaveLength(0);
   });
 
-  it('counts a command that names the task it is read for, and skips one that names another or cannot be read', () => {
+  it('counts a command that names the task it is read for, and keeps one that names another or cannot be read in ignored', () => {
     const named = comment('/approve 11 thanks', 'owner');
+    const punctuated = comment('/approve 11.', 'owner');
     const other = comment('/accept #7', 'owner');
     const unreadable = comment('/approve 11a', 'owner');
     const otherByDriveBy = comment('/approve 12', 'drive-by');
-    const commands = parseApprovalCommands([named, other, unreadable, otherByDriveBy], ['owner'], 11);
-    expect(commands.map(c => [c.action, c.comment.id])).toEqual([['approve', named.id]]);
-    expect(commands.ignored).toEqual([]);
+    const commands = parseApprovalCommands([named, punctuated, other, unreadable, otherByDriveBy], ['owner'], 11);
+    expect(commands.map(c => [c.action, c.comment.id])).toEqual([
+      ['approve', named.id],
+      ['approve', punctuated.id],
+    ]);
+    expect(commands.ignored.map(c => [c.action, c.comment.id])).toEqual([
+      ['accept', other.id],
+      ['approve', unreadable.id],
+      ['approve', otherByDriveBy.id],
+    ]);
+  });
+
+  it('keeps /approve 12 on #11 in ignored, not in the array, and still drops /merge', () => {
+    const other = comment('/approve 12', 'owner');
+    const unreadable = comment('/approve 11a', 'owner');
+    const merge = comment('/merge 12', 'owner');
+    const commands = parseApprovalCommands([other, unreadable, merge], ['owner'], 11);
+    expect(commands).toHaveLength(0);
+    expect(commands.ignored.map(c => c.comment.id)).toEqual([other.id, unreadable.id]);
   });
 });
 
