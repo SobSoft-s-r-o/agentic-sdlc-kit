@@ -11,7 +11,7 @@ Works with Claude Code, OpenAI Codex, Gemini CLI and any `AGENTS.md`-aware agent
 ## What you get
 
 - **Every request becomes a task.** Before touching anything, the agent opens a GitHub issue with a hidden state comment and a card on your board.
-- **A route, not improvisation.** The design and the plan are published on the issue, and the task pauses until you comment `/approve`. Only then does the agent write code, in its own worktree and branch.
+- **A route, not improvisation.** The design and the plan are published on the issue, and the task pauses until you approve. You decide in the agent's session, in your own words or with `/approve`, or with an `/approve` comment on the issue. Only then does the agent write code, in its own worktree and branch.
 - **A board that is always current.** Status, phase, who it waits on, the current and next step, pending deploy targets. `sdlc status` gives the same view in the terminal.
 - **You hold the gates.** Only you merge and deploy. Hooks refuse `gh pr merge --admin`, merges through the API, other AI CLIs and changes to the kit's own settings. In `observe` mode they warn; in `enforce` mode they block.
 - **Secrets stay out.** A commit and push guard blocks credentials in every mode, and push protection backs it up on GitHub.

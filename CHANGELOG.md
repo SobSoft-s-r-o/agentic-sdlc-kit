@@ -21,6 +21,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The instruction block and the `sdlc-task-tracking` skill describe the three ways the owner decides, the certainty rule and the comment route for when no session is open; their example phrase names `#<issue>`.
 - The package author in `package.json` carries the SobSoft s.r.o. website, and the package is managed by the `sobsoft` organization on npm.
 
+### Fixed
+
+- Owner approval leftovers (#12). A typed command reads the task number even with sentence punctuation stuck to it (`/approve 11.`, `/approve #11,`, `/accept 7!` name the task); `11a`, `11.5` and `#11x` still cannot be read and record nothing. `sdlc reconcile` no longer drops a comment command that names another task (`/approve 12` on #11) or a number it cannot read: it lists the comment as `ignored_approval` with its reason, and records nothing. The README says the owner approves in the agent's session (in words or with `/approve`) or with a comment, not only with a comment.
+
 ## [0.3.1] - 2026-11-28
 
 The first release published by the workflow through trusted publishing, so it carries npm provenance.
