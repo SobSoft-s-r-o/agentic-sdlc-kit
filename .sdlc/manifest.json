@@ -104,22 +104,22 @@
     {
       "path": ".claude/skills/sdlc-delivery/SKILL.md",
       "kind": "file",
-      "hash": "sha256:71891e7c112d8be6dfda49c9d2920e5a942aa822bf71517c686cb5b6d98bf19c"
+      "hash": "sha256:027828879b50b69ca3316d1e00b6087d4de1d20bc4c0b652d8138993d74dc3cf"
     },
     {
       "path": ".claude/skills/sdlc-orientation/SKILL.md",
       "kind": "file",
-      "hash": "sha256:2b16760baa106f0980e7081d64473f569b2406880096c14ddeef27e93719a6b1"
+      "hash": "sha256:9e2cef5286cb3014ad97fd8719a1d9bd96d52e25956c7a4e3d78c3351eb344db"
     },
     {
       "path": ".claude/skills/sdlc-task-tracking/SKILL.md",
       "kind": "file",
-      "hash": "sha256:83ed28bac6a913dc3c5e5084a28e5ee694ecd7239e1726f6e2e9e733819a96b7"
+      "hash": "sha256:04b3f280bee0c4f42f50a3c3fe6ca9fbcf8cb89681b910cd7671b1d098106280"
     },
     {
       "path": ".github/pull_request_template.md",
       "kind": "file",
-      "hash": "sha256:7929bfc8778ff80f8e8d5403fdf085a4351ab6f853230161001c32275ef2ca19"
+      "hash": "sha256:eb4c579dfb9810b61d7a274727360be05cadc8a003b53ed8b047d17a68779cc7"
     },
     {
       "path": ".gitignore",
@@ -161,7 +161,7 @@
     {
       "path": "CLAUDE.md",
       "kind": "md-block",
-      "hash": "sha256:40c7dc9d2ba6308f31e29676cf82f4c33462ccf4ff209d864eedb63bb4bd37e5"
+      "hash": "sha256:3135456746733db94ccf9040994ebfca1f92942f617e1a1a8a710eebae0490ba"
     }
   ]
 }

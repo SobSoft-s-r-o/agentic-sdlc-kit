@@ -2,6 +2,7 @@ import type { Command } from 'commander';
 import type { Config } from '../config/schema.js';
 import { ensureBoard, type EnsureBoardResult } from '../github/board.js';
 import type { GhRunner } from '../github/gh.js';
+import { ensureLabels } from '../install/provision.js';
 
 export interface BoardCommandContext {
   run: GhRunner;
@@ -13,6 +14,12 @@ export interface BoardCommandContext {
 }
 
 const list = (names: string[]): string => names.join(', ');
+
+/** The labels line of `board ensure`. */
+export function formatLabels(created: string[], dryRun: boolean): string {
+  if (created.length === 0) return 'Labels are up to date';
+  return `${dryRun ? 'Would create labels' : 'Created labels'}: ${list(created)}`;
+}
 
 /** Human-readable summary of an `ensureBoard` run. */
 export function formatEnsureResult(result: EnsureBoardResult, dryRun: boolean): string {
@@ -57,7 +64,7 @@ export function registerBoardCommand(
   const board = program.command('board').description('Manage the Projects v2 board');
   board
     .command('ensure')
-    .description('Create the board or add its missing fields, options and views (add-only)')
+    .description('Create the board or add its missing fields, options and views, and the missing labels (add-only)')
     .option('--dry-run', 'only query GitHub and print what would change')
     .option('--json', 'print machine-readable JSON')
     .action(async (options: { dryRun?: boolean; json?: boolean }) => {
@@ -77,7 +84,13 @@ export function registerBoardCommand(
               `set github.project.number: ${project.number} in sdlc.config.yaml before running this again`,
           ),
       });
-      out(options.json ? JSON.stringify({ dryRun, ...result }, null, 2) : formatEnsureResult(result, dryRun));
+      // A task type enabled after the install needs its `type:<id>` label too.
+      const labels = await ensureLabels(run, config, { dryRun });
+      out(
+        options.json
+          ? JSON.stringify({ dryRun, ...result, labelsCreated: labels.created }, null, 2)
+          : `${formatEnsureResult(result, dryRun)}\n${formatLabels(labels.created, dryRun)}`,
+      );
       // A view that failed to create is a failed GitHub write.
       if (result.viewsFailed.length > 0) process.exitCode = 1;
     });

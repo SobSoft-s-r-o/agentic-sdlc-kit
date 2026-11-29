@@ -19,6 +19,7 @@ stack:
   graphify: false
   actions: false
 task_types:
-  enabled: [tooling, analysis, production-data, artifact, spike]
+  enabled: [feature, bugfix, tooling, analysis, production-data, artifact, spike]
   custom: []
-targets: []
+targets:
+  - { name: npm, environment: npm, deploy: { via: release } }

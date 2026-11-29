@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `config suggest` proposes a target with `deploy.via: release` for a workflow that publishes on a tag push or a release (`npm`, `pypi` or `crates` after the registry, else `release`), and keeps `feature` and `bugfix` on (#15). Its note says that tasks wait until a published GitHub Release contains the merge. A publish in a comment or with `--dry-run` does not count.
+- The instruction block says which type ships when a type that ends on a deploy is enabled: work that reaches users is such a type and waits as Awaiting deployment after the merge; `tooling` is for changes that never ship (#15).
+- `sdlc board ensure` also creates the missing `type:<id>` labels, so a task type enabled after the install gets its board options and its label in one step. `sdlc upgrade`, which never touches GitHub, says to run it when it changed files (#15).
+
+### Changed
+
+- INSTALL.md always asks about deploy and release targets (question 5), also when none was detected, and says that a release target needs a published GitHub Release, not a tag. The no-target note of `config suggest` says that every merged task then goes straight to Done (#15).
+
 ## [0.4.0] - 2026-11-29
 
 Free-form owner approvals: decide in your own words, in any language, or with registered `/approve` commands; plus a developer guide.

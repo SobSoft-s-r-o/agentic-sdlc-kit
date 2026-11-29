@@ -10,11 +10,14 @@ Work is tracked with the `sdlc` CLI as GitHub issues on a Projects board, and th
 
 ### Starting work
 - New work request: run `sdlc task new --type <id> --title "<title>" --summary "<one line>"` before any brainstorming, diagnosis or edit. Propose the type; the owner can correct it (`sdlc task set-type`). An existing issue is adopted with `sdlc task new --issue <n> --type <id>`.
+- Work that reaches users (code, a package, an app) is a type that ends on a deploy, such as `feature` or `bugfix`: after the merge it waits as Awaiting deployment until its targets are deployed or released. Use `tooling` only for changes that never ship (CI, repository setup, dev scripts).
 - Status question: answer it (`sdlc status`); create no task.
 - Continuation of tracked work: stay in the same task and issue; never open a second one.
 
 ### Phases and approvals
 Start a phase with `sdlc stage start <issue> <phase>`; publish its result with `sdlc stage publish <issue> <phase> --file <summary.md>`. Types enabled here:
+- `feature` (Feature): intake → brainstorming → planning → implementation → verification → review → delivery. Ends when every declared target has a successful deployment containing the merge commit.
+- `bugfix` (Bug fix): intake → debugging → planning → implementation → verification → review → delivery. Ends when every declared target has a successful deployment containing the merge commit.
 - `tooling` (Tooling): intake → brainstorming → planning → implementation → verification → review → delivery. Ends when the final PR is merged to `main`.
 - `analysis` (Analysis): intake → analysis → delivery. Ends when the owner accepts the published result (`/accept`).
 - `production-data` (Production data): intake → brainstorming → planning → implementation → verification → review → delivery. Ends when the final PR is merged and the owner confirms they ran it (`/ran`). Needs backup and dry-run evidence before review.
@@ -32,7 +35,7 @@ Use the Superpowers skills in this order: `brainstorming` (design, before any co
 
 ### Review and pull requests
 - Branch `task/<issue>-<slug>` (the slug is a few kebab-case words from the title), in the task's worktree; PRs target `main`.
-- The PR body says `Related to #<issue>` (never `Fixes`, `Closes` or `Resolves`: the tracker closes the issue itself) and `Scope: partial` or `Scope: final`. Only a merged final PR, or the owner's `/accept` for a type that ends on acceptance, can end the task.
+- The PR body says `Related to #<issue>` (never `Fixes`, `Closes` or `Resolves`: the tracker closes the issue itself) and `Scope: partial` or `Scope: final`, plus a `Targets:` line with target names. Only a merged final PR, or the owner's `/accept` for a type that ends on acceptance, can end the task.
 - Before handoff run the quality gate and fix every failure:
   - `npm run typecheck`
   - `npm test`
@@ -46,6 +49,9 @@ Use the Superpowers skills in this order: `brainstorming` (design, before any co
 - Never run a script that changes production data; the owner runs it.
 - Never launch another AI CLI or model (claude, codex, gemini, aider, cursor, ollama, ...) as a helper; use only this harness's own subagents.
 - Never `git push --force`, `git worktree prune` or `rm -rf`.
+- After an owner-confirmed deploy, record it with `sdlc deploy record --target <name> --sha <sha>`; that is evidence, not authorization.
+- Targets, as named in `Targets:`:
+  - `npm`: environment `npm`, a GitHub Release.
 
 ### Production data
 A script that changes production data is a `production-data` task. Before review record `sdlc evidence add <issue> --kind backup --ref <link>` (a verified backup) and the same with `--kind dry_run` (the dry-run result, summarised). The PR names the script and how to run it. After the merge the owner runs it, never you, and confirms with `/ran`.
