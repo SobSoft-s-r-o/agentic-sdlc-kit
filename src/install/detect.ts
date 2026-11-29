@@ -82,6 +82,9 @@ const isDeployWorkflow = (workflow: string): boolean => /^deploy/i.test(workflow
  * several workflows goes to the deploy workflow when there is one, else the first. The name is the
  * workflow file name without `deploy-`, else the environment name; a name already taken falls back
  * to the environment name, then gets a number.
+ *
+ * Then one `release` target per release name, from workflows that gave no environment target (those
+ * count through their deployments). Its name and environment get a number when already taken.
  */
 function deriveTargets(
   entries: RepoProbe['workflowEnvironments'],
@@ -123,8 +126,12 @@ function deriveTargets(
     targets.push({ name, environment, deploy: { via: 'actions', workflow } });
   }
 
+  // A workflow that names an environment already counts through its deployments there.
+  const deployWorkflows = new Set(targets.flatMap(t => (t.deploy.via === 'actions' ? [t.deploy.workflow] : [])));
+  const takenEnvironments = new Set(targets.map(t => t.environment));
   const workflowsByRelease = new Map<string, string[]>();
   for (const { workflow, name } of releases) {
+    if (deployWorkflows.has(workflow)) continue;
     const workflows = workflowsByRelease.get(name) ?? [];
     if (!workflows.includes(workflow)) workflows.push(workflow);
     workflowsByRelease.set(name, workflows);
@@ -134,7 +141,10 @@ function deriveTargets(
       notes.push(`release target "${release}" is published by several workflows (${workflows.join(', ')})`);
     }
     const name = freeName([release]);
-    targets.push({ name, environment: name, deploy: { via: 'release' } });
+    let environment = name;
+    for (let n = 2; takenEnvironments.has(environment); n += 1) environment = `${name}-${n}`;
+    takenEnvironments.add(environment);
+    targets.push({ name, environment, deploy: { via: 'release' } });
     notes.push(releaseTargetNote(name));
   }
   return targets;

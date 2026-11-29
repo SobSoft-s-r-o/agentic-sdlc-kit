@@ -155,6 +155,30 @@ describe('detectConfig', () => {
       expect(parsed.targets.map((t: { name: string }) => t.name)).toEqual(['npm', 'npm-2']);
     });
 
+    it('adds no release target for a workflow that already gave an environment target', () => {
+      const { parsed } = detect({
+        workflowEnvironments: [{ workflow: '.github/workflows/publish.yml', environment: 'pypi' }],
+        releaseWorkflows: [{ workflow: '.github/workflows/publish.yml', name: 'pypi' }],
+      });
+      expect(parsed.targets).toEqual([
+        { name: 'pypi', environment: 'pypi', deploy: { via: 'actions', workflow: '.github/workflows/publish.yml' } },
+      ]);
+    });
+
+    it('gives a release target an environment no other target uses, so the config loads', () => {
+      const text = detectConfig(
+        probe({
+          workflowEnvironments: [{ workflow: '.github/workflows/deploy-web.yml', environment: 'npm' }],
+          releaseWorkflows: [NPM_RELEASE],
+        }),
+      ).yaml;
+      const cfg = loadConfigFromString(text);
+      expect(cfg.targets.map(t => [t.name, t.environment])).toEqual([
+        ['web', 'npm'],
+        ['npm', 'npm-2'],
+      ]);
+    });
+
     it('makes one target for several workflows publishing to the same place, and names them', () => {
       const { parsed, notes } = detect({
         releaseWorkflows: [NPM_RELEASE, { workflow: '.github/workflows/publish.yml', name: 'npm' }],
