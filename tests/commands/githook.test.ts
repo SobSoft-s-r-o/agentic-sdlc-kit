@@ -1408,6 +1408,25 @@ describe('git hooks keep the graphify graph current', () => {
     expect(h.graphifyLogs).toEqual([logOf('/work/shop')]);
   });
 
+  it('post-checkout starts nothing for a file checkout (flag 0), whatever the branch, and does not even look for graphify', async () => {
+    for (const branch of ['task/12-fix-login', 'main', 'feature/x', undefined]) {
+      const h = setup({ ...withGraphify, branch, repoRoot: '/work/shop' });
+      h.tracker.seedTask(taskState(12));
+
+      expect(await runGitHook('post-checkout', [PREV, SHA, '0'], h.ctx)).toBe(0);
+      expect(h.graphifyLogs, String(branch)).toEqual([]);
+      expect(h.whichCalls, String(branch)).toEqual([]);
+      expect(h.out, String(branch)).toEqual([]);
+    }
+  });
+
+  it('post-checkout without the checkout flag starts nothing either', async () => {
+    const h = setup({ ...withGraphify, branch: 'task/12-fix-login' });
+
+    expect(await runGitHook('post-checkout', [], h.ctx)).toBe(0);
+    expect(h.graphifyLogs).toEqual([]);
+  });
+
   it('post-checkout starts it also off a task branch, and when the tracker cannot answer', async () => {
     const plain = setup({ ...withGraphify, branch: 'feature/x' });
     expect(await runGitHook('post-checkout', [PREV, SHA, '1'], plain.ctx)).toBe(0);

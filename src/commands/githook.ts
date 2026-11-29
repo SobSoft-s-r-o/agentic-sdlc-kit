@@ -33,7 +33,7 @@ export const RECONCILE_LOG = '.sdlc/cache/reconcile.log';
 /** Where the background `graphify update .` of post-commit, post-merge and post-checkout writes, relative to the repository root. */
 export const GRAPHIFY_LOG = '.sdlc/cache/graphify.log';
 
-/** The hooks that start the graph update: after a commit, a merge or a checkout the tree has changed. */
+/** The hooks that start the graph update: after a commit, a merge or a branch checkout the tree has changed. */
 const GRAPH_HOOKS: ReadonlySet<HookName> = new Set(['post-commit', 'post-merge', 'post-checkout']);
 
 /** The hooks that say nothing about a problem of their own: a commit or a checkout must stay quiet. */
@@ -587,7 +587,8 @@ export async function runGitHook(name: string, args: readonly string[], ctx: Git
     deadline.stop();
   }
   // Also when the hook's own work failed: it never waits and never throws, so it comes before the exit below.
-  if (GRAPH_HOOKS.has(name)) await startGraphifyUpdate(ctx, config);
+  // A file checkout (the third argument is 0) leaves the branch's tree alone: only a branch checkout (1) counts.
+  if (GRAPH_HOOKS.has(name) && (name !== 'post-checkout' || args[2] === '1')) await startGraphifyUpdate(ctx, config);
   if (deadline.abandoned) ctx.exit?.(code);
   return code;
 }
