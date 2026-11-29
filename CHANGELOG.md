@@ -6,8 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-29
+
+Free-form owner approvals: decide in your own words, in any language, or with registered `/approve` commands; plus a developer guide.
+
 ### Added
 
+- A developer guide under `docs/guide` (installation, configuration, task lifecycle, control and safety, CLI reference, FAQ) with screenshots, and a short README (#8).
 - Free-form owner approvals (#11). The owner approves, accepts, confirms a run or cancels in words, in any language. When a decision waits, the prompt hook reminds the agent of each task that waits for the owner (on a task branch only that branch's task, on any other branch the board; it words the decision as the approve of a phase, "the owner's acceptance of the result" or "the owner's confirmation that they ran it") and the agent records a plain yes with `sdlc approve <issue> <action> --from-prompt <key>`, the owner's prompt text on stdin. `--from-prompt` records only the decision the task waits for (`cancel` aside) and names it when it refuses. The kit proves that the text is the owner's latest prompt and later than what it decides; the agent judges the intent, and when it is not sure it asks again with the exact phrase in quotes. The approval has the new source `prompt-judged` (it counts in `observe` and `enforce`), and the issue quotes the first 280 characters of the normalised text.
 - Typed owner commands can name a task (`/approve 11`, `/accept 11`, `/ran 11`, also in an issue or PR comment). A named task is never swapped for another: the hook records on the task the command names, a comment that names another task does not count, and a number that cannot be read (`/approve 11a`) records nothing. Off a task branch the hook takes the one task that waits for a decision; with several waiting it records nothing and the agent asks which one. `/cancel <reason>` never takes a task from the board.
 - `init` and `upgrade` register `/approve`, `/accept`, `/ran` and `/cancel` as Claude Code skills and Gemini CLI commands, so the harness delivers the typed line to the hook instead of answering "Unknown command". In both harnesses the expanded command starts with its command line (`/approve <arguments>`), so the hook reads it as typed.
@@ -95,7 +100,8 @@ First release. It installs an agentic SDLC into any repository: the task lifecyc
 - Secret guard: the pre-commit and pre-push hooks run 76 content rules and 10 file-name rules. Output is masked and the guard fails closed; gitleaks is optional.
 - `sdlc doctor`: preflight and install checks.
 
-[Unreleased]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.1.0...v0.2.0
