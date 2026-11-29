@@ -489,7 +489,7 @@ describe('findLegacyHooks', () => {
     });
 
     expect(found).toEqual({ dir: '.git/hooks', chained: ['pre-commit'], notExecutable: ['post-checkout'] });
-    expect(seen).toEqual(['pre-commit', 'pre-push', 'post-merge', 'post-checkout'].map(name => `/repo/.git/hooks/${name}`));
+    expect(seen).toEqual(['pre-commit', 'post-commit', 'pre-push', 'post-merge', 'post-checkout'].map(name => `/repo/.git/hooks/${name}`));
   });
 
   it('uses an absolute common dir as it is (a linked worktree)', async () => {

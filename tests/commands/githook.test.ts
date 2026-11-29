@@ -11,6 +11,8 @@ import {
   decidePrePush,
   describeCheckout,
   exitAfterFlush,
+  graphifyUpdateArgv,
+  GRAPHIFY_LOG,
   HOOK_NAMES,
   isMissingTaskError,
   isNoTaskError,
@@ -329,6 +331,8 @@ interface Harness {
   err: string[];
   tracker: FakeTracker;
   spawned: string[];
+  /** The log paths `spawnGraphifyUpdate` was called with. */
+  graphifyLogs: string[];
   gitCalls: string[][];
   execCalls: Array<[string, string[]]>;
   whichCalls: string[];
@@ -353,6 +357,8 @@ interface Options {
   git?: (args: string[]) => Awaited<ReturnType<GitRunner>> | Error | undefined;
   /** gitleaks: whether it is on the PATH, and what running it gives. */
   gitleaks?: { present?: boolean; result?: ExecResult | Error };
+  /** graphify: whether it is on the PATH, and what goes wrong when the hook looks for it or starts it. */
+  graphify?: { present?: boolean; whichFails?: Error; spawnFails?: Error };
   readStdinFails?: Error;
   spawnFails?: Error;
   repoRoot?: string;
@@ -379,6 +385,7 @@ function setup(options: Options = {}): Harness {
     err: [],
     tracker,
     spawned: [],
+    graphifyLogs: [],
     gitCalls: [],
     exits: [],
     execCalls: [],
@@ -422,6 +429,10 @@ function setup(options: Options = {}): Harness {
     },
     which: command => {
       harness.whichCalls.push(command);
+      if (command === 'graphify') {
+        if (options.graphify?.whichFails) throw options.graphify.whichFails;
+        return options.graphify?.present ? '/usr/bin/graphify' : undefined;
+      }
       return options.gitleaks?.present ? '/usr/bin/gitleaks' : undefined;
     },
     exec: async (command, args) => {
@@ -433,6 +444,10 @@ function setup(options: Options = {}): Harness {
     spawnReconcile: logPath => {
       if (options.spawnFails) throw options.spawnFails;
       harness.spawned.push(logPath);
+    },
+    spawnGraphifyUpdate: logPath => {
+      if (options.graphify?.spawnFails) throw options.graphify.spawnFails;
+      harness.graphifyLogs.push(logPath);
     },
     out: text => harness.out.push(text),
     err: text => harness.err.push(text),
@@ -1241,13 +1256,15 @@ describe('runGitHook post-checkout', () => {
     expect(h.gitCalls).toEqual([]);
   });
 
-  it.each(['main', 'feature/x', undefined])('on %s: prints nothing and does not read the config', async branch => {
+  // The config is read once, for the graphify decision of the hook; the status line itself never needs it off a task branch.
+  it.each(['main', 'feature/x', undefined])('on %s: prints nothing and asks the tracker nothing', async branch => {
     const h = setup({ branch });
 
     expect(await runGitHook('post-checkout', [PREV, SHA, '1'], h.ctx)).toBe(0);
     expect(h.out).toEqual([]);
     expect(h.err).toEqual([]);
-    expect(h.configLoads).toBe(0);
+    expect(h.trackerBuilds).toBe(0);
+    expect(h.configLoads).toBe(1);
   });
 
   it('prints nothing when the task is not tracked, the tracker fails or the config is broken', async () => {
@@ -1275,9 +1292,167 @@ describe('runGitHook post-checkout', () => {
   });
 });
 
+describe('git hooks keep the graphify graph current', () => {
+  const PREV = 'b'.repeat(40);
+  const withGraphify: Options = { graphify: { present: true } };
+  const off: Config = { ...observe, stack: { ...observe.stack, graphify: false } };
+  const logOf = (root: string): string => join(root, '.sdlc', 'cache', 'graphify.log');
+
+  it('post-commit starts graphify update when graphify is on and installed', async () => {
+    const h = setup({ ...withGraphify, branch: 'task/12-fix-login', repoRoot: '/work/shop' });
+
+    expect(await runGitHook('post-commit', [], h.ctx)).toBe(0);
+    expect(h.graphifyLogs).toEqual([logOf('/work/shop')]);
+    expect(GRAPHIFY_LOG).toBe('.sdlc/cache/graphify.log');
+    expect(h.whichCalls).toEqual(['graphify']);
+    expect(h.out).toEqual([]);
+    expect(h.err).toEqual([]);
+  });
+
+  it('post-commit does nothing else: no git, no tracker, no reconcile, not even on the default branch', async () => {
+    const h = setup({ ...withGraphify, branch: 'main' });
+
+    expect(await runGitHook('post-commit', [], h.ctx)).toBe(0);
+    expect(h.gitCalls).toEqual([]);
+    expect(h.trackerBuilds).toBe(0);
+    expect(h.spawned).toEqual([]);
+    expect(h.graphifyLogs).toHaveLength(1);
+    expect(h.out).toEqual([]);
+  });
+
+  it('does not start it when stack.graphify is off, and does not even look for graphify', async () => {
+    for (const name of ['post-commit', 'post-merge', 'post-checkout']) {
+      const h = setup({ ...withGraphify, cfg: off, branch: 'task/12-fix-login' });
+      h.tracker.seedTask(taskState(12));
+
+      expect(await runGitHook(name, [PREV, SHA, '1'], h.ctx)).toBe(0);
+      expect(h.graphifyLogs, name).toEqual([]);
+      expect(h.whichCalls, name).toEqual([]);
+    }
+  });
+
+  it('does not start it when graphify is not on the PATH', async () => {
+    for (const name of ['post-commit', 'post-merge', 'post-checkout']) {
+      const h = setup({ graphify: { present: false }, branch: 'task/12-fix-login' });
+      h.tracker.seedTask(taskState(12));
+
+      expect(await runGitHook(name, [PREV, SHA, '1'], h.ctx)).toBe(0);
+      expect(h.graphifyLogs, name).toEqual([]);
+      expect(h.whichCalls, name).toEqual(['graphify']);
+      expect(h.err, name).toEqual([]);
+    }
+  });
+
+  it('does not start it without a way to look for graphify', async () => {
+    const h = setup({ ...withGraphify });
+    delete h.ctx.which;
+
+    expect(await runGitHook('post-commit', [], h.ctx)).toBe(0);
+    expect(h.graphifyLogs).toEqual([]);
+  });
+
+  it('stays silent and exits 0 when the config cannot be read (post-commit, post-checkout)', async () => {
+    for (const [name, args] of [['post-commit', []], ['post-checkout', [PREV, SHA, '1']]] as const) {
+      const h = setup({ ...withGraphify, branch: 'task/12-fix-login', configError: new ConfigError('Cannot read config file /repo/sdlc.config.yaml: ENOENT') });
+
+      expect(await runGitHook(name, [...args], h.ctx)).toBe(0);
+      expect(h.err, name).toEqual([]);
+      expect(h.out, name).toEqual([]);
+      expect(h.graphifyLogs, name).toEqual([]);
+      expect(h.whichCalls, name).toEqual([]);
+    }
+  });
+
+  it('post-merge keeps its own warning for a config that cannot be read, and starts nothing', async () => {
+    const h = setup({ ...withGraphify, branch: 'main', configError: new Error('boom') });
+
+    expect(await runGitHook('post-merge', [], h.ctx)).toBe(0);
+    expect(h.graphifyLogs).toEqual([]);
+    expect(h.err).toEqual(['sdlc: warning: could not load the config (boom); git hook post-merge skipped']);
+  });
+
+  it('post-merge starts graphify update on any branch, next to the reconcile on the default branch', async () => {
+    const onTask = setup({ ...withGraphify, branch: 'task/12-fix-login', repoRoot: '/work/shop' });
+    expect(await runGitHook('post-merge', ['0'], onTask.ctx)).toBe(0);
+    expect(onTask.graphifyLogs).toEqual([logOf('/work/shop')]);
+    expect(onTask.spawned).toEqual([]);
+    expect(onTask.out).toEqual([]);
+
+    const onMain = setup({ ...withGraphify, branch: 'main', repoRoot: '/work/shop' });
+    expect(await runGitHook('post-merge', ['0'], onMain.ctx)).toBe(0);
+    expect(onMain.spawned).toEqual([join('/work/shop', '.sdlc', 'cache', 'reconcile.log')]);
+    expect(onMain.graphifyLogs).toEqual([logOf('/work/shop')]);
+  });
+
+  it('post-merge on a detached HEAD still starts graphify update', async () => {
+    const h = setup({ ...withGraphify, branch: undefined });
+
+    expect(await runGitHook('post-merge', ['0'], h.ctx)).toBe(0);
+    expect(h.graphifyLogs).toHaveLength(1);
+    expect(h.spawned).toEqual([]);
+  });
+
+  it('post-merge still starts it when the reconcile cannot start', async () => {
+    const h = setup({ ...withGraphify, branch: 'main', spawnFails: new Error('EACCES: log') });
+
+    expect(await runGitHook('post-merge', [], h.ctx)).toBe(0);
+    expect(h.graphifyLogs).toHaveLength(1);
+  });
+
+  it('post-checkout starts graphify update next to its status line', async () => {
+    const h = setup({ ...withGraphify, branch: 'task/12-fix-login', cfg: enforce, repoRoot: '/work/shop' });
+    h.tracker.seedTask(taskState(12, { phase: 'planning', nextStep: 'Write the plan' }));
+
+    expect(await runGitHook('post-checkout', [PREV, SHA, '1'], h.ctx)).toBe(0);
+    expect(h.out).toEqual(['task #12: In progress · Planning · next: Write the plan']);
+    expect(h.graphifyLogs).toEqual([logOf('/work/shop')]);
+  });
+
+  it('post-checkout starts it also off a task branch, and when the tracker cannot answer', async () => {
+    const plain = setup({ ...withGraphify, branch: 'feature/x' });
+    expect(await runGitHook('post-checkout', [PREV, SHA, '1'], plain.ctx)).toBe(0);
+    expect(plain.graphifyLogs).toHaveLength(1);
+
+    const offline = setup({ ...withGraphify, branch: 'task/12-fix-login' });
+    offline.tracker.getTask = async () => {
+      throw new Error('network is unreachable');
+    };
+    expect(await runGitHook('post-checkout', [PREV, SHA, '1'], offline.ctx)).toBe(0);
+    expect(offline.graphifyLogs).toHaveLength(1);
+    expect(offline.err).toEqual([]);
+  });
+
+  it.each(['post-commit', 'post-merge', 'post-checkout'])('%s swallows a graphify that cannot be started, silently, and exits 0', async name => {
+    for (const graphify of [
+      { present: true, spawnFails: new Error('EACCES: log') },
+      { present: true, whichFails: new Error('PATH is broken') },
+    ]) {
+      const h = setup({ graphify, branch: 'task/12-fix-login' });
+      h.tracker.seedTask(taskState(12));
+
+      expect(await runGitHook(name, [PREV, SHA, '1'], h.ctx)).toBe(0);
+      expect(h.graphifyLogs).toEqual([]);
+      expect(h.err.filter(line => /graphify|EACCES|PATH/.test(line))).toEqual([]);
+    }
+  });
+
+  it.each(['post-commit', 'post-merge', 'post-checkout'])('%s swallows a start that fails later, as a rejected promise', async name => {
+    const h = setup({ ...withGraphify, branch: 'task/12-fix-login' });
+    h.tracker.seedTask(taskState(12));
+    h.ctx.spawnGraphifyUpdate = () => Promise.reject(new Error('EACCES: log'));
+
+    expect(await runGitHook(name, [PREV, SHA, '1'], h.ctx)).toBe(0);
+    expect(h.err.filter(line => /EACCES/.test(line))).toEqual([]);
+  });
+
+  it('runs graphify update . as a program with arguments, never through a shell', () => {
+    expect(graphifyUpdateArgv()).toEqual({ command: 'graphify', args: ['update', '.'] });
+  });
+});
+
 describe('runGitHook in general', () => {
-  it('knows the four hooks', () => {
-    expect([...HOOK_NAMES]).toEqual(['pre-commit', 'pre-push', 'post-merge', 'post-checkout']);
+  it('knows the five hooks', () => {
+    expect([...HOOK_NAMES]).toEqual(['pre-commit', 'post-commit', 'pre-push', 'post-merge', 'post-checkout']);
   });
 
   it('ignores an unknown hook name with a warning, so a newer script never blocks git', async () => {

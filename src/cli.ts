@@ -13,6 +13,7 @@ import { registerDoctorCommand, type DoctorContext } from './commands/doctor.js'
 import { registerEvidenceCommand } from './commands/evidence.js';
 import {
   exitAfterFlush,
+  graphifyUpdateArgv,
   readAllStdin,
   registerGitHookCommand,
   spawnDetachedLogged,
@@ -311,6 +312,11 @@ export function buildProgram(deps: CliDeps = {}): Command {
           if (entry === undefined) throw new Error('cannot tell which program is running');
           const config = configOption === undefined ? [] : ['--config', resolve(cwd, configOption)];
           spawnDetachedLogged({ command: process.execPath, args: [entry, ...config, 'reconcile'], cwd: repoRoot, logPath });
+        },
+        spawnGraphifyUpdate: logPath => {
+          // A program and its arguments, never a shell; the hook has already found graphify on the PATH.
+          const { command, args } = graphifyUpdateArgv();
+          spawnDetachedLogged({ command: findOnPath(command, process.env) ?? command, args, cwd: repoRoot, logPath });
         },
         out,
         err,

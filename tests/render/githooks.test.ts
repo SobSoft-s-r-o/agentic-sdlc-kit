@@ -8,7 +8,7 @@ import { HOOKS_PATH } from '../../src/install/provision.js';
 import { renderGitHooks } from '../../src/render/github.js';
 import { expectGolden } from '../support/golden.js';
 
-const NAMES = ['pre-commit', 'pre-push', 'post-merge', 'post-checkout'] as const;
+const NAMES = ['pre-commit', 'post-commit', 'pre-push', 'post-merge', 'post-checkout'] as const;
 
 const changes = (): FileChange[] =>
   renderGitHooks().map((change: Change) => {
@@ -61,7 +61,15 @@ function runHook(name: string, args: string[], bins: string[], input = '') {
 }
 
 describe('renderGitHooks', () => {
-  it('creates the four hooks as executable whole files under .sdlc/githooks', () => {
+  it('post-commit runs sdlc githook post-commit and carries no secret guard', () => {
+    const { content } = scriptOf('post-commit');
+
+    expect(content).toContain('\n  sdlc githook post-commit "$@"\n');
+    expect(content).toContain('agentic-sdlc-kit git hook post-commit skipped (install: see INSTALL.md)"');
+    expect(content).not.toContain('the secret guard is NOT active');
+  });
+
+  it('renders five git hooks including post-commit, as executable whole files under .sdlc/githooks', () => {
     expect(renderGitHooks().map(change => [change.kind, change.path, (change as FileChange).mode])).toEqual(
       NAMES.map(name => ['file', `.sdlc/githooks/${name}`, 0o755]),
     );

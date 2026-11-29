@@ -42,7 +42,7 @@ const ROLES = [
 const SKILLS = ['sdlc-delivery', 'sdlc-orientation', 'sdlc-task-tracking'];
 /** The owner commands: skills of Claude Code, with the three kit skills. */
 const OWNER_COMMANDS = ['accept', 'approve', 'cancel', 'ran'];
-const GITHOOKS = ['post-checkout', 'post-merge', 'pre-commit', 'pre-push'].map(name => `.sdlc/githooks/${name}`);
+const GITHOOKS = ['post-checkout', 'post-commit', 'post-merge', 'pre-commit', 'pre-push'].map(name => `.sdlc/githooks/${name}`);
 
 /** Every file `sdlc init` creates for CONFIG in an empty repository, sorted. */
 const INIT_PATHS = [
