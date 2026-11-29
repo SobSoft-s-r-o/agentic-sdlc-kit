@@ -43,6 +43,8 @@ import { execProgram, findOnPath } from './secrets/gitleaks.js';
 import { packageVersion } from './version.js';
 
 const CONFIG_FILE = 'sdlc.config.yaml';
+/** A plugin install fetches from the network and the first graph reads the whole repository: far more than the 2 minutes of a lookup. */
+const STACK_EXEC_TIMEOUT_MS = 10 * 60 * 1000;
 
 export interface CliDeps {
   /** Builds the context of the commands that run through `runCommand`; defaults to config + `gh`. */
@@ -253,6 +255,11 @@ export function buildProgram(deps: CliDeps = {}): Command {
         fs: nodeRepoFs(root),
         git: createGitRunner(root),
         gh: defaultGhRunner,
+        // The only place a real installer is wired; `init` uses it unless `--dry-run` or `--skip-stack-install`.
+        stack: {
+          which: async command => findOnPath(command, process.env) !== undefined,
+          exec: execProgram(root, STACK_EXEC_TIMEOUT_MS),
+        },
         loadConfig: () => loadConfig(configPath),
         out,
         err,

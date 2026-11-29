@@ -19,16 +19,23 @@ import {
 import { MANIFEST_PATH, entryDiskHash, readManifest, type ManifestEntry } from '../install/manifest.js';
 import { HOOKS_PATH, findLegacyHooks, setHooksPath, type GitRunner, type HookProbe } from '../install/provision.js';
 import type { RepoFs } from '../install/repoFs.js';
+import { stackCommands as stackCommandsOf } from '../install/stack.js';
+import type { StackRunner } from '../install/stackInstall.js';
 import { renderAll } from '../render/plan.js';
 import { packageVersion } from '../version.js';
 import { errorAsJson, formatCliError } from './errors.js';
 
-/** What `init`, `upgrade` and `uninstall` need. Only `init` uses `gh`; only `uninstall` can do without the config. */
+/** What `init`, `upgrade` and `uninstall` need. Only `init` uses `gh` and `stack`; only `uninstall` can do without the config. */
 export interface InstallContext {
   /** The repository the files are written to. */
   fs: RepoFs;
   git: GitRunner;
   gh: GhRunner;
+  /**
+   * Installs Superpowers and graphify for `init`. Without it `init` runs nothing and lists the
+   * commands for the owner; only the real context factory sets it, so no test runs an installer.
+   */
+  stack?: StackRunner;
   /** Looks at the repository's own hook files (`.git/hooks/<name>`); defaults to the real file system. */
   hookProbe?: HookProbe;
   /** Reads and validates the config; throws when it cannot. Called by `init` and `upgrade`, as their first step. */
@@ -193,20 +200,21 @@ export function installFiles(
   cfg: Config,
   report: Reporter,
   options: { dryRun: boolean; overwriteModified: boolean; removeObsolete: boolean; showKit: boolean },
-): { userCommands: string[]; notes: string[]; status: StepStatus } {
+): { userCommands: string[]; stackCommands: string[]; notes: string[]; status: StepStatus } {
   try {
     const manifest = readManifest(ctx.fs);
-    const { changes, userCommands, notes } = renderAll(cfg, ctx.fs);
+    const { changes, userCommands, stackCommands, notes } = renderAll(cfg, ctx.fs);
     const plan = planApply(changes, ctx.fs, manifest, { overwriteModified: options.overwriteModified });
     const status = reportPlan(report, 'files', plan, ctx.fs, {
       dryRun: options.dryRun,
       removeObsolete: options.removeObsolete,
       ...(options.showKit ? { leading: [`kit ${manifest?.kit ?? 'none'} → ${packageVersion()}`] } : {}),
     });
-    return { userCommands, notes, status };
+    return { userCommands, stackCommands, notes, status };
   } catch (error) {
     report.step('files', 'failed', lines(formatCliError(error)));
-    return { userCommands: [], notes: [], status: 'failed' };
+    // The stack does not depend on the files: its commands are still known.
+    return { userCommands: [], stackCommands: stackCommandsOf(cfg), notes: [], status: 'failed' };
   }
 }
 
