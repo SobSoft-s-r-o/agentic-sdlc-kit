@@ -2126,7 +2126,19 @@ describe('runHook prompt: the waiting task off a task branch', () => {
     expect((await stateOf(12)).stages.planning?.approval).toBeUndefined();
   });
 
-  it.each(['/approve 11a', '/approve #0', '/approve 0', '/accept #x', '/ran 11, done'])(
+  it('records the task the command names when punctuation is stuck to the number, not the task of the branch', async () => {
+    taskBranch('task/12-x');
+    tracker.seedTask(publishedPlan(12));
+    tracker.seedTask(publishedPlan(11));
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('/approve 11.') });
+
+    expect(contextLines(result.stdout)).toEqual(["sdlc: recorded the owner's approve for #11 (planning) from this prompt."]);
+    expect((await stateOf(11)).stages.planning?.approval).toMatchObject({ source: 'prompt' });
+    expect((await stateOf(12)).stages.planning?.approval).toBeUndefined();
+  });
+
+  it.each(['/approve 11a', '/approve #0', '/approve 0', '/accept #x', '/ran 11.5'])(
     'records nothing for %s, whose task number cannot be read, and never falls back to the task of the branch',
     async prompt => {
       taskBranch('task/12-x');

@@ -158,7 +158,8 @@ function runTracker(inner: Tracker, dryRun: boolean): Tracker {
  *    (for the phase the task is paused in, waiting on the owner), `accepted`, `confirmed_ran` or
  *    `cancelled`, checked by `validateCommentApproval` like `sdlc approve`. A comment already
  *    recorded as an approval is skipped silently; any other command that does not count (including
- *    one on a PR that links more than this task) is an `ignored_approval` saying why;
+ *    one that names another task or a number that cannot be read, and one on a PR that links more
+ *    than this task) is an `ignored_approval` saying why;
  * 3b. each PR linking the task gets the `sdlc:partial` label when its body says `Scope: partial`
  *    and loses it otherwise (`pr_label`; a PR that links several tasks is labelled once); a
  *    failed label write is an `error` and the other steps still run;
