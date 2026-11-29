@@ -21,6 +21,12 @@ Superpowers and graphify become required parts of the kit: the install explains 
 - README has a section, "Why Superpowers and graphify". The guide says where each tool is used in the phases, and the instruction block tells the agent that the git hooks update the graph and to query it before grepping (#24).
 - The kit's own configuration no longer sets `stack.graphify: false`; `graphify-out/` joins its managed `.gitignore` block (#24).
 
+### Upgrading from 0.4.1
+
+- An unset `stack.superpowers` or `stack.graphify` key now means `init` installs the tool (it used to mean nothing was installed). If the owner has not confirmed the tools, set the keys to `false` in `sdlc.config.yaml`, or pass `--skip-stack-install`, before you run `init` again.
+- After the package bump, the `post-merge` and `post-checkout` hooks already in the repository start graphify in the background when it is installed and its key is on: their scripts call `sdlc githook`, which now does this. `sdlc upgrade` adds the new `post-commit` hook, the `graphify-out/` line in the managed `.gitignore` block and the graphify section of the instruction block.
+- A `false` key and a missing `graphify-out/graph.json` are now `doctor` warnings. They never fail.
+
 ## [0.4.1] - 2026-11-29
 
 Merged work waits for its release: release targets from the install on, `board ensure` adds missing labels, and the release workflow creates the GitHub release.
