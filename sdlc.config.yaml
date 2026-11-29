@@ -4,7 +4,7 @@ version: 1
 harnesses: [claude]
 mode: observe
 # the kit version the generated commands run; must be published on npm. "sdlc doctor" checks it.
-kit_ref: v0.4.0
+kit_ref: v0.4.1
 github:
   repo: SobSoft-s-r-o/agentic-sdlc-kit
   default_branch: main

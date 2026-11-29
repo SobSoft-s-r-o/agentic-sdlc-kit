@@ -2706,8 +2706,9 @@ describe('worktrees.orphans', () => {
         settled = true;
       });
       // The deadline starts when the lookup does, after real file reads: advance until the run is over, yielding to
-      // real I/O between steps (setImmediate is not faked) so a slow runner cannot use up the steps before the reads end.
-      for (let step = 0; step < 400 && !settled; step += 1) {
+      // real I/O between steps (setImmediate is not faked). No step limit: on a loaded runner the reads can outlast any
+      // fixed number of steps, and the test's own timeout still catches a run that never ends.
+      while (!settled) {
         await vi.advanceTimersByTimeAsync(1_000);
         await new Promise<void>((resolve) => setImmediate(resolve));
       }
