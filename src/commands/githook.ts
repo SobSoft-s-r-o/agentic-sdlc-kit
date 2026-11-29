@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Command } from 'commander';
 import type { Config } from '../config/schema.js';
@@ -32,6 +32,9 @@ export const RECONCILE_LOG = '.sdlc/cache/reconcile.log';
 
 /** Where the background `graphify update .` of post-commit, post-merge and post-checkout writes, relative to the repository root. */
 export const GRAPHIFY_LOG = '.sdlc/cache/graphify.log';
+
+/** The graphify log is started afresh when it is over this size, so it cannot grow for ever. */
+export const GRAPHIFY_LOG_MAX_BYTES = 1024 * 1024;
 
 /**
  * Where the pid of the running `graphify update .` is kept, relative to the repository root, so that
@@ -636,23 +639,37 @@ export async function runGitHook(name: string, args: readonly string[], ctx: Git
 
 // -- real I/O ------------------------------------------------------------------------------------------
 
+/** Whether the file at `path` is bigger than `maxBytes`; false when it is not there or cannot be looked at. */
+function overSize(path: string, maxBytes: number): boolean {
+  try {
+    return statSync(path).size > maxBytes;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Starts `command` detached in `cwd`, with stdout and stderr appended to `logPath` (its directory is
- * created), and does not wait for it. A command that cannot start is written to the log. Gives the
- * pid of the child, `undefined` when it has none (it could not start).
+ * created; with `maxLogBytes`, a log that is already bigger is started afresh instead), and does not
+ * wait for it. A command that cannot start is written to the log. Gives the pid of the child,
+ * `undefined` when it has none (it could not start).
  */
 export function spawnDetachedLogged(options: {
   command: string;
   args: readonly string[];
   cwd: string;
   logPath: string;
+  maxLogBytes?: number;
 }): number | undefined {
   mkdirSync(dirname(options.logPath), { recursive: true });
-  const log = openSync(options.logPath, 'a');
+  const truncate = options.maxLogBytes !== undefined && overSize(options.logPath, options.maxLogBytes);
+  const log = openSync(options.logPath, truncate ? 'w' : 'a');
   try {
     const child = spawn(options.command, [...options.args], {
       cwd: options.cwd,
       detached: true,
+      // No console window flashing up on Windows; the other platforms ignore it.
+      windowsHide: true,
       stdio: ['ignore', log, log],
     });
     child.on('error', error => {

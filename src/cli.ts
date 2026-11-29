@@ -13,6 +13,7 @@ import { registerDoctorCommand, type DoctorContext } from './commands/doctor.js'
 import { registerEvidenceCommand } from './commands/evidence.js';
 import {
   exitAfterFlush,
+  GRAPHIFY_LOG_MAX_BYTES,
   graphifyUpdateArgv,
   nodeGraphifyLock,
   readAllStdin,
@@ -318,7 +319,13 @@ export function buildProgram(deps: CliDeps = {}): Command {
         spawnGraphifyUpdate: logPath => {
           // A program and its arguments, never a shell; the hook has already found graphify on the PATH.
           const { command, args } = graphifyUpdateArgv();
-          return spawnDetachedLogged({ command: findOnPath(command, process.env) ?? command, args, cwd: repoRoot, logPath });
+          return spawnDetachedLogged({
+            command: findOnPath(command, process.env) ?? command,
+            args,
+            cwd: repoRoot,
+            logPath,
+            maxLogBytes: GRAPHIFY_LOG_MAX_BYTES,
+          });
         },
         graphifyLock: nodeGraphifyLock,
         out,

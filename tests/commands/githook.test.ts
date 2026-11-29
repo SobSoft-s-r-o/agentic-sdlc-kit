@@ -14,6 +14,7 @@ import {
   graphifyUpdateArgv,
   GRAPHIFY_LOCK,
   GRAPHIFY_LOG,
+  GRAPHIFY_LOG_MAX_BYTES,
   HOOK_NAMES,
   isMissingTaskError,
   isNoTaskError,
@@ -1664,6 +1665,49 @@ describe('spawnDetachedLogged', () => {
     spawnDetachedLogged({ command: process.execPath, args: ['-e', 'console.log("later run")'], cwd: dir, logPath });
 
     expect(await logWith(logPath, 'later run')).toBe('earlier run\nlater run\n');
+  });
+
+  describe('maxLogBytes', () => {
+    const seed = (logPath: string, text: string): void => {
+      mkdirSync(dirname(logPath), { recursive: true });
+      writeFileSync(logPath, text);
+    };
+
+    it('starts the log afresh when it is over the limit', async () => {
+      const logPath = join(dir, '.sdlc', 'cache', 'graphify.log');
+      seed(logPath, 'x'.repeat(50));
+
+      spawnDetachedLogged({ command: process.execPath, args: ['-e', 'console.log("new run")'], cwd: dir, logPath, maxLogBytes: 10 });
+
+      expect(await logWith(logPath, 'new run')).toBe('new run\n');
+    });
+
+    it('appends while the log is at or under the limit', async () => {
+      const atLimit = join(dir, 'at.log');
+      seed(atLimit, 'x'.repeat(10));
+      spawnDetachedLogged({ command: process.execPath, args: ['-e', 'console.log("new run")'], cwd: dir, logPath: atLimit, maxLogBytes: 10 });
+      expect(await logWith(atLimit, 'new run')).toBe(`${'x'.repeat(10)}new run\n`);
+
+      const under = join(dir, 'under.log');
+      seed(under, 'earlier\n');
+      spawnDetachedLogged({ command: process.execPath, args: ['-e', 'console.log("new run")'], cwd: dir, logPath: under, maxLogBytes: 10 });
+      expect(await logWith(under, 'new run')).toBe('earlier\nnew run\n');
+    });
+
+    it('never truncates without a limit, and a log that is not there yet is simply created', async () => {
+      const unlimited = join(dir, 'unlimited.log');
+      seed(unlimited, 'x'.repeat(5000));
+      spawnDetachedLogged({ command: process.execPath, args: ['-e', 'console.log("new run")'], cwd: dir, logPath: unlimited });
+      expect((await logWith(unlimited, 'new run')).length).toBe(5000 + 'new run\n'.length);
+
+      const fresh = join(dir, 'fresh.log');
+      spawnDetachedLogged({ command: process.execPath, args: ['-e', 'console.log("new run")'], cwd: dir, logPath: fresh, maxLogBytes: 10 });
+      expect(await logWith(fresh, 'new run')).toBe('new run\n');
+    });
+
+    it('is 1 MB for the graphify log', () => {
+      expect(GRAPHIFY_LOG_MAX_BYTES).toBe(1024 * 1024);
+    });
   });
 
   it('runs in the given directory', async () => {
