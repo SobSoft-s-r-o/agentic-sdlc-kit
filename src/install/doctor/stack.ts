@@ -1,12 +1,17 @@
 import type { Config } from '../../config/schema.js';
 import type { HookHarness } from '../../hooks/types.js';
 import { mcpEnvVars } from '../../render/mcp.js';
-import { mcpListArgs, mcpNames, superpowersInstall, superpowersInstalled, superpowersListArgs, graphifyInstall } from '../stack.js';
+import { mcpListArgs, mcpNames, superpowersInstall, superpowersInstalled, superpowersListArgs, graphifyInstall, GRAPHIFY_UPDATE, STACK_WHY } from '../stack.js';
 import { hookEnvironment } from './files.js';
 import type { WorktreeList } from './local.js';
 import { describeError, printable, ok, warn, failure, cliHarnesses, type Check, type DoctorEnv } from './types.js';
 
 /** The MCP token and the harness CLIs: MCP servers, Superpowers and graphify. */
+
+/** What the doctor says about a stack tool whose key is off: a warning, so that a refusal stays visible. */
+function turnedOff(id: string, tool: keyof typeof STACK_WHY): Check {
+  return warn(id, `turned off; the kit relies on it: ${STACK_WHY[tool]}`, `set stack.${tool}: true in sdlc.config.yaml and run sdlc init`);
+}
 
 /** Names only: whether each variable the configured MCP servers read is set, never what it holds. */
 export function checkMcpToken(env: DoctorEnv, cfg: Config): Check {
@@ -90,7 +95,7 @@ async function repositoryRoots(env: DoctorEnv, worktrees: () => Promise<Worktree
  */
 export async function checkSuperpowers(env: DoctorEnv, cfg: Config, worktrees: () => Promise<WorktreeList>): Promise<Check> {
   const id = 'stack.superpowers';
-  if (!cfg.stack.superpowers) return ok(id, 'stack.superpowers is off; skipped');
+  if (!cfg.stack.superpowers) return turnedOff(id, 'superpowers');
   const harnesses = cliHarnesses(cfg);
   if (harnesses.length === 0) return ok(id, 'no configured harness has plugins; skipped');
 
@@ -125,10 +130,31 @@ export async function checkSuperpowers(env: DoctorEnv, cfg: Config, worktrees: (
   return ok(id, [...(installed.length > 0 ? [`superpowers is installed for ${installed.join(', ')}`] : []), ...notes].join('; '));
 }
 
-/** graphify on the PATH and answering `--version`; the fix is what `sdlc init` lists to install it. */
+const GRAPH_DIR = 'graphify-out';
+/** The graph `graphify update .` builds, relative to the repository root. */
+const GRAPH_FILE = `${GRAPH_DIR}/graph.json`;
+
+/**
+ * Whether the graph file is there, from a listing of the directory: it can be megabytes and is never
+ * read. A directory that cannot be listed (a link out of the repository) counts as no graph, so this
+ * check warns and never fails.
+ */
+function hasGraph(env: DoctorEnv): boolean {
+  try {
+    return env.fs.list(GRAPH_DIR, 1).includes(GRAPH_FILE);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * graphify on the PATH and answering `--version`, with a graph built for this checkout; the fix is
+ * what `sdlc init` lists to install it, or `graphify update .` to build the graph (a fresh clone or
+ * worktree has none: `graphify-out/` is not committed).
+ */
 export async function checkGraphify(env: DoctorEnv, cfg: Config): Promise<Check> {
   const id = 'stack.graphify';
-  if (!cfg.stack.graphify) return ok(id, 'stack.graphify is off; skipped');
+  if (!cfg.stack.graphify) return turnedOff(id, 'graphify');
   const fix = graphifyInstall(cfg.harnesses).join(' && ');
   if (!(await env.which('graphify'))) return warn(id, 'graphify is not installed (not on the PATH)', fix);
   let result: Awaited<ReturnType<DoctorEnv['exec']>>;
@@ -139,5 +165,9 @@ export async function checkGraphify(env: DoctorEnv, cfg: Config): Promise<Check>
   }
   if (result.code !== 0) return warn(id, `graphify --version ${failure(result.code, result.stderr)}`, fix);
   const version = /\d+\.\d+(?:\.\d+)*\S*/.exec(result.stdout)?.[0];
-  return ok(id, version === undefined ? 'graphify is installed' : `graphify ${printable(version)}`);
+  const shown = version === undefined ? 'graphify' : `graphify ${printable(version)}`;
+  if (!hasGraph(env)) {
+    return warn(id, `${shown} is installed, but there is no graph (${GRAPH_FILE})`, GRAPHIFY_UPDATE);
+  }
+  return ok(id, version === undefined ? 'graphify is installed' : shown);
 }
