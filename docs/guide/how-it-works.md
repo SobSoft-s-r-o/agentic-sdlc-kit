@@ -19,7 +19,7 @@ flowchart LR
     D["Deployments"]
   end
   HH -->|reads task, records gaps| CLI
-  G["Git hooks<br/>pre-commit · pre-push · post-merge · post-checkout"] -->|secret guard, branch rules, reconcile| CLI
+  G["Git hooks<br/>pre-commit · post-commit · pre-push · post-merge · post-checkout"] -->|secret guard, branch rules, reconcile, graph update| CLI
   W["Reconcile workflow (GitHub Actions)"] -->|merges, comments, deployments| GH
   C[(sdlc.config.yaml)] --> CLI
 ```
@@ -58,9 +58,12 @@ The state is the source of truth. The board is a view of it, which `sdlc` update
 | Hook | What it does |
 |---|---|
 | `pre-commit` | The **secret guard** scans staged lines and file names, and blocks in every mode. In `enforce` it also refuses commits on the default branch. |
+| `post-commit` | Starts `graphify update .` in the background, so the graph includes the commit (see below). It does nothing else. |
 | `pre-push` | Scans the pushed commits for secrets, which catches a `--no-verify` commit. In `enforce` it refuses pushes to the default branch and pushes of a `task/<n>-…` branch whose task is not tracked. |
-| `post-merge` | After a merge on the default branch, starts `sdlc reconcile` in the background (log: `.sdlc/cache/reconcile.log`). |
-| `post-checkout` | Prints the task of the branch you switched to, for example `task #12: In progress · Planning · next: Write the plan`. |
+| `post-merge` | After a merge on the default branch, starts `sdlc reconcile` in the background (log: `.sdlc/cache/reconcile.log`). After any merge it also starts the graph update. |
+| `post-checkout` | Prints the task of the branch you switched to, for example `task #12: In progress · Planning · next: Write the plan`. After a branch checkout (not a file checkout) it also starts the graph update. |
+
+The graph update runs only when `stack.graphify` is on and graphify is on the PATH. It starts detached, never makes git wait, and writes to `.sdlc/cache/graphify.log`. Nothing it does can block or fail a commit, a merge or a checkout.
 
 `core.hooksPath` is local git config, so every clone sets it once. Hooks that were already in `.git/hooks` keep running: the kit's hook calls them after its own step.
 
@@ -90,6 +93,23 @@ If GitHub cannot be reached, these commands are queued in `.sdlc/cache/outbox.js
 
 ## Roles and the Superpowers route
 
-The generated instructions give the agent a set of roles, rendered as subagents for harnesses that have them. The roles are analyst, architect, developer, tester, reviewer, final reviewer, security reviewer, diagnostician, release manager, docs writer and scout. Each has a model tier: `deep`, `standard` or `fast`. With `stack.superpowers` on, the instructions also name the [Superpowers](https://github.com/obra/superpowers) skills to use at each phase: brainstorming, writing plans, systematic debugging, subagent-driven development, code review, and verification before completion. The outcome of each skill is published as the phase result.
+The generated instructions give the agent a set of roles, rendered as subagents for harnesses that have them. The roles are analyst, architect, developer, tester, reviewer, final reviewer, security reviewer, diagnostician, release manager, docs writer and scout. Each has a model tier: `deep`, `standard` or `fast`. With `stack.superpowers` on, the instructions also name a [Superpowers](https://github.com/obra/superpowers) skill for each phase: see [Superpowers and graphify](#superpowers-and-graphify).
+
+## Superpowers and graphify
+
+The kit installs two tools for the agent and relies on both. `sdlc init` installs them when you confirm, and `sdlc doctor` warns when one is missing or turned off (`stack.superpowers`, `stack.graphify`).
+
+**Superpowers** gives the agent the discipline the phases expect: a design before code, a written plan, test-driven development, systematic debugging and review. The instructions name the skill for each phase, and the outcome of each skill is published as the phase result:
+
+| Phase | Superpowers skill |
+|---|---|
+| brainstorming | `brainstorming`: the design, before any code |
+| debugging | `systematic-debugging`: the root cause, before any fix |
+| planning | `writing-plans` |
+| implementation | `subagent-driven-development`: carries out the plan, task by task |
+| verification | `verification-before-completion`: before the agent says it is done or opens the PR |
+| review | `requesting-code-review` |
+
+**graphify** gives the agent a map of the repository. It builds a knowledge graph in `graphify-out/` (not committed), and the instructions tell the agent to query it (`graphify query "<question>"`) before grepping, in any phase that reads code: finding where something lives while designing or debugging, which files a plan touches, what a change affects in review. That replaces a search of the whole code base on every task, and saves tokens. The kit builds only the AST graph, which calls no model. The git hooks keep it current (see [Git hooks](#git-hooks)); `doctor` warns when `graphify-out/graph.json` does not exist yet, as in a fresh clone.
 
 Next: [Installation](installation.md)

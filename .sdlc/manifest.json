@@ -124,7 +124,7 @@
     {
       "path": ".gitignore",
       "kind": "line-block",
-      "hash": "sha256:c595df5bbb595fe1fb8e850ebacd6629b03b7769dee07e0c82bdbeadd84f48f7"
+      "hash": "sha256:a3b1b2f514ee190104b605a3a0f920d5da1826938a6864c78521d62d488c2b47"
     },
     {
       "path": ".mcp.json",
@@ -137,6 +137,11 @@
       "path": ".sdlc/githooks/post-checkout",
       "kind": "file",
       "hash": "sha256:d0faee8bee75b1c7484d464bf5ba0017d599f82f52a33877a0a9316fc587910c"
+    },
+    {
+      "path": ".sdlc/githooks/post-commit",
+      "kind": "file",
+      "hash": "sha256:a00d8ad91bcb95cdad13578067e8c29cc116d712f54eb21828e40600f2e65c54"
     },
     {
       "path": ".sdlc/githooks/post-merge",
@@ -161,7 +166,7 @@
     {
       "path": "CLAUDE.md",
       "kind": "md-block",
-      "hash": "sha256:65476c7d53ae98334c717806c229c66f8057e27c5c1170f8fe4ae85e84baba90"
+      "hash": "sha256:edd6fa46d54d26254d607bde7f596461673d89524c6ab69a7ca66c8277c1741a"
     }
   ]
 }

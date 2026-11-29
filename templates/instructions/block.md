@@ -100,7 +100,7 @@ Keep a running work index beside the plan (for example `docs/plans/<issue>-index
 {{#if graphify}}
 
 ### graphify
-`graphify-out/` is a knowledge graph of this repository. Query it before grepping (`graphify query "<question>"`) and run `graphify update .` after code changes. `graphify-out/` is never committed.
+`graphify-out/` is a knowledge graph of this repository. Query it before grepping (`graphify query "<question>"`): it is a map of the code base, so you do not search it from scratch on every task. The git hooks update the graph automatically after a commit, a merge and a branch checkout. Run `graphify update .` yourself only after code changes you have not committed yet, or when `graphify-out/graph.json` is missing. `graphify-out/` is never committed.
 {{/if}}
 {{#if roles}}
 

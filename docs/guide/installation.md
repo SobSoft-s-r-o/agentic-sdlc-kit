@@ -49,11 +49,11 @@ Then the agent asks you **13 questions, one at a time**, each with the detected 
 | 8 | Which MCP servers, project or user scope? | `mcp` | `github`, project scope, remote |
 | 9 | Where do secrets live? | `secrets` | OS keystore; GitHub Actions environment secrets |
 | 10 | Which models per tier? | `models` | Claude: `opus`, `sonnet`, `haiku` |
-| 11 | Superpowers, graphify, branch protection, Actions? | `stack` | all on |
+| 11 | Superpowers and graphify (each confirmed on its own), branch protection, Actions? | `stack` | all on |
 | 12 | Owner logins and agent logins | `owners`, `agents` | the `gh` login; no agent account |
 | 13 | Language of issues and PRs | `content_language` | `en` |
 
-`observe` is a safe first answer to question 3: you can switch to `enforce` later with one command. For question 12, a **separate GitHub account for the agent** is recommended. See [Owner and agent accounts](control-and-safety.md#owner-and-agent-accounts).
+`observe` is a safe first answer to question 3: you can switch to `enforce` later with one command. For question 11 the agent first tells you why the kit relies on Superpowers (the design, plan, test-first, debugging and review skills the phases expect) and on graphify (a map of the repository, so the agent does not grep it on every task), then asks you to confirm each one. A yes means `init` installs it; a no sets the key to `false`, installs nothing, and `doctor` keeps warning. For question 12, a **separate GitHub account for the agent** is recommended. See [Owner and agent accounts](control-and-safety.md#owner-and-agent-accounts).
 
 The agent writes the answers into `sdlc.config.yaml`, runs `config validate`, shows you the file and waits for your yes.
 
@@ -67,7 +67,9 @@ After your OK, the agent runs `init`:
 
 ![init: files written, project #3 created, labels, branch protection and push protection set](../images/installation-04-init.png)
 
-`init` never edits your config. If it created a board, it prints `Created project #N`, and the agent adds `number: N` under `github.project`. Without the number, every later `init` would create another board. `init` is idempotent: run it again and nothing changes.
+`init` also installs Superpowers and graphify when you said yes, and builds the first graph. A step that fails (no network, no `uv` or `pipx`) is printed as `run yourself: <command>` and does not fail `init`. `--dry-run` lists these commands without running them, and so does `--skip-stack-install`.
+
+`init` never edits your config. If it created a board, it prints `Created project #N`, and the agent adds `number: N` under `github.project`. Without the number, every later `init` would create another board. Run `init` again and the files do not change.
 
 The agent then adds the kit as a dev dependency (`npm install --save-dev agentic-sdlc-kit@<version>`, or the pnpm or yarn equivalent). The git hooks call `sdlc`, and without it the secret guard is not active.
 
@@ -83,12 +85,12 @@ The agent then adds the kit as a dev dependency (`npm install --save-dev agentic
 | `.claude/skills/sdlc-*` | Skills for task tracking, delivery and orientation |
 | `.claude/settings.json`, `.codex/hooks.json`, `.gemini/settings.json` | Harness hooks: session start, prompt, pre-tool |
 | `.sdlc/hooks/run.sh` | The hook launcher. **It must be committed**, or new clones and worktrees run no hooks |
-| `.sdlc/githooks/*` | `pre-commit`, `pre-push`, `post-merge`, `post-checkout` |
+| `.sdlc/githooks/*` | `pre-commit`, `post-commit`, `pre-push`, `post-merge`, `post-checkout` |
 | `.sdlc/manifest.json` | What the kit manages, so `upgrade` and `uninstall` know |
 | `.mcp.json`, `.codex/config.toml`, `.gemini/settings.json` | MCP servers (project scope); they only name the token variable |
 | `.github/pull_request_template.md` | `Related to #`, `Scope:`, and `Targets:` when targets are configured |
 | `.github/workflows/sdlc-reconcile.yml` | The reconcile workflow (when `stack.actions` is on) |
-| `.gitignore` | A managed block: `.env*`, `.worktrees/`, `.sdlc/cache/` |
+| `.gitignore` | A managed block: `.env*`, `.worktrees/`, `.sdlc/cache/`, and `graphify-out/` when `stack.graphify` is on |
 | `package.json`, lockfile | The dev dependency |
 
 **In git config** (local, not committed): `core.hooksPath = .sdlc/githooks`.
@@ -120,7 +122,7 @@ The agent ends by giving you this list. It does none of these itself, and never 
 1. `gh secret set SDLC_TOKEN`, if the reconcile workflow is installed. Use a token with `repo` and `project` for the agent account.
 2. Create a GitHub token for the MCP server, store it in your OS keystore, and export `GITHUB_PERSONAL_ACCESS_TOKEN` from it in your shell profile. For example, on macOS: `export GITHUB_PERSONAL_ACCESS_TOKEN="$(security find-generic-password -s github-mcp -w)"`.
 3. Approve the project MCP servers when Claude Code asks; trust the project in Codex.
-4. Install the Superpowers plugin (`claude plugin install superpowers@claude-plugins-official`), and graphify if you enabled it.
+4. Run the commands `init` printed as `run yourself:`, if any: Superpowers (`claude plugin install superpowers@claude-plugins-official` for Claude Code) and graphify (`uv tool install graphifyy`, then `graphify install` and `graphify update .`). `doctor` shows when both are in place.
 5. Trust the project in each harness, so it runs the hooks.
 6. Turn on push protection if `doctor` says it is off.
 7. When you want blocks instead of warnings: `npx --no-install sdlc config set mode enforce`, then `npx --no-install sdlc upgrade`, and commit through a task PR. See [Control and safety](control-and-safety.md#observe-and-enforce).
