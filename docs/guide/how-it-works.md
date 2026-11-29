@@ -63,7 +63,7 @@ The state is the source of truth. The board is a view of it, which `sdlc` update
 | `post-merge` | After a merge on the default branch, starts `sdlc reconcile` in the background (log: `.sdlc/cache/reconcile.log`). After any merge it also starts the graph update. |
 | `post-checkout` | Prints the task of the branch you switched to, for example `task #12: In progress · Planning · next: Write the plan`. After a branch checkout (not a file checkout) it also starts the graph update. |
 
-The graph update runs only when `stack.graphify` is on and graphify is on the PATH. It starts detached, never makes git wait, and writes to `.sdlc/cache/graphify.log`. Nothing it does can block or fail a commit, a merge or a checkout.
+The graph update runs only when `stack.graphify` is on and graphify is on the PATH. It starts detached, never makes git wait, and writes to `.sdlc/cache/graphify.log`. While a run is still going (its pid is in `.sdlc/cache/graphify.lock`), the next hook does not start a second one; a lock whose process is gone is overwritten. Nothing it does can block or fail a commit, a merge or a checkout.
 
 `core.hooksPath` is local git config, so every clone sets it once. Hooks that were already in `.git/hooks` keep running: the kit's hook calls them after its own step.
 

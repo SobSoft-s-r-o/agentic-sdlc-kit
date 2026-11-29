@@ -14,6 +14,7 @@ import { registerEvidenceCommand } from './commands/evidence.js';
 import {
   exitAfterFlush,
   graphifyUpdateArgv,
+  nodeGraphifyLock,
   readAllStdin,
   registerGitHookCommand,
   spawnDetachedLogged,
@@ -317,8 +318,9 @@ export function buildProgram(deps: CliDeps = {}): Command {
         spawnGraphifyUpdate: logPath => {
           // A program and its arguments, never a shell; the hook has already found graphify on the PATH.
           const { command, args } = graphifyUpdateArgv();
-          spawnDetachedLogged({ command: findOnPath(command, process.env) ?? command, args, cwd: repoRoot, logPath });
+          return spawnDetachedLogged({ command: findOnPath(command, process.env) ?? command, args, cwd: repoRoot, logPath });
         },
+        graphifyLock: nodeGraphifyLock,
         out,
         err,
         exit: code => exitAfterFlush(code),

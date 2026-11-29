@@ -12,11 +12,13 @@ import {
   describeCheckout,
   exitAfterFlush,
   graphifyUpdateArgv,
+  GRAPHIFY_LOCK,
   GRAPHIFY_LOG,
   HOOK_NAMES,
   isMissingTaskError,
   isNoTaskError,
   lookupTrackedTask,
+  nodeGraphifyLock,
   POST_CHECKOUT_LOOKUP_TIMEOUT_MS,
   PRE_PUSH_LOOKUP_TIMEOUT_MS,
   registerGitHookCommand,
@@ -333,6 +335,10 @@ interface Harness {
   spawned: string[];
   /** The log paths `spawnGraphifyUpdate` was called with. */
   graphifyLogs: string[];
+  /** The lock files, by path, as the fake file system holds them. */
+  lockFiles: Map<string, string>;
+  /** Every write to a lock file, as [path, text]. */
+  lockWrites: Array<[string, string]>;
   gitCalls: string[][];
   execCalls: Array<[string, string[]]>;
   whichCalls: string[];
@@ -358,7 +364,19 @@ interface Options {
   /** gitleaks: whether it is on the PATH, and what running it gives. */
   gitleaks?: { present?: boolean; result?: ExecResult | Error };
   /** graphify: whether it is on the PATH, and what goes wrong when the hook looks for it or starts it. */
-  graphify?: { present?: boolean; whichFails?: Error; spawnFails?: Error };
+  graphify?: {
+    present?: boolean;
+    whichFails?: Error;
+    spawnFails?: Error;
+    /** The text of the lock file at the start; none by default. */
+    lock?: string;
+    /** The pids of the processes that are running; none by default. */
+    alive?: number[];
+    /** The pid the started process has (4242 by default), or none (`null`: it could not be started). */
+    pid?: number | null;
+    lockReadFails?: Error;
+    lockWriteFails?: Error;
+  };
   readStdinFails?: Error;
   spawnFails?: Error;
   repoRoot?: string;
@@ -386,6 +404,8 @@ function setup(options: Options = {}): Harness {
     tracker,
     spawned: [],
     graphifyLogs: [],
+    lockFiles: new Map(),
+    lockWrites: [],
     gitCalls: [],
     exits: [],
     execCalls: [],
@@ -395,6 +415,9 @@ function setup(options: Options = {}): Harness {
     stdinReads: 0,
     ctx: undefined as unknown as GitHookContext,
   };
+  if (options.graphify?.lock !== undefined) {
+    harness.lockFiles.set(join(options.repoRoot ?? '/repo', '.sdlc', 'cache', 'graphify.lock'), options.graphify.lock);
+  }
   const ok = (stdout: string) => ({ stdout, stderr: '', code: 0 });
   const git: GitRunner = async args => {
     harness.gitCalls.push(args);
@@ -448,6 +471,20 @@ function setup(options: Options = {}): Harness {
     spawnGraphifyUpdate: logPath => {
       if (options.graphify?.spawnFails) throw options.graphify.spawnFails;
       harness.graphifyLogs.push(logPath);
+      const pid = options.graphify?.pid;
+      return pid === null ? undefined : (pid ?? 4242);
+    },
+    graphifyLock: {
+      read: path => {
+        if (options.graphify?.lockReadFails) throw options.graphify.lockReadFails;
+        return harness.lockFiles.get(path);
+      },
+      write: (path, text) => {
+        if (options.graphify?.lockWriteFails) throw options.graphify.lockWriteFails;
+        harness.lockWrites.push([path, text]);
+        harness.lockFiles.set(path, text);
+      },
+      alive: pid => (options.graphify?.alive ?? []).includes(pid),
     },
     out: text => harness.out.push(text),
     err: text => harness.err.push(text),
@@ -1464,6 +1501,94 @@ describe('git hooks keep the graphify graph current', () => {
     expect(h.err.filter(line => /EACCES/.test(line))).toEqual([]);
   });
 
+  describe('the lock: no two graphify update runs at once', () => {
+    const lockOf = (root: string): string => join(root, '.sdlc', 'cache', 'graphify.lock');
+
+    it('keeps the lock in .sdlc/cache next to the log', () => {
+      expect(GRAPHIFY_LOCK).toBe('.sdlc/cache/graphify.lock');
+    });
+
+    it('starts nothing while the lock holds the pid of a running process', async () => {
+      for (const name of ['post-commit', 'post-merge', 'post-checkout']) {
+        const h = setup({ graphify: { present: true, lock: '777\n', alive: [777] }, branch: 'task/12-fix-login', repoRoot: '/work/shop' });
+        h.tracker.seedTask(taskState(12));
+
+        expect(await runGitHook(name, [PREV, SHA, '1'], h.ctx)).toBe(0);
+        expect(h.graphifyLogs, name).toEqual([]);
+        expect(h.lockWrites, name).toEqual([]);
+        expect(h.lockFiles.get(lockOf('/work/shop')), name).toBe('777\n');
+        expect(h.err, name).toEqual([]);
+      }
+    });
+
+    it('starts it when the lock is stale (its process is gone) and writes the new pid over it', async () => {
+      const h = setup({ graphify: { present: true, lock: '777', alive: [999], pid: 4321 }, branch: 'main', repoRoot: '/work/shop' });
+
+      expect(await runGitHook('post-commit', [], h.ctx)).toBe(0);
+      expect(h.graphifyLogs).toEqual([logOf('/work/shop')]);
+      expect(h.lockWrites).toEqual([[lockOf('/work/shop'), '4321\n']]);
+      expect(h.lockFiles.get(lockOf('/work/shop'))).toBe('4321\n');
+    });
+
+    it('starts it when there is no lock and writes one', async () => {
+      const h = setup({ graphify: { present: true, pid: 4321 }, branch: 'main', repoRoot: '/work/shop' });
+
+      expect(await runGitHook('post-commit', [], h.ctx)).toBe(0);
+      expect(h.graphifyLogs).toHaveLength(1);
+      expect(h.lockWrites).toEqual([[lockOf('/work/shop'), '4321\n']]);
+    });
+
+    it('a second hook right after the first finds the first one running', async () => {
+      const first = setup({ graphify: { present: true, pid: 4321, alive: [4321] }, branch: 'main' });
+      await runGitHook('post-commit', [], first.ctx);
+      expect(first.graphifyLogs).toHaveLength(1);
+
+      // the same files and processes, a second hook
+      await runGitHook('post-merge', ['0'], first.ctx);
+      expect(first.graphifyLogs).toHaveLength(1);
+    });
+
+    it('treats a lock that is not a pid as stale', async () => {
+      for (const lock of ['', 'garbage', '0', '-5', '12abc', '1.5', '99999999999999999999']) {
+        const h = setup({ graphify: { present: true, lock, alive: [0, -5, 12, 1] }, branch: 'main' });
+
+        expect(await runGitHook('post-commit', [], h.ctx)).toBe(0);
+        expect(h.graphifyLogs, JSON.stringify(lock)).toHaveLength(1);
+      }
+    });
+
+    it('treats a lock that cannot be read as stale', async () => {
+      const h = setup({ graphify: { present: true, lockReadFails: new Error('EISDIR') }, branch: 'main' });
+
+      expect(await runGitHook('post-commit', [], h.ctx)).toBe(0);
+      expect(h.graphifyLogs).toHaveLength(1);
+      expect(h.err).toEqual([]);
+    });
+
+    it('writes no lock when the process could not be started', async () => {
+      const h = setup({ graphify: { present: true, pid: null }, branch: 'main' });
+
+      expect(await runGitHook('post-commit', [], h.ctx)).toBe(0);
+      expect(h.lockWrites).toEqual([]);
+    });
+
+    it('swallows a lock that cannot be written, silently', async () => {
+      const h = setup({ graphify: { present: true, lockWriteFails: new Error('EACCES: lock') }, branch: 'main' });
+
+      expect(await runGitHook('post-commit', [], h.ctx)).toBe(0);
+      expect(h.graphifyLogs).toHaveLength(1);
+      expect(h.err).toEqual([]);
+    });
+
+    it('takes the pid from a start that resolves later', async () => {
+      const h = setup({ graphify: { present: true }, branch: 'main' });
+      h.ctx.spawnGraphifyUpdate = () => Promise.resolve(555);
+
+      expect(await runGitHook('post-commit', [], h.ctx)).toBe(0);
+      expect(h.lockWrites).toEqual([[lockOf('/repo'), '555\n']]);
+    });
+  });
+
   it('runs graphify update . as a program with arguments, never through a shell', () => {
     expect(graphifyUpdateArgv()).toEqual({ command: 'graphify', args: ['update', '.'] });
   });
@@ -1549,6 +1674,18 @@ describe('spawnDetachedLogged', () => {
     expect(realpathOf(await logWith(logPath, dir.slice(-6)))).toBe(realpathOf(`${dir}\n`));
   });
 
+  it('returns the pid of the child it started, and none when the command cannot start', async () => {
+    const logPath = join(dir, 'log.txt');
+
+    const pid = spawnDetachedLogged({ command: process.execPath, args: ['-e', 'console.log("hi")'], cwd: dir, logPath });
+
+    expect(Number.isSafeInteger(pid) && (pid ?? 0) > 0).toBe(true);
+    expect(pid).not.toBe(process.pid);
+    await logWith(logPath, 'hi');
+    expect(spawnDetachedLogged({ command: join(dir, 'does-not-exist'), args: [], cwd: dir, logPath })).toBeUndefined();
+    await logWith(logPath, 'ENOENT');
+  });
+
   it('writes a command that cannot start to the log instead of crashing', async () => {
     const logPath = join(dir, 'log.txt');
     const missing = join(dir, 'does-not-exist');
@@ -1556,6 +1693,36 @@ describe('spawnDetachedLogged', () => {
     expect(() => spawnDetachedLogged({ command: missing, args: [], cwd: dir, logPath })).not.toThrow();
 
     expect(await logWith(logPath, 'ENOENT')).toBe(`could not start ${missing}: spawn ${missing} ENOENT\n`);
+  });
+});
+
+describe('nodeGraphifyLock', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'sdlc-lock-'));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('reads nothing from a lock that does not exist', () => {
+    expect(nodeGraphifyLock.read(join(dir, 'graphify.lock'))).toBeUndefined();
+  });
+
+  it('writes a lock, creating its directory, and reads it back', () => {
+    const path = join(dir, '.sdlc', 'cache', 'graphify.lock');
+
+    nodeGraphifyLock.write(path, '1234\n');
+
+    expect(nodeGraphifyLock.read(path)).toBe('1234\n');
+    nodeGraphifyLock.write(path, '5678\n');
+    expect(nodeGraphifyLock.read(path)).toBe('5678\n');
+  });
+
+  it('says a process that is running is alive, and one that is gone is not', () => {
+    expect(nodeGraphifyLock.alive(process.pid)).toBe(true);
+    // far beyond the highest pid any system hands out
+    expect(nodeGraphifyLock.alive(2_000_000_000)).toBe(false);
   });
 });
 
