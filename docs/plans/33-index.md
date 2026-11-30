@@ -4,22 +4,36 @@
 
 The orphan worktree hint of `sdlc status` and `sdlc doctor` and the behaviour of `sdlc worktree finish` agree. No fix before the owner approves the diagnosis.
 
+## Diagnosis
+
+The issue as filed is wrong: `worktree finish 32 --dry-run` (kit 0.5.0) passes. `merged()` (`src/commands/worktree.ts:167`) is true for every task that is `done` or awaiting deployment.
+
+Real defects:
+
+1. Docs say `finish` refuses without a merged PR; the code lets a cancelled or accepted task finish.
+2. A kept branch with never-merged commits gets the note "(squash merge?)" (`src/commands/worktree.ts:327`).
+3. `reopened` keeps `prs[].mergeSha` (`src/core/stateMachine.ts`), so `finish` passes for a live task.
+
+Tests that pin today's behaviour: `tests/commands/worktree.test.ts` around lines 569-605.
+
 ## Decisions
 
-- None yet.
+- Proposed, not yet approved: fix 2 and 3, align the docs, leave the `status` and `doctor` hint as it is. After approval, correct the issue title and body.
 
 ## Files
 
-- To look at: `src/commands/status.ts`, `src/install/doctor/local.ts`, `src/git/worktrees.ts`, `src/engine/status.ts`, `src/commands/worktree.ts`.
+- To change (proposed): `src/commands/worktree.ts`, `tests/commands/worktree.test.ts`, `templates/instructions/block.md` and goldens, delivery skill template, `INSTALL.md`, `docs/guide/`.
 
 ## Done
 
-- Task #33 (bugfix), worktree, debugging started.
+- Task #33 (bugfix), worktree, debugging.
+- Diagnosis by `sdlc-diagnostician`; key lines checked.
+- Debugging result published for approval.
 
 ## Next
 
-1. Diagnosis by `sdlc-diagnostician`.
-2. Publish the debugging result with `--needs-approval` and wait for the owner.
+1. Wait for the owner's approval of the diagnosis (or a cancel).
+2. Planning.
 
 ## Refs
 
