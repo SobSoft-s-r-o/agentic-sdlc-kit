@@ -60,7 +60,7 @@ The task is done but its worktree is still there. Run `npx --no-install sdlc wor
 
 ### `worktree finish` printed "main checkout not updated: it has changes"
 
-The worktree and branch were removed, but the main checkout was not fast-forwarded, because it has uncommitted changes or is not on the default branch. Commit or stash them, then `git pull`. (If it refused completely, check that you are not standing inside the worktree.)
+The worktree was removed (and the branch too, unless the output says it was kept), but the main checkout was not fast-forwarded, because it has uncommitted changes or is not on the default branch. Commit or stash them, then `git pull`. (If it refused completely, check that you are not standing inside the worktree.)
 
 ### `worktree finish` kept the branch
 
