@@ -236,37 +236,43 @@ async function mainCheckoutOf(ctx: WorktreeContext): Promise<MainCheckout> {
 
 const notUpdated = (reason: string): string => `main checkout not updated: ${reason}`;
 
-/** Fetches the default branch and fast-forwards the main checkout to it; any refusal is reported, never forced. */
-async function updateMainCheckout(ctx: WorktreeContext): Promise<{ updated: boolean; note: string }> {
+/**
+ * Fetches the default branch and fast-forwards the main checkout to it; any refusal is reported, never forced.
+ * A main checkout that is not to be updated is not fetched for. `fetched` is true once the fetch succeeded,
+ * also when the merge is then refused.
+ */
+async function updateMainCheckout(ctx: WorktreeContext): Promise<{ fetched: boolean; updated: boolean; note: string }> {
   const defaultBranch = ctx.cfg.github.defaultBranch;
   const main = await mainCheckoutOf(ctx);
-  if (!main.update) return { updated: false, note: notUpdated(main.reason) };
+  if (!main.update) return { fetched: false, updated: false, note: notUpdated(main.reason) };
   const fetchArgs = ['fetch', REMOTE, defaultBranch];
   const fetched = await ctx.git(fetchArgs);
   if (fetched.code !== 0) {
-    return { updated: false, note: notUpdated(`${shown(fetchArgs)} failed: ${firstLine(reasonOf(fetched))}`) };
+    const note = notUpdated(`${shown(fetchArgs)} failed: ${firstLine(reasonOf(fetched))}`);
+    return { fetched: false, updated: false, note };
   }
   const mergeArgs = ['merge', '--ff-only', `${REMOTE}/${defaultBranch}`];
   const result = await ctx.git(mergeArgs);
   if (result.code !== 0) {
-    return { updated: false, note: notUpdated(`${shown(mergeArgs)} was refused (${firstLine(reasonOf(result))})`) };
+    const note = notUpdated(`${shown(mergeArgs)} was refused (${firstLine(reasonOf(result))})`);
+    return { fetched: true, updated: false, note };
   }
-  return { updated: true, note: `main checkout updated: ${shown(mergeArgs)}` };
+  return { fetched: true, updated: true, note: `main checkout updated: ${shown(mergeArgs)}` };
 }
 
 /** How a task that `finish` accepts stands, as far as a kept branch is concerned. */
 type FinishOutcome = 'merged' | 'cancelled' | 'accepted';
 
 /**
- * `accepted` only for a task that an owner decision ended (`outcomeApproval`) with no merge on record and
- * that awaits no deployment. A done task without one was completed by a merge, possibly one older than a
- * reopen and recorded late.
+ * `accepted` only for a task that an owner decision ended (`outcomeApproval`) with no `finalMergedAt`, no
+ * merge that counts and no deployment awaited. Any other task that was not cancelled is `merged`: also one
+ * completed or confirmed after a merge older than a reopen was recorded late.
  */
 function outcomeOf(task: TrackedTask): FinishOutcome {
-  const { outcome, status, outcomeApproval } = task.state;
+  const { outcome, status, outcomeApproval, finalMergedAt } = task.state;
   if (outcome === 'cancelled') return 'cancelled';
-  const unmerged = !mergeOnRecord(task.state) && status !== 'awaiting_deployment';
-  return unmerged && outcomeApproval !== undefined ? 'accepted' : 'merged';
+  const noMerge = finalMergedAt === undefined && !mergeOnRecord(task.state) && status !== 'awaiting_deployment';
+  return noMerge && outcomeApproval !== undefined ? 'accepted' : 'merged';
 }
 
 /** The commits of a branch that are not in the ref `git branch -d` compares it with. */
@@ -293,13 +299,15 @@ async function unmergedCommits(git: GitRunner, branch: string): Promise<Unmerged
 
 /**
  * Why the branch stays, from what was checked: how many commits are not in what git compared with, and how
- * the task stands. Without such commits git refused for another reason, which is then quoted.
+ * the task stands. Without such commits git refused for another reason, which is then quoted. Only a default
+ * branch fetched in this run (`defaultFetched`) lets a squash merge explain the commits missing from it.
  */
 function keptBranchNote(
   branch: string,
   issue: number,
   outcome: FinishOutcome,
   defaultBranch: string,
+  defaultFetched: boolean,
   unmerged: UnmergedCommits | undefined,
   refusal: GitResult,
   reopened: boolean,
@@ -312,13 +320,15 @@ function keptBranchNote(
   const commits = count === 1 ? '1 commit that is' : `${count} commits that are`;
   const missing = `${kept} it has ${commits} not in ${label}`;
   if (outcome === 'merged') {
-    const squashed =
-      ref === `refs/remotes/${REMOTE}/${defaultBranch}` ? ' (a squash or rebase merge leaves the original commits out)' : '';
-    return `${missing}, though #${issue} has a merged PR${squashed}; check it and delete it yourself`;
+    const hint = defaultFetched
+      ? 'a squash or rebase merge leaves the original commits out'
+      : `${label} was not fetched in this run, so it may be out of date`;
+    const aside = ref === `refs/remotes/${REMOTE}/${defaultBranch}` ? ` (${hint})` : '';
+    return `${missing}, though #${issue} has a merged PR${aside}; check it and delete it yourself`;
   }
-  // A reopened task may have a merged PR from before the reopen, which no longer counts.
-  const since = reopened ? ' since the reopen' : '';
-  const ended = outcome === 'cancelled' ? 'was cancelled' : `was accepted without a merged PR${since}`;
+  // After a reopen a partial PR may have merged since, so only a final one is ruled out.
+  const without = reopened ? 'with no final PR merged since the reopen' : 'without a merged PR';
+  const ended = outcome === 'cancelled' ? 'was cancelled' : `was accepted ${without}`;
   return `${missing}, and #${issue} ${ended}; push the branch to keep the work, or delete it yourself`;
 }
 
@@ -414,7 +424,9 @@ export async function worktreeFinish(
   else {
     const unmerged = await unmergedCommits(ctx.git, branch);
     const reopened = task.state.reopenedAt !== undefined;
-    result.notes.push(keptBranchNote(branch, issue, outcomeOf(task), defaultBranch, unmerged, deleted, reopened));
+    result.notes.push(
+      keptBranchNote(branch, issue, outcomeOf(task), defaultBranch, main.fetched, unmerged, deleted, reopened),
+    );
   }
   return result;
 }

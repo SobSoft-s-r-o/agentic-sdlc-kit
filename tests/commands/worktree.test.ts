@@ -33,6 +33,14 @@ const taskState = (issue: number, overrides: Partial<TaskState> = {}): TaskState
 /** The state of a task whose final PR merged. */
 const merged: Partial<TaskState> = { prs: [{ number: 50, scope: 'final', mergeSha: SHA }] };
 
+/** The owner decision that ended a task. */
+const decision: TaskState['outcomeApproval'] = {
+  source: 'comment',
+  ref: 'https://example.test/comment/1',
+  by: 'owner',
+  at: '2026-06-03T00:00:00.000Z',
+};
+
 /** The state of a cancelled task. */
 const cancelled: Partial<TaskState> = {
   status: 'done',
@@ -40,16 +48,14 @@ const cancelled: Partial<TaskState> = {
   waitingOn: 'none',
   outcome: 'cancelled',
   cancelReason: 'not needed',
+  outcomeApproval: decision,
 };
 
 /** The state of a completed task; by itself, one that no owner decision ended. */
 const completed: Partial<TaskState> = { status: 'done', phase: 'delivery', waitingOn: 'none', outcome: 'completed' };
 
-/** The state of a task the owner accepted without a merged PR. */
-const accepted: Partial<TaskState> = {
-  ...completed,
-  outcomeApproval: { source: 'comment', ref: 'https://example.test/comment/1', by: 'owner', at: REOPENED },
-};
+/** The state of a task an owner decision completed; by itself, one accepted without a merged PR. */
+const accepted: Partial<TaskState> = { ...completed, outcomeApproval: decision };
 
 interface Harness {
   repo: TestRepo;
@@ -925,7 +931,7 @@ describe('sdlc worktree finish', () => {
     );
   });
 
-  it('says a task accepted after a reopen has no merged PR since the reopen', async () => {
+  it('says a task accepted after a reopen has no final PR merged since the reopen', async () => {
     const h = setup({ ...accepted, ...merged, reopenedAt: REOPENED });
     await started(h);
     commitInWorktree(h);
@@ -933,13 +939,21 @@ describe('sdlc worktree finish', () => {
     await run(h, 'finish', '5');
 
     expect(h.out.join('\n')).toContain(
-      `branch ${BRANCH} kept: it has 1 commit that is not in origin/main, and #5 was accepted without a merged PR since the reopen; push the branch to keep the work, or delete it yourself`,
+      `branch ${BRANCH} kept: it has 1 commit that is not in origin/main, and #5 was accepted with no final PR merged since the reopen; push the branch to keep the work, or delete it yourself`,
     );
   });
 
-  it('calls a task completed by a merge recorded after the reopen merged, not accepted', async () => {
+  it.each<[string, Partial<TaskState>]>([
     // `reconcile` records a merge older than the reopen late, and that completes the task: no owner decision.
-    const h = setup({ ...completed, ...merged, reopenedAt: REOPENED, finalMergedAt: NOW });
+    ['completed by a merge recorded after the reopen', { ...completed, ...merged, reopenedAt: REOPENED, finalMergedAt: NOW }],
+    ['confirmed as run after its final merge', { ...accepted, ...merged, finalMergedAt: NOW }],
+    ['accepted after a merged partial PR', { ...accepted, prs: [{ number: 50, scope: 'partial', mergeSha: SHA }] }],
+    [
+      'reopened and confirmed as run after an older merge was recorded late',
+      { ...accepted, ...merged, reopenedAt: REOPENED, finalMergedAt: NOW },
+    ],
+  ])('calls a task %s merged, not accepted', async (_, state) => {
+    const h = setup(state);
     await started(h);
     commitInWorktree(h);
 
@@ -1056,6 +1070,34 @@ describe('sdlc worktree finish', () => {
       `branch ${BRANCH} kept: git branch -d refused (error: boom); check it and delete it yourself`,
     );
     expect(h.out.join('\n')).not.toContain('commit');
+  });
+
+  it.each<[string, (h: Harness) => unknown]>([
+    ['the main checkout has changes', h => writeFileSync(join(h.root, 'README.md'), 'mine\n')],
+    ['the fetch fails', h => h.git(['remote', 'set-url', 'origin', join(dirname(h.root), 'gone.git')])],
+  ])('says origin/main may be out of date, and suggests no squash merge, when %s', async (_, prevent) => {
+    const h = setup(merged);
+    await started(h);
+    commitInWorktree(h);
+    prevent(h);
+
+    await run(h, 'finish', '5');
+
+    expect(h.out.join('\n')).toContain(
+      `branch ${BRANCH} kept: it has 1 commit that is not in origin/main, though #5 has a merged PR (origin/main was not fetched in this run, so it may be out of date); check it and delete it yourself`,
+    );
+  });
+
+  it('counts origin/main as fetched when only the fast-forward of the main checkout is refused', async () => {
+    const h = setup(merged);
+    await started(h);
+    commitInWorktree(h);
+    failGit(h, 'merge');
+
+    await run(h, 'finish', '5');
+
+    expect(h.out.join('\n')).toContain('main checkout not updated: git merge --ff-only origin/main was refused');
+    expect(h.out.join('\n')).toContain('(a squash or rebase merge leaves the original commits out)');
   });
 
   it('reports a worktree git will not remove, and leaves the branch alone', async () => {
