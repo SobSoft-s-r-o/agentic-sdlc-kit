@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- `sdlc worktree finish` no longer counts a merge from before a reopen. A kept branch is described by how many commits are not in its upstream (or `HEAD` of the main checkout) and whether the task merged, was cancelled or was accepted, instead of "squash merge?". The docs say that cancelled and accepted tasks finish too (#33).
+
 ## [0.5.1] - 2026-11-29
 
 A metadata release: the npm page says what the kit does and which coding agents it works with. Behaviour does not change.

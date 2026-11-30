@@ -90,7 +90,7 @@ With `deploy.via: actions`, a successful deployment of your own workflow is pick
 
 ![The issue timeline: the card moved to In review, then Awaiting deployment, then the Delivered report; the issue is Done](../images/task-lifecycle-07-delivered-issue.png)
 
-Finally `worktree finish 3`, run from the main checkout, removes the task's worktree and branch. It never forces anything. It refuses while there are uncommitted changes, an ignored `.env` file, no merged PR, or when you run it from inside the worktree.
+Finally `worktree finish 3`, run from the main checkout, removes the task's worktree and branch. It never forces anything. It refuses while there are uncommitted changes, an ignored `.env` file, an open task with no merged PR (after a reopen, none since the reopen), or when you run it from inside the worktree. A cancelled or accepted task finishes too; when `git branch -d` keeps the branch because it has commits that are not merged, `finish` says how many and why.
 
 ## What the agent keeps up to date along the way
 

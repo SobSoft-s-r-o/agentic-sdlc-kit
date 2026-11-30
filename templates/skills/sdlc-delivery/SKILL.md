@@ -69,15 +69,15 @@ Do not mark any of these done yourself; reconcile applies the owner's comment, o
 
 ## 5. Cancellation
 
-Only the owner cancels, with a `/cancel <reason>` comment, recorded by reconcile or by `sdlc approve <issue> cancel --comment-url <url>`. It posts a cancel report, sets Done with the reason and closes the issue as not planned. Then stop work, leave open PRs to the owner's call, and ask the owner before discarding unmerged work. Remove the worktree only with `git worktree remove` (no force) and the branch only with `git branch -d`; if either is refused, say so. The owner can also decide in the session; see `sdlc-task-tracking` section 3.
+Only the owner cancels, with a `/cancel <reason>` comment, recorded by reconcile or by `sdlc approve <issue> cancel --comment-url <url>`. It posts a cancel report, sets Done with the reason and closes the issue as not planned. Then stop work, leave open PRs to the owner's call, and ask the owner before discarding unmerged work. Clean up with `sdlc worktree finish <issue>` once the owner has decided about unmerged work: it keeps a branch with unmerged commits and says so. The owner can also decide in the session; see `sdlc-task-tracking` section 3.
 
 ## 6. After Done
 
 Run `sdlc worktree finish <issue>` from the main checkout, never from inside the task's worktree. It fast-forwards the local `{{defaultBranch}}` when that checkout is on it and clean, then removes the worktree (`git worktree remove`) and the merged branch (`git branch -d`), never forced. `--dry-run` shows the plan first.
 
-- It refuses while the worktree has uncommitted or untracked changes, holds an ignored `.env` or `.env.*` file, or none of the task's PRs has merged. Move the `.env` file out and commit or discard the changes with the owner's say, then run it again.
+- It refuses while the worktree has uncommitted or untracked changes, holds an ignored `.env` or `.env.*` file, or while the task is open and none of its PRs has merged (after a reopen: no final PR since the reopen). Move the `.env` file out and commit or discard the changes with the owner's say, then run it again.
 - Other ignored files (`node_modules`, build output) are deleted together with the worktree. Anything you want to keep must be committed or moved out first.
-- A refused `git branch -d` (a squash merge, say) keeps the branch and is no failure: tell the owner, never `git branch -D`.
+- A refused `git branch -d` keeps the branch and is no failure: `finish` says how many commits are not in the branch's upstream and why (a squash merge, a cancelled or accepted task). Tell the owner; never `git branch -D`.
 - `sdlc status` lists orphan worktrees under `.worktrees/`: one whose task is done is due for `sdlc worktree finish`, and the others (no tracked task, detached HEAD, directory gone) are for the owner to look at.
 
 To continue a Done task, `sdlc task reopen <issue>`: it restarts at the first phase and every earlier approval must be given again.
