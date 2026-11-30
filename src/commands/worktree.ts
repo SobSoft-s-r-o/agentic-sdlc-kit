@@ -257,11 +257,16 @@ async function updateMainCheckout(ctx: WorktreeContext): Promise<{ updated: bool
 /** How a task that `finish` accepts stands, as far as a kept branch is concerned. */
 type FinishOutcome = 'merged' | 'cancelled' | 'accepted';
 
-/** A task that was not cancelled, has no merge on record and awaits no deployment was accepted by the owner. */
+/**
+ * `accepted` only for a task that an owner decision ended (`outcomeApproval`) with no merge on record and
+ * that awaits no deployment. A done task without one was completed by a merge, possibly one older than a
+ * reopen and recorded late.
+ */
 function outcomeOf(task: TrackedTask): FinishOutcome {
-  const { outcome, status } = task.state;
+  const { outcome, status, outcomeApproval } = task.state;
   if (outcome === 'cancelled') return 'cancelled';
-  return mergeOnRecord(task.state) || status === 'awaiting_deployment' ? 'merged' : 'accepted';
+  const unmerged = !mergeOnRecord(task.state) && status !== 'awaiting_deployment';
+  return unmerged && outcomeApproval !== undefined ? 'accepted' : 'merged';
 }
 
 /** The commits of a branch that are not in the ref `git branch -d` compares it with. */

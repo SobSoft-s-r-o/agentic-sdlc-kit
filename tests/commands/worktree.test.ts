@@ -42,8 +42,14 @@ const cancelled: Partial<TaskState> = {
   cancelReason: 'not needed',
 };
 
+/** The state of a completed task; by itself, one that no owner decision ended. */
+const completed: Partial<TaskState> = { status: 'done', phase: 'delivery', waitingOn: 'none', outcome: 'completed' };
+
 /** The state of a task the owner accepted without a merged PR. */
-const accepted: Partial<TaskState> = { status: 'done', phase: 'delivery', waitingOn: 'none', outcome: 'completed' };
+const accepted: Partial<TaskState> = {
+  ...completed,
+  outcomeApproval: { source: 'comment', ref: 'https://example.test/comment/1', by: 'owner', at: REOPENED },
+};
 
 interface Harness {
   repo: TestRepo;
@@ -929,6 +935,18 @@ describe('sdlc worktree finish', () => {
     expect(h.out.join('\n')).toContain(
       `branch ${BRANCH} kept: it has 1 commit that is not in origin/main, and #5 was accepted without a merged PR since the reopen; push the branch to keep the work, or delete it yourself`,
     );
+  });
+
+  it('calls a task completed by a merge recorded after the reopen merged, not accepted', async () => {
+    // `reconcile` records a merge older than the reopen late, and that completes the task: no owner decision.
+    const h = setup({ ...completed, ...merged, reopenedAt: REOPENED, finalMergedAt: NOW });
+    await started(h);
+    commitInWorktree(h);
+
+    await run(h, 'finish', '5');
+
+    expect(h.out.join('\n')).toContain('it has 1 commit that is not in origin/main, though #5 has a merged PR');
+    expect(h.out.join('\n')).not.toContain('accepted');
   });
 
   it('gives the cancelled note for a task reopened and cancelled again', async () => {
