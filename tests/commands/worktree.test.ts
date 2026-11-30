@@ -481,6 +481,17 @@ describe('sdlc worktree finish', () => {
     expect(existsSync(h.worktree)).toBe(false);
   });
 
+  it('describes finish as for after the merge, and for a cancelled or accepted task', () => {
+    const h = setup();
+    const program = new Command();
+    registerWorktreeCommand(program, () => h.ctx);
+    const finish = program.commands.find(c => c.name() === 'worktree')?.commands.find(c => c.name() === 'finish');
+
+    expect(finish!.description()).toBe(
+      'After the merge, or once the task is cancelled or accepted: update the main checkout, remove the task worktree and delete its branch, never forced',
+    );
+  });
+
   describe('ignored files', () => {
     /** Ignores local settings, build output and dependencies in every worktree of the repository. */
     const ignoreLocalFiles = (h: Harness): void => {

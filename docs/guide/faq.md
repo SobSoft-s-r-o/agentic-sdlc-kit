@@ -83,9 +83,9 @@ A line that says `git branch -d refused (…)` quotes git instead: it refused fo
 
 What to do, from the main checkout:
 
-1. Look at the commits. Use the ref the line names, or `HEAD` for `HEAD of the main checkout`: `git log origin/main..task/<issue>-<slug>`
+1. Look at the commits. Use the ref the line names, or `HEAD` for `HEAD of the main checkout`: `git log origin/main..task/<issue>-<slug>`. A line that quotes git (`git branch -d refused (…)`) names no ref. For such a line the ref is `HEAD`, unless the branch has an upstream whose ref exists: git then compares with the upstream, so use that. Resolve what git reports in the brackets, too.
 2. To keep the work, push the branch: `git push -u origin task/<issue>-<slug>`. After that, `git branch -d task/<issue>-<slug>` deletes the local branch.
-3. To drop the work, delete the branch yourself. That is your decision: the agent does not force it.
+3. To drop the work, the owner runs `git branch -D task/<issue>-<slug>`. This discards the commits that exist only on that branch. It is the owner's decision, and the agent never runs this command.
 
 ## Hooks and modes
 

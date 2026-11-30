@@ -465,7 +465,9 @@ export function registerWorktreeCommand(program: Command, makeContext: WorktreeC
 
   worktree
     .command('finish')
-    .description('After the merge: update the main checkout, remove the task worktree and delete its branch, never forced')
+    .description(
+      'After the merge, or once the task is cancelled or accepted: update the main checkout, remove the task worktree and delete its branch, never forced',
+    )
     .addHelpText(
       'after',
       '\nIgnored files in the worktree (build output, node_modules) are removed together with it; an ignored .env file or directory makes finish refuse, so move it out first.',
