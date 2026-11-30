@@ -18,7 +18,7 @@ Tests that pin today's behaviour: `tests/commands/worktree.test.ts` around lines
 
 ## Decisions
 
-- Proposed, not yet approved: fix 2 and 3, align the docs, leave the `status` and `doctor` hint as it is. After approval, correct the issue title and body.
+- Approved by the owner: fix 2 and 3, align the docs, leave the `status` and `doctor` hint as it is.
 
 ## Files
 
@@ -30,10 +30,14 @@ Tests that pin today's behaviour: `tests/commands/worktree.test.ts` around lines
 - Diagnosis by `sdlc-diagnostician`; key lines checked.
 - Debugging result published for approval.
 
+- Owner approved the diagnosis (2026-11-30); issue title and body corrected.
+- Planning started.
+
 ## Next
 
-1. Wait for the owner's approval of the diagnosis (or a cancel).
-2. Planning.
+1. Plan by `sdlc-architect` into `docs/superpowers/plans/2026-11-30-worktree-finish-unmerged-tasks.md`.
+2. Publish the plan with `--needs-approval` and wait for the owner.
+3. Implementation with `superpowers:subagent-driven-development`.
 
 ## Refs
 
