@@ -33,11 +33,13 @@ Tests that pin today's behaviour: `tests/commands/worktree.test.ts` around lines
 - Owner approved the diagnosis (2026-11-30); issue title and body corrected.
 - Planning started.
 
+- Plan by `sdlc-architect`: `docs/superpowers/plans/2026-11-30-worktree-finish-unmerged-tasks.md`. Amended before publishing: after a reopen `finalMergedAt` must be later than `reopenedAt` (one more test).
+- Plan published for approval.
+
 ## Next
 
-1. Plan by `sdlc-architect` into `docs/superpowers/plans/2026-11-30-worktree-finish-unmerged-tasks.md`.
-2. Publish the plan with `--needs-approval` and wait for the owner.
-3. Implementation with `superpowers:subagent-driven-development`.
+1. Wait for the owner's approval of the plan.
+2. `npm ci`, then implementation with `superpowers:subagent-driven-development` (three tasks).
 
 ## Refs
 
