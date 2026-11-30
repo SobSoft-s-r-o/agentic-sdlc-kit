@@ -33,6 +33,18 @@ const taskState = (issue: number, overrides: Partial<TaskState> = {}): TaskState
 /** The state of a task whose final PR merged. */
 const merged: Partial<TaskState> = { prs: [{ number: 50, scope: 'final', mergeSha: SHA }] };
 
+/** The state of a cancelled task. */
+const cancelled: Partial<TaskState> = {
+  status: 'done',
+  phase: 'delivery',
+  waitingOn: 'none',
+  outcome: 'cancelled',
+  cancelReason: 'not needed',
+};
+
+/** The state of a task the owner accepted without a merged PR. */
+const accepted: Partial<TaskState> = { status: 'done', phase: 'delivery', waitingOn: 'none', outcome: 'completed' };
+
 interface Harness {
   repo: TestRepo;
   /** The real path of the main checkout. */
@@ -854,7 +866,7 @@ describe('sdlc worktree finish', () => {
     expect(process.exitCode).toBe(exitCode);
   });
 
-  it('keeps a branch git will not delete, says so, and exits 0', async () => {
+  it('says a squash-merged branch has commits not in origin/main', async () => {
     const h = setup(merged);
     await started(h);
     commitInWorktree(h);
@@ -870,11 +882,162 @@ describe('sdlc worktree finish', () => {
     expect(process.exitCode).toBe(exitCode);
     expect(h.calls).toContainEqual(['branch', '-d', BRANCH]);
     expect(h.out.join('\n')).toContain(
-      `branch ${BRANCH} kept: git branch -d refused (squash merge?); check it and delete it yourself`,
+      `branch ${BRANCH} kept: it has 1 commit that is not in origin/main, though #5 has a merged PR (a squash or rebase merge leaves the original commits out); check it and delete it yourself`,
     );
     expect(existsSync(h.worktree)).toBe(false);
     expect(branches(h)).toEqual([BRANCH]);
     expectNoDestructiveGit(h.calls);
+  });
+
+  it('finishes a cancelled task, keeps its branch and says why', async () => {
+    const h = setup(cancelled);
+    await started(h);
+    commitInWorktree(h);
+    commitInWorktree(h, 'second.txt');
+
+    await run(h, 'finish', '5');
+
+    expect(h.err).toEqual([]);
+    expect(existsSync(h.worktree)).toBe(false);
+    expect(branches(h)).toEqual([BRANCH]);
+    expect(h.out.join('\n')).toContain(
+      `branch ${BRANCH} kept: it has 2 commits that are not in origin/main, and #5 was cancelled; push the branch to keep the work, or delete it yourself`,
+    );
+    expect(h.out.join('\n')).not.toContain('squash');
+    expectNoDestructiveGit(h.calls);
+  });
+
+  it('says an accepted task without a merged PR was accepted, not merged', async () => {
+    const h = setup(accepted);
+    await started(h);
+    commitInWorktree(h);
+
+    await run(h, 'finish', '5');
+
+    expect(h.out.join('\n')).toContain(
+      `branch ${BRANCH} kept: it has 1 commit that is not in origin/main, and #5 was accepted without a merged PR; push the branch to keep the work, or delete it yourself`,
+    );
+  });
+
+  it('says a task accepted after a reopen has no merged PR since the reopen', async () => {
+    const h = setup({ ...accepted, ...merged, reopenedAt: REOPENED });
+    await started(h);
+    commitInWorktree(h);
+
+    await run(h, 'finish', '5');
+
+    expect(h.out.join('\n')).toContain(
+      `branch ${BRANCH} kept: it has 1 commit that is not in origin/main, and #5 was accepted without a merged PR since the reopen; push the branch to keep the work, or delete it yourself`,
+    );
+  });
+
+  it('gives the cancelled note for a task reopened and cancelled again', async () => {
+    const h = setup({ ...cancelled, ...merged, reopenedAt: REOPENED });
+    await started(h);
+    commitInWorktree(h);
+
+    await run(h, 'finish', '5');
+
+    expect(h.out.join('\n')).toContain('and #5 was cancelled');
+    expect(h.out.join('\n')).not.toContain('merged PR');
+  });
+
+  it('calls a task that is awaiting deployment merged, also without a PR record', async () => {
+    const h = setup({ status: 'awaiting_deployment', phase: 'delivery', waitingOn: 'none' });
+    await started(h);
+    commitInWorktree(h);
+
+    await run(h, 'finish', '5');
+
+    expect(h.out.join('\n')).toContain('not in origin/main, though #5 has a merged PR');
+  });
+
+  it('names the pushed task branch when the commit missing there is unpushed', async () => {
+    const h = setup(cancelled);
+    await started(h);
+    commitInWorktree(h);
+    h.git(['push', '-q', '-u', 'origin', BRANCH], h.worktree);
+    commitInWorktree(h, 'later.txt');
+
+    await run(h, 'finish', '5');
+
+    expect(h.out.join('\n')).toContain(`it has 1 commit that is not in origin/${BRANCH}, and #5 was cancelled`);
+  });
+
+  it('does not blame a squash merge when a merged task is compared with another ref', async () => {
+    const h = setup(merged);
+    await started(h);
+    commitInWorktree(h);
+    h.git(['push', '-q', '-u', 'origin', BRANCH], h.worktree);
+    commitInWorktree(h, 'later.txt');
+
+    await run(h, 'finish', '5');
+
+    expect(h.out.join('\n')).toContain(
+      `branch ${BRANCH} kept: it has 1 commit that is not in origin/${BRANCH}, though #5 has a merged PR; check it and delete it yourself`,
+    );
+    expect(h.out.join('\n')).not.toContain('squash');
+  });
+
+  it('deletes a cancelled branch that is fully pushed to its own remote branch', async () => {
+    const h = setup(cancelled);
+    await started(h);
+    commitInWorktree(h);
+    h.git(['push', '-q', '-u', 'origin', BRANCH], h.worktree);
+
+    await run(h, 'finish', '5');
+
+    expect(h.out.join('\n')).toContain(`deleted branch ${BRANCH}`);
+    expect(branches(h)).toEqual([]);
+  });
+
+  it('names HEAD of the main checkout when the branch has no upstream', async () => {
+    const h = setup(cancelled);
+    await started(h);
+    commitInWorktree(h);
+    h.git(['branch', '--unset-upstream', BRANCH]);
+
+    await run(h, 'finish', '5');
+
+    expect(h.out.join('\n')).toContain('it has 1 commit that is not in HEAD of the main checkout, and #5 was cancelled');
+  });
+
+  /** Makes every git call that starts with `command` fail with `error: boom`; the others run as before. */
+  function failGit(h: Harness, command: string): void {
+    const git = h.ctx.git;
+    h.ctx.git = args =>
+      args.join(' ').startsWith(command)
+        ? Promise.resolve({ code: 1, stdout: '', stderr: 'error: boom\n' })
+        : git(args);
+  }
+
+  it('quotes git when branch -d refuses for another reason, and exits 0', async () => {
+    const h = setup(merged);
+    await started(h);
+    failGit(h, `branch -d ${BRANCH}`);
+
+    await run(h, 'finish', '5');
+
+    expect(h.err).toEqual([]);
+    expect(process.exitCode).toBe(exitCode);
+    expect(h.out.join('\n')).toContain(
+      `branch ${BRANCH} kept: git branch -d refused (error: boom); check it and delete it yourself`,
+    );
+  });
+
+  it('quotes git when the commits of a kept branch cannot be counted', async () => {
+    const h = setup(cancelled);
+    await started(h);
+    commitInWorktree(h);
+    failGit(h, `branch -d ${BRANCH}`);
+    failGit(h, 'rev-list');
+
+    await run(h, 'finish', '5');
+
+    expect(h.out.join('\n')).toContain(
+      `branch ${BRANCH} kept: git branch -d refused (error: boom); check it and delete it yourself`,
+    );
+    expect(h.out.join('\n')).not.toContain('commit');
   });
 
   it('reports a worktree git will not remove, and leaves the branch alone', async () => {

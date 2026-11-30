@@ -254,6 +254,69 @@ async function updateMainCheckout(ctx: WorktreeContext): Promise<{ updated: bool
   return { updated: true, note: `main checkout updated: ${shown(mergeArgs)}` };
 }
 
+/** How a task that `finish` accepts stands, as far as a kept branch is concerned. */
+type FinishOutcome = 'merged' | 'cancelled' | 'accepted';
+
+/** A task that was not cancelled, has no merge on record and awaits no deployment was accepted by the owner. */
+function outcomeOf(task: TrackedTask): FinishOutcome {
+  const { outcome, status } = task.state;
+  if (outcome === 'cancelled') return 'cancelled';
+  return mergeOnRecord(task.state) || status === 'awaiting_deployment' ? 'merged' : 'accepted';
+}
+
+/** The commits of a branch that are not in the ref `git branch -d` compares it with. */
+interface UnmergedCommits {
+  /** The full name of that ref, or `HEAD`. */
+  ref: string;
+  /** The ref in words: `origin/main`, `HEAD of the main checkout`. */
+  label: string;
+  count: number;
+}
+
+/**
+ * Counts them against what `git branch -d` compares with: the upstream of the branch while that ref exists,
+ * else HEAD of the main checkout. Both calls only read. `undefined` when git cannot count.
+ */
+async function unmergedCommits(git: GitRunner, branch: string): Promise<UnmergedCommits | undefined> {
+  const upstream = await git(['rev-parse', '--symbolic-full-name', `${branch}@{upstream}`]);
+  const ref = (upstream.code === 0 ? upstream.stdout.trim() : '') || 'HEAD';
+  const counted = await git(['rev-list', '--count', `${ref}..refs/heads/${branch}`]);
+  if (counted.code !== 0) return undefined;
+  const label = ref === 'HEAD' ? 'HEAD of the main checkout' : ref.replace(/^refs\/(?:remotes|heads)\//, '');
+  return { ref, label, count: Number(counted.stdout.trim()) };
+}
+
+/**
+ * Why the branch stays, from what was checked: how many commits are not in what git compared with, and how
+ * the task stands. Without such commits git refused for another reason, which is then quoted.
+ */
+function keptBranchNote(
+  branch: string,
+  issue: number,
+  outcome: FinishOutcome,
+  defaultBranch: string,
+  unmerged: UnmergedCommits | undefined,
+  refusal: GitResult,
+  reopened: boolean,
+): string {
+  const kept = `branch ${branch} kept:`;
+  if (unmerged === undefined || unmerged.count === 0) {
+    return `${kept} git branch -d refused (${firstLine(reasonOf(refusal))}); check it and delete it yourself`;
+  }
+  const { ref, label, count } = unmerged;
+  const commits = count === 1 ? '1 commit that is' : `${count} commits that are`;
+  const missing = `${kept} it has ${commits} not in ${label}`;
+  if (outcome === 'merged') {
+    const squashed =
+      ref === `refs/remotes/${REMOTE}/${defaultBranch}` ? ' (a squash or rebase merge leaves the original commits out)' : '';
+    return `${missing}, though #${issue} has a merged PR${squashed}; check it and delete it yourself`;
+  }
+  // A reopened task may have a merged PR from before the reopen, which no longer counts.
+  const since = reopened ? ' since the reopen' : '';
+  const ended = outcome === 'cancelled' ? 'was cancelled' : `was accepted without a merged PR${since}`;
+  return `${missing}, and #${issue} ${ended}; push the branch to keep the work, or delete it yourself`;
+}
+
 /**
  * Cleans up after the merge of #issue: refuses while the worktree has changes (untracked files included,
  * whatever the user's git config hides) or holds ignored `.env` files or directories, and when the command
@@ -261,8 +324,9 @@ async function updateMainCheckout(ctx: WorktreeContext): Promise<{ updated: bool
  * It also refuses a task that is neither awaiting deployment nor done and has no merge on record: any merged
  * PR counts, but after a reopen only a final PR merged since. Then it fast-forwards the main checkout to the
  * fetched default branch when that checkout is on it and clean (and only reports when it is not), runs
- * `git worktree remove` and `git branch -d`. A refused `branch -d` (a squash merge leaves the commits
- * unmerged) keeps the branch and is no failure. With `dryRun` only the checks run.
+ * `git worktree remove` and `git branch -d`. A refused `branch -d` keeps the branch and is no failure: the
+ * note says how many commits are not in what git compared with, and whether the task merged, was cancelled
+ * or was accepted. With `dryRun` only the checks run.
  */
 export async function worktreeFinish(
   ctx: WorktreeContext,
@@ -341,11 +405,12 @@ export async function worktreeFinish(
 
   const deleted = await ctx.git(deleteArgs);
   result.branchDeleted = deleted.code === 0;
-  result.notes.push(
-    result.branchDeleted
-      ? `deleted branch ${branch}`
-      : `branch ${branch} kept: git branch -d refused (squash merge?); check it and delete it yourself`,
-  );
+  if (result.branchDeleted) result.notes.push(`deleted branch ${branch}`);
+  else {
+    const unmerged = await unmergedCommits(ctx.git, branch);
+    const reopened = task.state.reopenedAt !== undefined;
+    result.notes.push(keptBranchNote(branch, issue, outcomeOf(task), defaultBranch, unmerged, deleted, reopened));
+  }
   return result;
 }
 
