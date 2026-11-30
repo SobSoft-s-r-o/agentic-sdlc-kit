@@ -22,6 +22,8 @@ Tests that pin today's behaviour: `tests/commands/worktree.test.ts` around lines
 - Rulings made during implementation; they amend decision 3 of the plan:
   - A task reads as accepted only with an owner decision on record, no merge on record and no final merge recorded. After a reopen the note says `was accepted with no final PR merged since the reopen`.
   - The squash or rebase hint appears only when this run fetched `origin/<default>`; otherwise the note says it was not fetched and may be out of date.
+  - The docs state the refusal by status (neither Awaiting deployment nor Done) and say a branch is kept when `git branch -d` refuses it.
+- Left as it is, for the owner to know: a reopened task that ships by deploy, whose merge from before the reopen was never recorded and is recorded afterwards, becomes Awaiting deployment and `finish` accepts it. It needs a cancel with an unrecorded merge, then a reopen.
 
 ## Files
 
@@ -43,11 +45,12 @@ Tests that pin today's behaviour: `tests/commands/worktree.test.ts` around lines
 - Task 1 done and reviewed (`7e49c1b`).
 - Task 2 done and reviewed after one fix round (`bad6d6d`, `468a4d8`, `b012b0a`).
 - Task 3 done and reviewed after one fix round (`91b1179`, `3b04660`, `8ccb575`). Docs state the rule by status (Awaiting deployment or Done pass).
+- Whole-branch review by `sdlc-final-reviewer`: no critical or important findings. Four small text findings fixed and re-reviewed (`01efb20`).
 
 ## Next
 
-1. Whole-branch review.
-2. Quality gate, push, PR (`Related to #33`, `Scope: final`, `Targets: npm`), review handoff.
+1. Quality gate, push, PR (`Related to #33`, `Scope: final`, `Targets: npm`), review handoff.
+2. The owner merges.
 
 ## Refs
 
