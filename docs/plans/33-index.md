@@ -46,13 +46,17 @@ Tests that pin today's behaviour: `tests/commands/worktree.test.ts` around lines
 - Task 2 done and reviewed after one fix round (`bad6d6d`, `468a4d8`, `b012b0a`).
 - Task 3 done and reviewed after one fix round (`91b1179`, `3b04660`, `8ccb575`). Docs state the rule by status (Awaiting deployment or Done pass).
 - Whole-branch review by `sdlc-final-reviewer`: no critical or important findings. Four small text findings fixed and re-reviewed (`01efb20`).
+- Verification passed at `d0b95a9`: typecheck, 4559 tests and build; 22 worktree tests fail with the old source.
+- PR #34 opened (`Related to #33`, `Scope: final`, `Targets: npm`) and handed over for review.
 
 ## Next
 
-1. Quality gate, push, PR (`Related to #33`, `Scope: final`, `Targets: npm`), review handoff.
-2. The owner merges.
+1. The owner reviews and merges PR #34. Review findings get new commits on this branch.
+2. After the merge: `sdlc reconcile --issue 33`. The task then awaits the `npm` release, which needs the owner's explicit confirmation.
+3. From the main checkout: `sdlc worktree finish 33`.
 
 ## Refs
 
 - Issue: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/issues/33
 - Found while cancelling #32.
+- PR: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/pull/34
