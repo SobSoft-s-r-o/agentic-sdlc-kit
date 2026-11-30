@@ -18,6 +18,9 @@ const cfg = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixture
 const types = typeRegistry(cfg);
 const NOW = '2026-06-01T00:00:00.000Z';
 const SHA = 'a'.repeat(40);
+const SHA2 = 'b'.repeat(40);
+/** A reopen of a task, later than `NOW`. */
+const REOPENED = '2026-06-02T00:00:00.000Z';
 const BRANCH = 'task/5-add-login';
 const DIR = '.worktrees/5-add-login';
 
@@ -580,6 +583,81 @@ describe('sdlc worktree finish', () => {
 
   it.each(['awaiting_deployment', 'done'] as const)('lets a task that is %s finish without a PR record', async status => {
     const h = setup({ status, phase: 'delivery', waitingOn: 'none' });
+    await started(h);
+
+    await run(h, 'finish', '5');
+
+    expect(h.err).toEqual([]);
+    expect(existsSync(h.worktree)).toBe(false);
+  });
+
+  it('refuses a reopened task whose only merged PR is older than the reopen', async () => {
+    const h = setup({ ...merged, reopenedAt: REOPENED, status: 'in_review', phase: 'review' });
+    await started(h);
+
+    await run(h, 'finish', '5');
+
+    expect(process.exitCode).toBe(1);
+    expect(h.err).toEqual([
+      `#5 was reopened at ${REOPENED} and no final PR has merged since; a merge from before the reopen no longer counts`,
+    ]);
+    expect(has(h.calls, 'worktree', 'remove')).toBe(false);
+    expect(existsSync(h.worktree)).toBe(true);
+  });
+
+  it('does not count a partial PR merged after a reopen', async () => {
+    const h = setup({
+      prs: [
+        { number: 50, scope: 'final', mergeSha: SHA },
+        { number: 51, scope: 'partial', mergeSha: SHA2 },
+      ],
+      reopenedAt: REOPENED,
+      status: 'in_progress',
+    });
+    await started(h);
+
+    await run(h, 'finish', '5');
+
+    expect(h.err[0]).toContain('#5 was reopened at');
+  });
+
+  it('does not count a final merge older than the reopen that was recorded after it', async () => {
+    const h = setup({
+      prs: [{ number: 50, scope: 'final', mergeSha: SHA }],
+      reopenedAt: REOPENED,
+      finalMergedAt: '2026-06-01T00:00:00.000Z',
+      status: 'paused',
+      waitingOn: 'owner',
+    });
+    await started(h);
+
+    await run(h, 'finish', '5');
+
+    expect(h.err[0]).toContain('#5 was reopened at');
+    expect(existsSync(h.worktree)).toBe(true);
+  });
+
+  it('lets a reopened task finish once a final PR merged after the reopen', async () => {
+    const h = setup({
+      prs: [
+        { number: 50, scope: 'final', mergeSha: SHA },
+        { number: 51, scope: 'final', mergeSha: SHA2 },
+      ],
+      reopenedAt: REOPENED,
+      finalMergedAt: '2026-06-03T00:00:00.000Z',
+      status: 'paused',
+      waitingOn: 'owner',
+    });
+    await started(h);
+
+    await run(h, 'finish', '5');
+
+    expect(h.err).toEqual([]);
+    expect(existsSync(h.worktree)).toBe(false);
+  });
+
+  it('still lets a merged partial PR count on a task that was never reopened', async () => {
+    const h = setup({ prs: [{ number: 50, scope: 'partial', mergeSha: SHA }] });
     await started(h);
 
     await run(h, 'finish', '5');

@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { Command } from 'commander';
-import type { Status } from '../core/types.js';
+import { isAfter } from '../core/stateMachine.js';
+import type { Status, TaskState } from '../core/types.js';
 import { isPathUnder, listWorktrees, taskSlug, WORKTREES_DIR, type Worktree } from '../git/worktrees.js';
 import { realPathOf } from '../hooks/resolve.js';
 import type { GitRunner } from '../install/provision.js';
@@ -164,12 +165,28 @@ async function taskWorktreeOf(ctx: WorktreeContext, issue: number): Promise<Task
   return only;
 }
 
-/** The statuses of a task whose final PR has merged. */
+/** The statuses that need no merge on record: awaiting deployment, or done (cancelled and accepted tasks too). */
 const PAST_MERGE: readonly Status[] = ['awaiting_deployment', 'done'];
 
-/** A PR of the task merged (the state comment records its `mergeSha`), or the task is already past its merge. */
-const merged = (task: TrackedTask): boolean =>
-  task.state.prs.some(pr => pr.mergeSha !== undefined) || PAST_MERGE.includes(task.state.status);
+/**
+ * Whether the state comment records a merge that still counts. On a task that was never reopened that is
+ * any PR with a `mergeSha`, or the final merge. A reopen keeps the old `mergeSha`s and a PR record has no
+ * merge time, so after it only a final merge later than the reopen counts (`reconcile` may record an older
+ * one afterwards).
+ */
+function mergeOnRecord(state: TaskState): boolean {
+  const { prs, finalMergedAt, reopenedAt } = state;
+  if (reopenedAt === undefined) return finalMergedAt !== undefined || prs.some(pr => pr.mergeSha !== undefined);
+  return finalMergedAt !== undefined && isAfter(finalMergedAt, reopenedAt);
+}
+
+/** Why `finish` refuses `task` for want of a merge, or `undefined` when it does not. */
+function finishRefusal(task: TrackedTask): string | undefined {
+  const { status, reopenedAt } = task.state;
+  if (PAST_MERGE.includes(status) || mergeOnRecord(task.state)) return undefined;
+  if (reopenedAt === undefined) return `#${task.issue} has no merged PR yet`;
+  return `#${task.issue} was reopened at ${reopenedAt} and no final PR has merged since; a merge from before the reopen no longer counts`;
+}
 
 /**
  * Always asked for: with `status.showUntrackedFiles=no` in the user's config a plain `git status` hides
@@ -239,12 +256,13 @@ async function updateMainCheckout(ctx: WorktreeContext): Promise<{ updated: bool
 
 /**
  * Cleans up after the merge of #issue: refuses while the worktree has changes (untracked files included,
- * whatever the user's git config hides), holds ignored `.env` files or directories, or no PR of the task has
- * merged (unless it is awaiting deployment or done), and when the command runs inside that worktree
- * (its directory would vanish under the caller: run it from the main checkout). Then it fast-forwards
- * the main checkout to the fetched default branch when that checkout is on it and clean (and only reports
- * when it is not), runs `git worktree remove` and `git branch -d`. A refused `branch -d` (a squash merge
- * leaves the commits unmerged) keeps the branch and is no failure. With `dryRun` only the checks run.
+ * whatever the user's git config hides) or holds ignored `.env` files or directories, and when the command
+ * runs inside that worktree (its directory would vanish under the caller: run it from the main checkout).
+ * It also refuses a task that is neither awaiting deployment nor done and has no merge on record: any merged
+ * PR counts, but after a reopen only a final PR merged since. Then it fast-forwards the main checkout to the
+ * fetched default branch when that checkout is on it and clean (and only reports when it is not), runs
+ * `git worktree remove` and `git branch -d`. A refused `branch -d` (a squash merge leaves the commits
+ * unmerged) keeps the branch and is no failure. With `dryRun` only the checks run.
  */
 export async function worktreeFinish(
   ctx: WorktreeContext,
@@ -260,9 +278,11 @@ export async function worktreeFinish(
     );
   }
 
+  const task = await fetchTask(ctx, issue);
   // Every reason to refuse is reported at once.
   const blockers: string[] = [];
-  if (!merged(await fetchTask(ctx, issue))) blockers.push(`#${issue} has no merged PR yet`);
+  const refusal = finishRefusal(task);
+  if (refusal !== undefined) blockers.push(refusal);
   // A worktree whose directory is gone has no changes to look at; `worktree remove` clears its record.
   if (!worktree.prunable) {
     const status = await ctx.git(['-C', worktree.path, 'status', '--porcelain', UNTRACKED_FILES, IGNORED_FILES]);
