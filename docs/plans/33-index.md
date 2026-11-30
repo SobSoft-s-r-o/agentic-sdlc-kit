@@ -42,11 +42,12 @@ Tests that pin today's behaviour: `tests/commands/worktree.test.ts` around lines
 - Owner approved the plan; implementation with `superpowers:subagent-driven-development`. Ledger: `.superpowers/sdd/2026-11-30-worktree-finish-unmerged-tasks/progress.md` (ignored by git).
 - Task 1 done and reviewed (`7e49c1b`).
 - Task 2 done and reviewed after one fix round (`bad6d6d`, `468a4d8`, `b012b0a`).
+- Task 3 done and reviewed after one fix round (`91b1179`, `3b04660`, `8ccb575`). Docs state the rule by status (Awaiting deployment or Done pass).
 
 ## Next
 
-1. Task 3: docs.
-2. Whole-branch review, quality gate, push, PR (`Related to #33`, `Scope: final`, `Targets: npm`), review handoff.
+1. Whole-branch review.
+2. Quality gate, push, PR (`Related to #33`, `Scope: final`, `Targets: npm`), review handoff.
 
 ## Refs
 
