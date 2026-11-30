@@ -19,6 +19,9 @@ Tests that pin today's behaviour: `tests/commands/worktree.test.ts` around lines
 ## Decisions
 
 - Approved by the owner: fix 2 and 3, align the docs, leave the `status` and `doctor` hint as it is.
+- Rulings made during implementation; they amend decision 3 of the plan:
+  - A task reads as accepted only with an owner decision on record, no merge on record and no final merge recorded. After a reopen the note says `was accepted with no final PR merged since the reopen`.
+  - The squash or rebase hint appears only when this run fetched `origin/<default>`; otherwise the note says it was not fetched and may be out of date.
 
 ## Files
 
@@ -38,10 +41,11 @@ Tests that pin today's behaviour: `tests/commands/worktree.test.ts` around lines
 
 - Owner approved the plan; implementation with `superpowers:subagent-driven-development`. Ledger: `.superpowers/sdd/2026-11-30-worktree-finish-unmerged-tasks/progress.md` (ignored by git).
 - Task 1 done and reviewed (`7e49c1b`).
+- Task 2 done and reviewed after one fix round (`bad6d6d`, `468a4d8`, `b012b0a`).
 
 ## Next
 
-1. Task 2: kept branch note. Task 3: docs.
+1. Task 3: docs.
 2. Whole-branch review, quality gate, push, PR (`Related to #33`, `Scope: final`, `Targets: npm`), review handoff.
 
 ## Refs
