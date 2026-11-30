@@ -36,10 +36,13 @@ Tests that pin today's behaviour: `tests/commands/worktree.test.ts` around lines
 - Plan by `sdlc-architect`: `docs/superpowers/plans/2026-11-30-worktree-finish-unmerged-tasks.md`. Amended before publishing: after a reopen `finalMergedAt` must be later than `reopenedAt` (one more test).
 - Plan published for approval.
 
+- Owner approved the plan; implementation with `superpowers:subagent-driven-development`. Ledger: `.superpowers/sdd/2026-11-30-worktree-finish-unmerged-tasks/progress.md` (ignored by git).
+- Task 1 done and reviewed (`7e49c1b`).
+
 ## Next
 
-1. Wait for the owner's approval of the plan.
-2. `npm ci`, then implementation with `superpowers:subagent-driven-development` (three tasks).
+1. Task 2: kept branch note. Task 3: docs.
+2. Whole-branch review, quality gate, push, PR (`Related to #33`, `Scope: final`, `Targets: npm`), review handoff.
 
 ## Refs
 
