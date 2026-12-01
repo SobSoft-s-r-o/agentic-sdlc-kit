@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "kit": "0.5.1",
+  "kit": "0.5.2",
   "entries": [
     {
       "path": ".claude/agents/sdlc-analyst.md",
@@ -104,7 +104,7 @@
     {
       "path": ".claude/skills/sdlc-delivery/SKILL.md",
       "kind": "file",
-      "hash": "sha256:0a6979ba284bcf898bb5c4d909ba3abccdd1861a6f445dff7dcff4690cbb2838"
+      "hash": "sha256:9a8b78da040c0ac124468e338a5d487cc6b85d120df8ad9f52f7d2299708c79d"
     },
     {
       "path": ".claude/skills/sdlc-orientation/SKILL.md",
@@ -114,7 +114,7 @@
     {
       "path": ".claude/skills/sdlc-task-tracking/SKILL.md",
       "kind": "file",
-      "hash": "sha256:2e05eea0dd5629632af0252c385d0e26f513304e68e7403c9c7e8168eb35f4b9"
+      "hash": "sha256:fb6f1b8aa581d20b24684c2a536013e81119e11a27cf8ecb75f6caf137c9cb03"
     },
     {
       "path": ".github/pull_request_template.md",
@@ -166,7 +166,7 @@
     {
       "path": "CLAUDE.md",
       "kind": "md-block",
-      "hash": "sha256:fc826305138a53f9cf29b9706b02129a7852d16f329cac1e3d41b0969e1c3f23"
+      "hash": "sha256:2a45cad6efdbe20153e0cb4ea6e7bf5a19ddff71d11575eeaa9a11a172827949"
     }
   ]
 }
