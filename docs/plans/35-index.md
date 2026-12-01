@@ -19,14 +19,18 @@ Publish 0.5.2 to npm with the `worktree finish` fix of #33.
 - Task 1 done and reviewed (`e02b145`): version 0.5.2, changelog, `kit_ref: v0.5.1`, `upgrade`.
 - Whole-branch review by `sdlc-final-reviewer`: no critical finding; the release conditions hold. Its one important finding was this index, now updated.
 
+- Verification passed at `3030de2`: typecheck, 4559 tests, build and the release checks.
+- PR #36 opened (`Related to #35`, `Scope: final`, `Targets: npm`) and handed over for review.
+
 ## Next
 
-1. Verification, pull request, review handoff.
-2. The owner merges.
+1. The owner reviews and merges PR #36. Review findings get new commits on this branch.
+2. After the merge: `sdlc reconcile --issue 35`.
 3. Only on the owner's explicit confirmation: `git tag v0.5.2 <merge sha>`, push the tag, watch the `release` workflow, check npm and the GitHub release. The changelog says 2026-12-01: on a later day, tell the owner first.
-4. `sdlc reconcile` (#33 and #35 Done), then `sdlc worktree finish 35` from the main checkout.
+4. After publishing: `sdlc reconcile` (#33 and #35 Done), then `sdlc worktree finish 35` from the main checkout.
 
 ## Refs
 
 - Issue: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/issues/35
 - Previous release: #30, `docs/superpowers/plans/2026-11-29-release-0-5-1.md`
+- PR: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/pull/36
