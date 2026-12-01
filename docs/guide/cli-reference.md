@@ -41,7 +41,7 @@ Every `sdlc` command in one line each, with the options you will use most. For t
 | Command | What it does |
 |---|---|
 | `worktree start <issue> [--dry-run]` | Create `.worktrees/<issue>-<slug>` on `task/<issue>-<slug>` from the fetched default branch |
-| `worktree finish <issue> [--dry-run]` | After the merge, from the main checkout: fast-forward the default branch when it can, remove the worktree, delete the branch. Never forced |
+| `worktree finish <issue> [--dry-run]` | After the merge, or once the task is cancelled or accepted, from the main checkout: fast-forward the default branch when it can, remove the worktree, delete the branch. Never forced; a branch `git branch -d` refuses to delete is kept, and the output says why |
 | `board ensure` | Create the board, or add its missing fields, options, views and labels. Add-only. Run it after enabling a task type |
 
 ## Install and maintenance

@@ -60,7 +60,32 @@ The task is done but its worktree is still there. Run `npx --no-install sdlc wor
 
 ### `worktree finish` printed "main checkout not updated: it has changes"
 
-The worktree and branch were removed, but the main checkout was not fast-forwarded, because it has uncommitted changes or is not on the default branch. Commit or stash them, then `git pull`. (If it refused completely, check that you are not standing inside the worktree.)
+The worktree was removed (and the branch too, unless the output says it was kept), but the main checkout was not fast-forwarded, because it has uncommitted changes or is not on the default branch. Commit or stash them, then `git pull`. (If it refused completely, check that you are not standing inside the worktree.)
+
+### `worktree finish` kept the branch
+
+The output has a line that starts `branch task/<issue>-<slug> kept:`. The command did not fail. The worktree is removed, but `git branch -d` refused to delete the branch, and `finish` never forces it.
+
+Usually the branch has commits that are missing from the ref git compares it with: the branch's upstream while that ref exists, otherwise `HEAD` of the main checkout. The line counts those commits and names the ref, for example `it has 2 commits that are not in origin/main`. git checks only that ref. So a branch pushed in full with `git push -u`, which makes its remote branch the upstream, is deleted even when nothing was merged into the default branch.
+
+The line then says how the task stands (`main` stands for your default branch):
+
+| The line goes on | What it means |
+|---|---|
+| `and #<issue> was cancelled` | The task was cancelled. |
+| `and #<issue> was accepted without a merged PR` | An owner decision ended the task, and no merge is on record. |
+| `and #<issue> was accepted with no final PR merged since the reopen` | An owner decision ended a reopened task. A partial PR, or a PR from before the reopen, may have merged. |
+| `though #<issue> has a merged PR (a squash or rebase merge leaves the original commits out)` | git compared with `origin/main`, fetched in this run. You can expect this after a squash or rebase merge, but it does not prove that these commits were in the merged PR. |
+| `though #<issue> has a merged PR (origin/main was not fetched in this run, so it may be out of date)` | The line `main checkout not updated: …` says why. Run `git fetch origin main` before you look at the commits. |
+| `though #<issue> has a merged PR`, with no brackets after it | git compared with another ref, for example the task's own remote branch (you have commits you did not push) or `HEAD` of the main checkout. |
+
+A line that says `git branch -d refused (…)` quotes git instead: it refused for another reason, or the commits could not be counted.
+
+What to do, from the main checkout:
+
+1. Look at the commits. Use the ref the line names, or `HEAD` for `HEAD of the main checkout`: `git log origin/main..task/<issue>-<slug>`. A line that quotes git (`git branch -d refused (…)`) names no ref. For such a line the ref is `HEAD`, unless the branch has an upstream whose ref exists: git then compares with the upstream, so use that. Resolve what git reports in the brackets, too.
+2. To keep the work, push the branch: `git push -u origin task/<issue>-<slug>`. After that, `git branch -d task/<issue>-<slug>` deletes the local branch.
+3. To drop the work, the owner runs `git branch -D task/<issue>-<slug>`. This discards the commits that exist only on that branch. It is the owner's decision, and the agent never runs this command.
 
 ## Hooks and modes
 
