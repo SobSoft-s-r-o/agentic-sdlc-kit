@@ -13,11 +13,13 @@ Publish 0.5.2 to npm with the `worktree finish` fix of #33.
 
 - Task #35 (feature), worktree from `e4fba5c`.
 - Design published on the issue and approved by the owner.
-- Planning started; `sdlc-architect` drafts the plan.
+- Planning started; `sdlc-architect` drafted the plan: `docs/superpowers/plans/2026-12-01-release-0-5-2.md`.
+- Plan published for approval.
 
 ## Next
 
-1. Save the plan, publish it for approval.
+1. Owner approves the plan.
+2. Implementation with `superpowers:subagent-driven-development`.
 
 ## Refs
 
