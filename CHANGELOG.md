@@ -6,9 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-01
+
+A bug-fix release for `sdlc worktree finish`.
+
 ### Fixed
 
 - `sdlc worktree finish` no longer counts a merge from before a reopen. A kept branch is described by how many commits are not in its upstream (or `HEAD` of the main checkout) and whether the task merged, was cancelled or was accepted, instead of "squash merge?". The docs say that cancelled and accepted tasks finish too (#33).
+
+### Changed
+
+- The kit's own configuration pins `kit_ref: v0.5.1`.
 
 ## [0.5.1] - 2026-11-29
 
@@ -152,7 +160,8 @@ First release. It installs an agentic SDLC into any repository: the task lifecyc
 - Secret guard: the pre-commit and pre-push hooks run 76 content rules and 10 file-name rules. Output is masked and the guard fails closed; gitleaks is optional.
 - `sdlc doctor`: preflight and install checks.
 
-[Unreleased]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.4.0...v0.4.1
