@@ -15,11 +15,16 @@ Publish 0.5.2 to npm with the `worktree finish` fix of #33.
 - Design published on the issue and approved by the owner.
 - Planning started; `sdlc-architect` drafted the plan: `docs/superpowers/plans/2026-12-01-release-0-5-2.md`.
 - Plan published for approval.
+- Owner approved the plan; implementation with `superpowers:subagent-driven-development`. Ledger: `.superpowers/sdd/2026-12-01-release-0-5-2/progress.md` (ignored by git).
+- Task 1 done and reviewed (`e02b145`): version 0.5.2, changelog, `kit_ref: v0.5.1`, `upgrade`.
+- Whole-branch review by `sdlc-final-reviewer`: no critical finding; the release conditions hold. Its one important finding was this index, now updated.
 
 ## Next
 
-1. Owner approves the plan.
-2. Implementation with `superpowers:subagent-driven-development`.
+1. Verification, pull request, review handoff.
+2. The owner merges.
+3. Only on the owner's explicit confirmation: `git tag v0.5.2 <merge sha>`, push the tag, watch the `release` workflow, check npm and the GitHub release. The changelog says 2026-12-01: on a later day, tell the owner first.
+4. `sdlc reconcile` (#33 and #35 Done), then `sdlc worktree finish 35` from the main checkout.
 
 ## Refs
 
