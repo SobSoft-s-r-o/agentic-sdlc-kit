@@ -1,0 +1,167 @@
+import { compileGlob } from './glob.js';
+import type { GateLevel, GateName, QualityConfig } from './types.js';
+
+/** `scoped`: only the commands of the scopes that changed. `full`: the whole `quality_gate`. `skipped`: nothing to check. */
+export type GateMode = 'scoped' | 'full' | 'skipped';
+
+export interface GateCommand {
+  command: string;
+  origin: 'always' | 'full' | GateLevel;
+  scope?: string;
+}
+
+export interface GatePlan {
+  gate: GateName;
+  mode: GateMode;
+  /** One sentence: why this mode. */
+  reason: string;
+  /** Scopes with changed files, in config order; empty unless `scoped`. */
+  scopes: { name: string; files: string[] }[];
+  /** Levels of the gate that contribute at least one command; empty unless `scoped`. */
+  levels: GateLevel[];
+  commands: GateCommand[];
+  /** Changed files dropped by `skip`. */
+  skipped: string[];
+}
+
+export interface GateInput {
+  quality: QualityConfig | undefined;
+  /** `cfg.qualityGate`. */
+  fullGate: readonly string[];
+  gate: GateName;
+  /** Repository-relative, forward slashes, as `git diff --name-only --no-renames` prints them. */
+  changed: readonly string[];
+  /** The changed files that exist at head. */
+  existing: ReadonlySet<string>;
+  base: string;
+  head: string;
+}
+
+/** The order a scope's levels run in, whatever order `gates` lists them. */
+const LEVEL_ORDER: readonly GateLevel[] = ['unit', 'integration', 'e2e'];
+
+/** A reason names at most this many files. */
+const MAX_LISTED_FILES = 5;
+
+/** POSIX single-quote quoting: `a b's` becomes `'a b'\''s'`. */
+export function shellQuote(text: string): string {
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+/** The files for a reason: the first five, then `and N more`. */
+function listFiles(files: readonly string[]): string {
+  if (files.length <= MAX_LISTED_FILES) return files.join(', ');
+  return `${files.slice(0, MAX_LISTED_FILES).join(', ')} and ${files.length - MAX_LISTED_FILES} more`;
+}
+
+/** Compiles a list of globs once into one predicate. */
+function compileAll(patterns: readonly string[]): (path: string) => boolean {
+  const matchers = patterns.map(pattern => compileGlob(pattern));
+  return path => matchers.some(matches => matches(path));
+}
+
+/**
+ * Decides which commands a change needs, from the files it touches and the `quality` block. Pure: it
+ * reads no repository and runs nothing.
+ *
+ * In order: no changed files is `skipped`; no `quality` block means the full gate; files that match
+ * `skip` are dropped, and if none are left the plan is `skipped`; a file that matches `full_when`, or
+ * that is in no scope, means the full gate; otherwise the plan is `scoped`: the `always` commands,
+ * then the commands of each changed scope, per level of the gate. A `{changed}` placeholder that has
+ * no existing file to stand for (every changed file was deleted) falls back to the full gate.
+ */
+export function planGate(input: GateInput): GatePlan {
+  const { quality, fullGate, gate, changed, existing, base, head } = input;
+
+  const skippedPlan = (reason: string, files: string[]): GatePlan => ({
+    gate,
+    mode: 'skipped',
+    reason,
+    scopes: [],
+    levels: [],
+    commands: [],
+    skipped: files,
+  });
+  const fullPlan = (reason: string, skippedFiles: string[]): GatePlan => ({
+    gate,
+    mode: 'full',
+    reason,
+    scopes: [],
+    levels: [],
+    commands: fullGate.map(command => ({ command, origin: 'full' as const })),
+    skipped: skippedFiles,
+  });
+
+  if (changed.length === 0) return skippedPlan('no changed files', []);
+  if (!quality) return fullPlan('no quality block: the full gate runs', []);
+
+  const isSkipped = compileAll(quality.skip);
+  const dropped = changed.filter(file => isSkipped(file));
+  const kept = changed.filter(file => !isSkipped(file));
+  if (kept.length === 0) return skippedPlan('every changed file is skipped', dropped);
+
+  const forcesFull = compileAll(quality.fullWhen);
+  const forcing = kept.filter(file => forcesFull(file));
+  if (forcing.length > 0) return fullPlan(`${listFiles(forcing)} match full_when`, dropped);
+
+  const scopes = quality.scopes.map(scope => ({ scope, inScope: compileAll(scope.paths) }));
+  const unscoped = kept.filter(file => !scopes.some(({ inScope }) => inScope(file)));
+  if (unscoped.length > 0) return fullPlan(`${listFiles(unscoped)} are in no scope`, dropped);
+
+  const hit = scopes
+    .map(({ scope, inScope }) => ({ scope, files: kept.filter(file => inScope(file)) }))
+    .filter(({ files }) => files.length > 0);
+
+  const commands: GateCommand[] = [];
+  const planned = new Set<string>();
+  /** Adds the command unless the plan already has that line. */
+  const add = (command: GateCommand): void => {
+    if (planned.has(command.command)) return;
+    planned.add(command.command);
+    commands.push(command);
+  };
+  /** One pass with a function replacer, so a file name is never read as a placeholder or a `$` pattern. */
+  const fill = (template: string, changedList: string): string =>
+    template.replace(/\{(changed|base|head)\}/g, (_match, name: string) =>
+      name === 'changed' ? changedList : name === 'base' ? base : head,
+    );
+  const quoted = (files: readonly string[]): string =>
+    files
+      .filter(file => existing.has(file))
+      .map(shellQuote)
+      .join(' ');
+
+  const allChanged = quoted(kept);
+  for (const template of quality.always) {
+    if (template.includes('{changed}') && allChanged === '') {
+      return fullPlan('only deletions and an always command needs {changed}', dropped);
+    }
+    add({ command: fill(template, allChanged), origin: 'always' });
+  }
+
+  const gateLevels = LEVEL_ORDER.filter(level => quality.gates[gate].includes(level));
+  for (const { scope, files } of hit) {
+    const scopeChanged = quoted(files);
+    for (const level of gateLevels) {
+      for (const template of scope[level]) {
+        if (template.includes('{changed}') && scopeChanged === '') {
+          return fullPlan(
+            `scope ${scope.name} changed only by deletions and its command needs {changed}`,
+            dropped,
+          );
+        }
+        add({ command: fill(template, scopeChanged), origin: level, scope: scope.name });
+      }
+    }
+  }
+
+  return {
+    gate,
+    mode: 'scoped',
+    reason: `changes are in ${hit.map(({ scope }) => scope.name).join(', ')}`,
+    scopes: hit.map(({ scope, files }) => ({ name: scope.name, files })),
+    levels: LEVEL_ORDER.filter(level => commands.some(command => command.origin === level)),
+    commands,
+    skipped: dropped,
+  };
+}

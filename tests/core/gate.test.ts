@@ -1,0 +1,251 @@
+import { describe, expect, it } from 'vitest';
+import { planGate, shellQuote, type GateInput } from '../../src/core/gate.js';
+import type { QualityConfig } from '../../src/core/types.js';
+
+const BASE = 'b'.repeat(40);
+const HEAD = 'h'.repeat(40);
+
+const QUALITY: QualityConfig = {
+  always: ['tsc'],
+  fullWhen: ['package.json'],
+  skip: ['docs/**', '**/*.md'],
+  scopes: [
+    {
+      name: 'core',
+      paths: ['src/core/**', 'tests/core/**'],
+      unit: ['vitest run tests/core'],
+      integration: [],
+      e2e: ['e2e core'],
+    },
+    {
+      name: 'hooks',
+      paths: ['src/hooks/**'],
+      unit: ['vitest related {changed}'],
+      integration: ['vitest run tests/core'],
+      e2e: [],
+    },
+  ],
+  gates: { task: ['unit', 'integration', 'e2e'], release: ['unit', 'integration', 'e2e'] },
+};
+
+function plan(changed: string[], overrides: Partial<GateInput> = {}) {
+  return planGate({
+    quality: QUALITY,
+    fullGate: ['npm test'],
+    gate: 'task',
+    changed,
+    existing: new Set(changed),
+    base: BASE,
+    head: HEAD,
+    ...overrides,
+  });
+}
+
+describe('planGate', () => {
+  it('skips an empty change', () => {
+    expect(plan([])).toMatchObject({ mode: 'skipped', reason: 'no changed files', commands: [] });
+  });
+
+  it('runs the full gate without a quality block', () => {
+    expect(plan(['src/core/a.ts'], { quality: undefined })).toMatchObject({
+      mode: 'full',
+      commands: [{ command: 'npm test', origin: 'full' }],
+    });
+  });
+
+  it('gives the reason for a missing quality block', () => {
+    expect(plan(['src/core/a.ts'], { quality: undefined }).reason).toBe(
+      'no quality block: the full gate runs',
+    );
+  });
+
+  it('skips a change that is only skipped files', () => {
+    expect(plan(['docs/a.md', 'README.md'])).toMatchObject({
+      mode: 'skipped',
+      reason: 'every changed file is skipped',
+      skipped: ['docs/a.md', 'README.md'],
+    });
+  });
+
+  it('goes full for a full_when file, and says which', () => {
+    expect(plan(['src/core/a.ts', 'package.json'])).toMatchObject({
+      mode: 'full',
+      reason: 'package.json match full_when',
+    });
+  });
+
+  it('goes full for a file in no scope, and says which', () => {
+    expect(plan(['src/core/a.ts', 'scripts/x.mjs'])).toMatchObject({
+      mode: 'full',
+      reason: 'scripts/x.mjs are in no scope',
+    });
+  });
+
+  it('names only the full_when files when a file in no scope is there too', () => {
+    expect(plan(['scripts/x.mjs', 'package.json']).reason).toBe('package.json match full_when');
+  });
+
+  it('skips a file that matches both skip and full_when', () => {
+    const quality = { ...QUALITY, fullWhen: ['**/*.md'] };
+    expect(plan(['docs/a.md'], { quality })).toMatchObject({ mode: 'skipped' });
+  });
+
+  it('keeps the skipped files and no scopes or levels in a full plan', () => {
+    expect(plan(['docs/a.md', 'package.json'])).toMatchObject({
+      mode: 'full',
+      scopes: [],
+      levels: [],
+      skipped: ['docs/a.md'],
+      commands: [{ command: 'npm test', origin: 'full' }],
+    });
+  });
+
+  it('runs always, then the levels of the one scope', () => {
+    const p = plan(['src/core/a.ts', 'docs/a.md']);
+    expect(p.mode).toBe('scoped');
+    expect(p.reason).toBe('changes are in core');
+    expect(p.scopes).toEqual([{ name: 'core', files: ['src/core/a.ts'] }]);
+    expect(p.levels).toEqual(['unit', 'e2e']);
+    expect(p.skipped).toEqual(['docs/a.md']);
+    expect(p.commands.map(c => c.command)).toEqual(['tsc', 'vitest run tests/core', 'e2e core']);
+    expect(p.commands).toEqual([
+      { command: 'tsc', origin: 'always' },
+      { command: 'vitest run tests/core', origin: 'unit', scope: 'core' },
+      { command: 'e2e core', origin: 'e2e', scope: 'core' },
+    ]);
+  });
+
+  it('runs two scopes in config order and a shared command once', () => {
+    const p = plan(['src/hooks/h.ts', 'src/core/a.ts']);
+    expect(p.reason).toBe('changes are in core, hooks');
+    expect(p.commands.map(c => c.command)).toEqual([
+      'tsc',
+      'vitest run tests/core',
+      'e2e core',
+      "vitest related 'src/hooks/h.ts'",
+    ]);
+  });
+
+  it('keeps to the levels of the gate', () => {
+    const quality: QualityConfig = {
+      ...QUALITY,
+      gates: { task: ['unit'], release: ['unit', 'integration', 'e2e'] },
+    };
+    expect(plan(['src/core/a.ts'], { quality }).commands.map(c => c.command)).toEqual([
+      'tsc',
+      'vitest run tests/core',
+    ]);
+  });
+
+  it('uses the levels of the gate it is asked for', () => {
+    const quality: QualityConfig = {
+      ...QUALITY,
+      gates: { task: ['unit'], release: ['e2e'] },
+    };
+    const p = plan(['src/core/a.ts'], { quality, gate: 'release' });
+    expect(p.gate).toBe('release');
+    expect(p.levels).toEqual(['e2e']);
+    expect(p.commands.map(c => c.command)).toEqual(['tsc', 'e2e core']);
+  });
+
+  it('runs levels in the order unit, integration, e2e whatever the config order', () => {
+    const quality: QualityConfig = {
+      ...QUALITY,
+      gates: { task: ['e2e', 'unit', 'integration'], release: ['unit'] },
+    };
+    expect(plan(['src/core/a.ts'], { quality }).levels).toEqual(['unit', 'e2e']);
+  });
+
+  it('counts a rename in both scopes', () => {
+    const p = plan(['src/core/a.ts', 'src/hooks/a.ts'], { existing: new Set(['src/hooks/a.ts']) });
+    expect(p.scopes.map(s => s.name)).toEqual(['core', 'hooks']);
+  });
+
+  it('goes full when {changed} would be empty', () => {
+    expect(plan(['src/hooks/gone.ts'], { existing: new Set() })).toMatchObject({
+      mode: 'full',
+      reason: 'scope hooks changed only by deletions and its command needs {changed}',
+    });
+  });
+
+  it('goes full when an always command needs {changed} and every file is deleted', () => {
+    const quality = { ...QUALITY, always: ['lint {changed}'] };
+    expect(plan(['src/core/gone.ts'], { quality, existing: new Set() })).toMatchObject({
+      mode: 'full',
+      reason: 'only deletions and an always command needs {changed}',
+      scopes: [],
+      levels: [],
+    });
+  });
+
+  it('gives an always command every existing non-skipped file', () => {
+    const quality = { ...QUALITY, always: ['lint {changed}'] };
+    const changed = ['src/core/a.ts', 'src/hooks/h.ts', 'docs/a.md', 'src/core/gone.ts'];
+    const p = plan(changed, { quality, existing: new Set(['src/core/a.ts', 'src/hooks/h.ts', 'docs/a.md']) });
+    expect(p.commands[0]).toEqual({ command: "lint 'src/core/a.ts' 'src/hooks/h.ts'", origin: 'always' });
+  });
+
+  it('gives a scope command only the existing files of that scope', () => {
+    const p = plan(['src/hooks/a.ts', 'src/hooks/gone.ts', 'src/core/b.ts'], {
+      existing: new Set(['src/hooks/a.ts', 'src/core/b.ts']),
+    });
+    expect(p.commands.at(-1)?.command).toBe("vitest related 'src/hooks/a.ts'");
+  });
+
+  it('quotes file names for the shell', () => {
+    expect(shellQuote("a b's.ts")).toBe(`'a b'\\''s.ts'`);
+    const command = plan(["src/hooks/a b's.ts"]).commands.find(c => c.origin === 'unit')?.command;
+    expect(command).toBe(`vitest related 'src/hooks/a b'\\''s.ts'`);
+  });
+
+  it('quotes an empty string and a name with a dollar sign', () => {
+    expect(shellQuote('')).toBe("''");
+    expect(shellQuote('$HOME/`x`')).toBe("'$HOME/`x`'");
+  });
+
+  it('puts a dollar sign in a file name through unchanged', () => {
+    const p = plan(["src/hooks/$&-$1.ts"]);
+    expect(p.commands.find(c => c.origin === 'unit')?.command).toBe("vitest related 'src/hooks/$&-$1.ts'");
+  });
+
+  it('does not read a placeholder inside a file name', () => {
+    const p = plan(['src/hooks/{base}.ts']);
+    expect(p.commands.find(c => c.origin === 'unit')?.command).toBe("vitest related 'src/hooks/{base}.ts'");
+  });
+
+  it('fills {base} and {head}', () => {
+    const quality = { ...QUALITY, always: ['x {base} {head}'] };
+    expect(plan(['src/core/a.ts'], { quality }).commands[0].command).toBe(`x ${'b'.repeat(40)} ${'h'.repeat(40)}`);
+  });
+
+  it('drops a scope command that repeats an always command', () => {
+    const quality = {
+      ...QUALITY,
+      always: ['vitest run tests/core'],
+    };
+    expect(plan(['src/core/a.ts'], { quality }).commands.map(c => c.command)).toEqual([
+      'vitest run tests/core',
+      'e2e core',
+    ]);
+  });
+
+  it('lists at most five files in a reason', () => {
+    const files = Array.from({ length: 7 }, (_, i) => `other/${i}.ts`);
+    expect(plan(files).reason).toBe('other/0.ts, other/1.ts, other/2.ts, other/3.ts, other/4.ts and 2 more are in no scope');
+  });
+
+  it('lists exactly five files without "and more"', () => {
+    const files = Array.from({ length: 5 }, (_, i) => `other/${i}.ts`);
+    expect(plan(files).reason).toBe('other/0.ts, other/1.ts, other/2.ts, other/3.ts, other/4.ts are in no scope');
+  });
+
+  it('does not change its input', () => {
+    const changed = ['src/core/a.ts', 'docs/a.md'];
+    const existing = new Set(changed);
+    const snapshot = JSON.stringify(QUALITY);
+    plan(changed, { existing });
+    expect(changed).toEqual(['src/core/a.ts', 'docs/a.md']);
+    expect([...existing]).toEqual(['src/core/a.ts', 'docs/a.md']);
+    expect(JSON.stringify(QUALITY)).toBe(snapshot);
+  });
+});
