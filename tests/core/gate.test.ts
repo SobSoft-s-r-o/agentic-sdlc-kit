@@ -126,6 +126,17 @@ describe('planGate', () => {
     ]);
   });
 
+  it('counts a level whose command was dropped as a repeat of another level', () => {
+    const p = plan(['src/hooks/h.ts', 'src/core/a.ts']);
+    // The hooks integration command repeats core's unit command, so only the line is dropped.
+    expect(p.commands.filter(c => c.command === 'vitest run tests/core')).toHaveLength(1);
+    expect(p.levels).toEqual(['unit', 'integration', 'e2e']);
+  });
+
+  it('does not count a level that no changed scope has a command for', () => {
+    expect(plan(['src/core/a.ts']).levels).toEqual(['unit', 'e2e']);
+  });
+
   it('keeps to the levels of the gate', () => {
     const quality: QualityConfig = {
       ...QUALITY,

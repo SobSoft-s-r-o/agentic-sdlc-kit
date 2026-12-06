@@ -17,7 +17,11 @@ export interface GatePlan {
   reason: string;
   /** Scopes with changed files, in config order; empty unless `scoped`. */
   scopes: { name: string; files: string[] }[];
-  /** Levels of the gate that contribute at least one command; empty unless `scoped`. */
+  /**
+   * Levels of the gate with at least one configured command in a scope that has changed files, in the
+   * order unit, integration, e2e; empty unless `scoped`. A level counts even when its command line was
+   * dropped as a repeat of another level's, because that check still ran.
+   */
   levels: GateLevel[];
   commands: GateCommand[];
   /** Changed files dropped by `skip`. */
@@ -140,9 +144,11 @@ export function planGate(input: GateInput): GatePlan {
   }
 
   const gateLevels = LEVEL_ORDER.filter(level => quality.gates[gate].includes(level));
+  const checked = new Set<GateLevel>();
   for (const { scope, files } of hit) {
     const scopeChanged = quoted(files);
     for (const level of gateLevels) {
+      if (scope[level].length > 0) checked.add(level);
       for (const template of scope[level]) {
         if (template.includes('{changed}') && scopeChanged === '') {
           return fullPlan(
@@ -160,7 +166,7 @@ export function planGate(input: GateInput): GatePlan {
     mode: 'scoped',
     reason: `changes are in ${hit.map(({ scope }) => scope.name).join(', ')}`,
     scopes: hit.map(({ scope, files }) => ({ name: scope.name, files })),
-    levels: LEVEL_ORDER.filter(level => commands.some(command => command.origin === level)),
+    levels: gateLevels.filter(level => checked.has(level)),
     commands,
     skipped: dropped,
   };
