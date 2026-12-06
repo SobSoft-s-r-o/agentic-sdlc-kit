@@ -1,0 +1,312 @@
+import type { Command } from 'commander';
+import { planGate, type GatePlan } from '../core/gate.js';
+import type { GateName, GateRecord } from '../core/types.js';
+import type { GitRunner } from '../install/provision.js';
+import { commit, parseChoice, parseIssueNumber, runCommand, type CommandContext } from './context.js';
+import { taskIssueOf } from './githook.js';
+
+/** Runs one shell command of a gate and resolves with its exit code. */
+export type GateRunner = (command: string) => Promise<number>;
+
+export interface GateContext extends CommandContext {
+  /** Git, run in the checkout the command is run in (a task's worktree), not in the main checkout. */
+  git: GitRunner;
+  runGate: GateRunner;
+}
+
+export interface GateSelector {
+  /** The task whose branch is checked out. */
+  task?: number;
+  /** `<base>..<head>`: the changes from the merge base of the two revisions to the second. */
+  range?: string;
+  /** Defaults to `task` for a task and for files, and to `release` for a range. */
+  gate?: GateName;
+}
+
+/** `base` and `head` are empty strings for `gatePlan` with `files`. */
+export interface GatePlanned {
+  plan: GatePlan;
+  base: string;
+  head: string;
+  issue?: number;
+}
+
+export interface GateRan extends GatePlanned {
+  results: { command: string; exitCode: number; durationMs: number }[];
+  passed: boolean;
+  /** `--task` only: whether the record was written; `recordError` says why not. */
+  recorded?: boolean;
+  recordError?: string;
+}
+
+const GATE_NAMES: readonly GateName[] = ['task', 'release'];
+
+/** A commit id is shown to people with this many characters. */
+const SHORT_SHA = 12;
+const short = (sha: string): string => sha.slice(0, SHORT_SHA);
+
+const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const NOTHING_CONFIGURED = 'no quality gate is configured: add quality_gate or quality to sdlc.config.yaml';
+const NO_MERGE_BASE_HINT = 'run git fetch origin (a shallow clone needs git fetch --unshallow)';
+
+/** The output of a git call that must succeed. */
+async function gitText(ctx: GateContext, args: string[]): Promise<string> {
+  const result = await ctx.git(args);
+  if (result.code !== 0) {
+    const reason = result.stderr.trim().split('\n')[0] || `exit ${result.code}`;
+    throw new Error(`git ${args.join(' ')} failed: ${reason}`);
+  }
+  return result.stdout;
+}
+
+/** The trimmed output of a git call whose failure the caller words itself; `undefined` when it failed or printed nothing. */
+async function gitAnswer(ctx: GateContext, args: string[]): Promise<string | undefined> {
+  const result = await ctx.git(args);
+  const text = result.code === 0 ? result.stdout.trim() : '';
+  return text === '' ? undefined : text;
+}
+
+/** The paths of a `-z` listing: NUL-separated and never quoted, so any file name arrives as it is. */
+const pathsOf = (listing: string): string[] => listing.split('\0').filter(path => path !== '');
+
+/** The branch that is checked out; `undefined` on a detached HEAD. */
+async function checkedOutBranch(ctx: GateContext): Promise<string | undefined> {
+  const result = await ctx.git(['symbolic-ref', '--short', '-q', 'HEAD']);
+  // With `-q` a detached HEAD is exit 1 and no output; any other failure is not a detached HEAD.
+  if (result.code === 1 && result.stdout.trim() === '') return undefined;
+  if (result.code !== 0) throw new Error(`git symbolic-ref --short -q HEAD failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+  return result.stdout.trim();
+}
+
+/** A plan that would pass having run nothing, while its mode says something had to run: the config has no gate. */
+function checked(plan: GatePlan): GatePlan {
+  if (plan.mode === 'full' && plan.commands.length === 0) throw new Error(NOTHING_CONFIGURED);
+  return plan;
+}
+
+/** The commits of `--task` or `--range`, and the gate to plan for them. */
+async function resolveRevisions(
+  ctx: GateContext,
+  selector: GateSelector,
+): Promise<{ base: string; head: string; issue?: number; gate: GateName }> {
+  if (selector.task !== undefined) {
+    const { task: issue } = selector;
+    const branch = await checkedOutBranch(ctx);
+    if (taskIssueOf(branch) !== issue) {
+      throw new Error(
+        `branch ${branch ?? 'a detached HEAD'} is not the branch of #${issue}: run this in the task's worktree`,
+      );
+    }
+    const head = (await gitText(ctx, ['rev-parse', 'HEAD'])).trim();
+    const remote = `origin/${ctx.cfg.github.defaultBranch}`;
+    const base = await gitAnswer(ctx, ['merge-base', 'HEAD', remote]);
+    if (base === undefined) throw new Error(`no merge base with ${remote}: ${NO_MERGE_BASE_HINT}`);
+    return { base, head, issue, gate: selector.gate ?? 'task' };
+  }
+
+  const range = selector.range ?? '';
+  const dots = range.indexOf('..');
+  const [from, to] = dots < 0 ? ['', ''] : [range.slice(0, dots), range.slice(dots + 2)];
+  // A third dot (`a...b`) or a leading dash is not a revision this command reads.
+  if (from === '' || to === '' || to.startsWith('.') || from.startsWith('-') || to.startsWith('-')) {
+    throw new Error('--range needs <base>..<head>');
+  }
+  const commitOf = async (revision: string): Promise<string> => {
+    const sha = await gitAnswer(ctx, ['rev-parse', '--verify', `${revision}^{commit}`]);
+    if (sha === undefined) throw new Error(`cannot resolve ${revision} to a commit`);
+    return sha;
+  };
+  const [fromSha, head] = [await commitOf(from), await commitOf(to)];
+  const base = await gitAnswer(ctx, ['merge-base', fromSha, head]);
+  if (base === undefined) throw new Error(`no merge base between ${from} and ${to}: ${NO_MERGE_BASE_HINT}`);
+  return { base, head, gate: selector.gate ?? 'release' };
+}
+
+/** Plans the changes of `--task` or `--range`: reads the changed files and the files that exist at head from git. */
+async function planFromGit(ctx: GateContext, selector: GateSelector): Promise<GatePlanned> {
+  const { base, head, issue, gate } = await resolveRevisions(ctx, selector);
+  const changed = pathsOf(await gitText(ctx, ['diff', '--name-only', '--no-renames', '-z', base, head]));
+  const existing = new Set(pathsOf(await gitText(ctx, ['ls-tree', '-r', '--name-only', '-z', head])));
+  const plan = checked(
+    planGate({ quality: ctx.cfg.quality, fullGate: ctx.cfg.qualityGate, gate, changed, existing, base, head }),
+  );
+  return { plan, base, head, ...(issue === undefined ? {} : { issue }) };
+}
+
+/** A config with neither `quality_gate` nor `quality` has no gate to run: it is refused before git is asked anything. */
+function requireConfigured(ctx: GateContext): void {
+  if (ctx.cfg.quality === undefined && ctx.cfg.qualityGate.length === 0) throw new Error(NOTHING_CONFIGURED);
+}
+
+/**
+ * Which checks a change needs, and why; runs nothing and writes nothing, and never reads the tracker.
+ * Exactly one of `task` (the task's branch, checked out here, against its merge base with
+ * `origin/<default branch>`), `range` (`<base>..<head>`, from the merge base of the two) and `files`
+ * (the changed paths as given, no git call; `{base}` and `{head}` stay as written in the commands).
+ */
+export async function gatePlan(
+  ctx: GateContext,
+  input: GateSelector & { files?: string[] },
+): Promise<GatePlanned> {
+  const given = [input.task, input.range, input.files].filter(selected => selected !== undefined).length;
+  if (given !== 1) throw new Error('give --task <issue>, --range <base>..<head> or --files <path...>');
+  requireConfigured(ctx);
+
+  if (input.files !== undefined) {
+    const files = input.files.map(file => file.replace(/^(?:\.\/)+/, ''));
+    const plan = checked(
+      planGate({
+        quality: ctx.cfg.quality,
+        fullGate: ctx.cfg.qualityGate,
+        gate: input.gate ?? 'task',
+        changed: files,
+        existing: new Set(files),
+        base: '{base}',
+        head: '{head}',
+      }),
+    );
+    return { plan, base: '', head: '' };
+  }
+  return planFromGit(ctx, input);
+}
+
+/**
+ * Plans like `gatePlan` (for `task` or `range`), then runs the commands one after the other and stops
+ * at the first failure unless `keepGoing`. The gate tests the checkout, so its head must be `HEAD` and
+ * no tracked file may be modified. With `task` the result is then recorded on the task (the tracker is
+ * first read here, after the commands); a record that cannot be written is `recorded: false`, not a
+ * rejection, because the checks did run.
+ */
+export async function gateRun(ctx: GateContext, input: GateSelector & { keepGoing?: boolean }): Promise<GateRan> {
+  if ((input.task === undefined) === (input.range === undefined)) {
+    throw new Error('give --task <issue> or --range <base>..<head>');
+  }
+  requireConfigured(ctx);
+  const planned = await planFromGit(ctx, input);
+  const { plan, base, head, issue } = planned;
+
+  const checkedOut = (await gitText(ctx, ['rev-parse', 'HEAD'])).trim();
+  if (checkedOut !== head) throw new Error(`the gate tests the checkout: check out ${short(head)} first`);
+  const modified = (await gitText(ctx, ['status', '--porcelain', '--untracked-files=no'])).trim();
+  if (modified !== '') {
+    throw new Error('uncommitted changes in tracked files: commit them first, the gate records the commit it tested');
+  }
+
+  const results: GateRan['results'] = [];
+  for (const { command } of plan.commands) {
+    const started = performance.now();
+    const exitCode = await ctx.runGate(command);
+    results.push({ command, exitCode, durationMs: Math.round(performance.now() - started) });
+    if (exitCode !== 0 && input.keepGoing !== true) break;
+  }
+  const passed = results.length === plan.commands.length && results.every(result => result.exitCode === 0);
+  const ran: GateRan = { ...planned, results, passed };
+  if (issue === undefined) return ran;
+
+  const record: Omit<GateRecord, 'at'> = {
+    gate: plan.gate,
+    head,
+    base,
+    mode: plan.mode,
+    scopes: plan.scopes.map(scope => scope.name),
+    levels: plan.levels,
+    passed,
+  };
+  try {
+    await commit(ctx, issue, { kind: 'gate_recorded', record });
+    return { ...ran, recorded: true };
+  } catch (error) {
+    return { ...ran, recorded: false, recordError: reasonOf(error) };
+  }
+}
+
+/** `gate <gate>: <mode>[ (<scopes>)][ on <head>]`; a plan made from files has no head. */
+function modeLine(plan: GatePlan, head: string): string {
+  const scopes = plan.scopes.length > 0 ? ` (${plan.scopes.map(scope => scope.name).join(', ')})` : '';
+  return `gate ${plan.gate}: ${plan.mode}${scopes}${head === '' ? '' : ` on ${short(head)}`}`;
+}
+
+export function describePlanned({ plan, head }: GatePlanned): string {
+  const lines = [modeLine(plan, head), plan.reason];
+  if (plan.scopes.length > 0) {
+    lines.push('changed files:', ...plan.scopes.map(scope => `  ${scope.name}: ${scope.files.join(', ')}`));
+  }
+  if (plan.skipped.length > 0) lines.push(`skipped files: ${plan.skipped.join(', ')}`);
+  lines.push(plan.commands.length === 0 ? 'commands: none' : 'commands:', ...plan.commands.map(c => `  ${c.command}`));
+  return lines.join('\n');
+}
+
+export function describeRan(result: GateRan): string {
+  const { plan, head, issue, results, passed } = result;
+  const lines = [`${modeLine(plan, head)}: ${passed ? 'passed' : 'FAILED'}`, plan.reason];
+  for (const { command, exitCode, durationMs } of results) {
+    lines.push(`  ${command}: exit ${exitCode}, ${(durationMs / 1000).toFixed(1)}s`);
+  }
+  // The commands after a failure were left out; the results are a prefix of the plan's commands.
+  for (const { command } of plan.commands.slice(results.length)) lines.push(`  ${command}: not run`);
+  if (result.recorded === true) lines.push(`recorded on #${issue}`);
+  if (result.recorded === false) {
+    lines.push(`NOT RECORDED on #${issue}: ${result.recordError}; run it again when GitHub answers`);
+  }
+  return lines.join('\n');
+}
+
+interface SelectorOptions {
+  task?: string;
+  range?: string;
+  gate?: string;
+  json?: boolean;
+}
+
+/** The selector the options name; a number or a gate that does not parse is an error. */
+const selectorOf = (options: SelectorOptions): GateSelector => ({
+  task: options.task === undefined ? undefined : parseIssueNumber(options.task),
+  range: options.range,
+  gate: options.gate === undefined ? undefined : parseChoice(options.gate, GATE_NAMES, 'gate'),
+});
+
+export type GateContextFactory = () => GateContext | Promise<GateContext>;
+
+/** Registers `sdlc gate plan` and `sdlc gate run`. Neither is queued for `sdlc sync`: a run is not repeatable later. */
+export function registerGateCommand(program: Command, makeContext: GateContextFactory): void {
+  const gate = program.command('gate').description('Run the checks a change needs');
+
+  gate
+    .command('plan')
+    .description('Show which checks would run for a change, and why')
+    .option('--task <issue>', 'the task whose branch is checked out: its changes since the default branch')
+    .option('--range <base>..<head>', 'the changes from the merge base of two revisions to the second')
+    .option('--files <path...>', 'a list of changed paths, without reading git')
+    .option('--gate <name>', 'task or release (default: task; release with --range)')
+    .option('--json', 'print machine-readable JSON')
+    .action(async (options: SelectorOptions & { files?: string[] }) => {
+      await runCommand(
+        makeContext,
+        options,
+        ctx => gatePlan(ctx, { ...selectorOf(options), files: options.files }),
+        describePlanned,
+      );
+    });
+
+  gate
+    .command('run')
+    .description('Run them; for a task, record the result')
+    .option('--task <issue>', 'the task whose branch is checked out: its changes since the default branch')
+    .option('--range <base>..<head>', 'the changes from the merge base of two revisions to the second; nothing is recorded')
+    .option('--gate <name>', 'task or release (default: task; release with --range)')
+    .option('--keep-going', 'run every command, also after one failed')
+    .option('--json', 'print machine-readable JSON')
+    .action(async (options: SelectorOptions & { keepGoing?: boolean }) => {
+      await runCommand(
+        makeContext,
+        options,
+        async ctx => {
+          const ran = await gateRun(ctx, { ...selectorOf(options), keepGoing: options.keepGoing === true });
+          if (!ran.passed || ran.recorded === false) process.exitCode = 1;
+          return ran;
+        },
+        describeRan,
+      );
+    });
+}
