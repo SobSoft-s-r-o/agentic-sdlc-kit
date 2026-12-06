@@ -1,24 +1,53 @@
 import type { Command } from 'commander';
 import { targetByName } from '../config/schema.js';
+import { findGate } from '../core/gate.js';
 import { parsePrBody } from '../core/prBody.js';
-import type { TaskState } from '../core/types.js';
+import { applyEvent } from '../core/stateMachine.js';
+import type { TaskEvent, TaskState } from '../core/types.js';
 import {
   commitLoaded,
   describeState,
   loadTask,
   parseIssueNumber,
   parseTargetList,
+  persist,
   runCommand,
   trackerStep,
   type CommandContext,
   type ContextFactory,
 } from './context.js';
 
+/** A commit id as a person reads it: its first 12 characters. */
+const shortSha = (sha: string): string => sha.slice(0, 12);
+
+/**
+ * Why the task has no passed `task` gate for `head`, or `undefined` when it has one (a run that
+ * only skipped checks counts). `(the last one ran on <commit>)` is added when the newest run of the
+ * gate was on another commit: the usual cause is a push after the run.
+ */
+function gateProblem(state: TaskState, head: string): string | undefined {
+  const record = findGate(state, 'task', head);
+  if (record?.passed) return undefined;
+  const reason = record
+    ? `the gate failed on ${shortSha(head)}`
+    : `no gate run is recorded for ${shortSha(head)}`;
+  // The newest run goes last (see the `gate_recorded` event).
+  const last = state.gates?.filter(entry => entry.gate === 'task').at(-1);
+  return last && last.head.toLowerCase() !== head.toLowerCase()
+    ? `${reason} (the last one ran on ${shortSha(last.head)})`
+    : reason;
+}
+
 /**
  * Hands the task over for review with pull request `pr`. The PR must be linked to the task
  * (`Related to #<issue>`); its `Scope:` line decides partial or final. Targets come from
  * `input.targets`, else from the PR's `Targets:` line, and must be configured targets when the
  * task type requires targets.
+ *
+ * A repository with a `quality` block also needs a passed `task` gate run recorded for the PR's head
+ * commit, whatever the scope of the PR (`sdlc gate run`): `enforce` refuses the handoff, `observe`
+ * hands over with a warning and records a `gate-not-passed` gap in the same write. Without a
+ * `quality` block the gate is not looked at.
  */
 export async function reviewHandoff(
   ctx: CommandContext,
@@ -43,7 +72,27 @@ export async function reviewHandoff(
     for (const target of targets) targetByName(ctx.cfg, target);
   }
 
-  return commitLoaded(ctx, loaded, { kind: 'review_handoff', pr: pr.number, scope: info.scope, targets });
+  const handoff: TaskEvent = { kind: 'review_handoff', pr: pr.number, scope: info.scope, targets };
+  const problem = ctx.cfg.quality === undefined ? undefined : gateProblem(loaded.task.state, pr.headSha);
+  if (problem === undefined) return commitLoaded(ctx, loaded, handoff);
+
+  if (ctx.cfg.mode === 'enforce') {
+    throw new Error(
+      `PR #${pr.number} of #${issue}: ${problem}; ` +
+        `run \`sdlc gate run --task ${issue}\` in the task's worktree, push, and hand over again`,
+    );
+  }
+  // Both events are applied before anything is said or written, so an invalid handoff warns of nothing.
+  const gap: TaskEvent = {
+    kind: 'gap_recorded',
+    gaps: [
+      { at: ctx.now(), rule: 'gate-not-passed', text: `PR #${pr.number}: ${problem}`, harness: 'cli', blocked: false },
+    ],
+  };
+  const withGap = applyEvent(loaded.task.state, gap, loaded.type, ctx.now());
+  const next = applyEvent(withGap, handoff, loaded.type, ctx.now());
+  ctx.err?.(`warning: PR #${pr.number}: ${problem}; handed over without a passed gate (observe mode)`);
+  return persist(ctx, loaded, next);
 }
 
 /** Registers `sdlc review handoff`. */

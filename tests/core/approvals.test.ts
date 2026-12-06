@@ -267,6 +267,7 @@ describe('finalMergeTime', () => {
       url: '',
       merged: true,
       baseRef: 'main',
+      headSha: '0'.repeat(40),
       body: '',
       labels: [],
       ...(mergedAt && { mergedAt }),

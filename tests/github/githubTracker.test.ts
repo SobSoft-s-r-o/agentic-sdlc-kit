@@ -984,7 +984,7 @@ describe('GitHubTracker pull requests', () => {
   const prList = [
     'pr', 'list', '--repo', 'acme/shop', '--state', 'all',
     '--search', '"Related to #12" in:body',
-    '--json', 'id,number,url,mergedAt,mergeCommit,baseRefName,body,labels', '--limit', '100',
+    '--json', 'id,number,url,mergedAt,mergeCommit,baseRefName,headRefOid,body,labels', '--limit', '100',
   ];
   /** What the one GraphQL query for `lastEditedAt` answers: the nodes asked for, by node id. */
   const editTimes = (...nodes: ({ id: string; lastEditedAt: string | null } | null)[]): FakeGhStep =>
@@ -1013,6 +1013,7 @@ describe('GitHubTracker pull requests', () => {
       mergeSha: '1111111111111111111111111111111111111111',
       mergedAt: '2026-11-21T14:00:00Z',
       baseRef: 'main',
+      headSha: '9'.repeat(40),
       body: 'Related to #12\nScope: partial\nTargets: web',
       labels: ['sdlc:partial'],
     });
@@ -1021,9 +1022,17 @@ describe('GitHubTracker pull requests', () => {
       url: 'https://github.com/acme/shop/pull/32',
       merged: false,
       baseRef: 'main',
+      headSha: '8'.repeat(40),
       body: 'Related to #12\nScope: final\nTargets: web, api',
       labels: [],
     });
+  });
+
+  it("listTaskPrs asks gh for the PR's head commit too", async () => {
+    const { run, tracker } = trackerFor([fromFixture(prList, 'pr-list.json'), neverEdited]);
+    await tracker.listTaskPrs(12);
+    const fields = run.calls[0]![run.calls[0]!.indexOf('--json') + 1]!.split(',');
+    expect(fields).toContain('headRefOid');
   });
 
   describe('when the PR body was last edited (GraphQL lastEditedAt)', () => {
@@ -1099,10 +1108,10 @@ describe('GitHubTracker pull requests', () => {
   });
 
   describe('getPr', () => {
-    const view = ['pr', 'view', '35', '--repo', 'acme/shop', '--json', 'id,number,url,mergedAt,mergeCommit,baseRefName,body,labels'];
+    const view = ['pr', 'view', '35', '--repo', 'acme/shop', '--json', 'id,number,url,mergedAt,mergeCommit,baseRefName,headRefOid,body,labels'];
     const row = {
       id: 'PR_kwDOAcme35', number: 35, url: 'https://github.com/acme/shop/pull/35', mergedAt: '2026-11-22T09:00:00Z',
-      mergeCommit: { oid: 'c'.repeat(40) }, baseRefName: 'main', body: 'Related to #12',
+      mergeCommit: { oid: 'c'.repeat(40) }, baseRefName: 'main', headRefOid: 'd'.repeat(40), body: 'Related to #12',
       labels: [{ id: 'LA_1', name: 'sdlc:partial', description: '', color: 'fbca04' }, { id: 'LA_2', name: 'bug', description: '', color: 'd73a4a' }],
     };
 
@@ -1115,9 +1124,18 @@ describe('GitHubTracker pull requests', () => {
         mergeSha: 'c'.repeat(40),
         mergedAt: '2026-11-22T09:00:00Z',
         baseRef: 'main',
+        headSha: 'd'.repeat(40),
         body: 'Related to #12',
         labels: ['sdlc:partial', 'bug'],
       });
+    });
+
+    it("asks gh for the PR's head commit and returns it as headSha", async () => {
+      const { run, tracker } = trackerFor([ok(view, JSON.stringify(row)), editTimes({ id: 'PR_kwDOAcme35', lastEditedAt: null })]);
+      const pr = await tracker.getPr(35);
+      const fields = run.calls[0]![run.calls[0]!.indexOf('--json') + 1]!.split(',');
+      expect(fields).toContain('headRefOid');
+      expect(pr?.headSha).toBe('d'.repeat(40));
     });
 
     it('reads no labels from an answer without a labels field', async () => {

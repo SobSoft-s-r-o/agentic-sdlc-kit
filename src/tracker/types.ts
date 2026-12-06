@@ -92,6 +92,8 @@ export interface PrInfo {
   /** When the PR merged, ISO 8601. */
   mergedAt?: string;
   baseRef: string;
+  /** The commit the PR's branch points at when it was read (`headRefOid`): what `review handoff` checks the gate against. */
+  headSha: string;
   body: string;
   /**
    * When the PR body was last edited, ISO 8601 (GitHub's `lastEditedAt`); `undefined` when it never
