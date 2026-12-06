@@ -29,9 +29,14 @@
 - Builder check by `sdlc-architect`: three questions, all settled in the design as my calls (the handoff check only with a `quality` block; `gate run` is not queued offline; every handoff is checked where it applies), and one correction (no git runner in `CommandContext`; it must be rooted at the current checkout).
 - Design published for approval (brainstorming, revision 1).
 
+- Owner approved the design (2026-12-06). Planning started.
+- Plan written: `docs/superpowers/plans/2026-12-06-scoped-quality-gate.md`, six tasks (glob and config; selection; state record; `gate plan|run`; handoff check; instructions and docs). It adds `gate plan --files` to the spec (Decision 10) and requires `gate run` to test the checkout's own HEAD (Decision 2).
+- Plan published for approval (planning, revision 1).
+
 ## Next
 
-- Wait for the owner's approval of the design.
+- Wait for the owner's approval of the plan.
+- Then `npm ci` in the worktree and carry out the plan task by task (`subagent-driven-development`): `sdlc-developer` per task, `sdlc-reviewer` after each, `sdlc-final-reviewer` on the branch.
 - After approval: plan (`writing-plans`), published for approval.
 
 ## Noted in passing
