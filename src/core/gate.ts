@@ -51,6 +51,34 @@ export function shellQuote(text: string): string {
   return `'${text.replace(/'/g, `'\\''`)}'`;
 }
 
+const CHANGED_PLACEHOLDER = '{changed}';
+
+/**
+ * Whether a `{changed}` in the command template sits inside an open single or double quote, which
+ * would defeat the quoting the kit puts around each file name (a `$(...)` in a file name would run).
+ * One pass, as a POSIX shell reads quotes: inside single quotes nothing escapes; inside double quotes
+ * and outside quotes a backslash escapes the next character, but a `{changed}` is still replaced there,
+ * so the place the backslash escapes is looked at too.
+ */
+export function changedInQuotes(template: string): boolean {
+  let quote: "'" | '"' | undefined;
+  for (let i = 0; i < template.length; i += 1) {
+    if (quote !== undefined && template.startsWith(CHANGED_PLACEHOLDER, i)) return true;
+    const ch = template[i];
+    if (quote === "'") {
+      if (ch === "'") quote = undefined;
+    } else if (ch === '\\') {
+      i += 1;
+      if (quote !== undefined && template.startsWith(CHANGED_PLACEHOLDER, i)) return true;
+    } else if (ch === quote) {
+      quote = undefined;
+    } else if (quote === undefined && (ch === "'" || ch === '"')) {
+      quote = ch;
+    }
+  }
+  return false;
+}
+
 /** The files for a reason: the first five, then `and N more`. */
 function listFiles(files: readonly string[]): string {
   if (files.length <= MAX_LISTED_FILES) return files.join(', ');
@@ -139,10 +167,15 @@ export function planGate(input: GateInput): GatePlan {
     template.replace(/\{(changed|base|head)\}/g, (_match, name: string) =>
       name === 'changed' ? changedList : name === 'base' ? base : head,
     );
+  /**
+   * Existing files as arguments, each one quoted. A name that starts with `-` would be read by the tool
+   * as an option (`--config=evil.mjs`), and `--` is no fix (`vitest related --run -- a.ts` runs nothing),
+   * so it is handed over as `./<name>`; only here: the plan keeps every real name.
+   */
   const quoted = (files: readonly string[]): string =>
     files
       .filter(file => existing.has(file))
-      .map(shellQuote)
+      .map(file => shellQuote(file.startsWith('-') ? `./${file}` : file))
       .join(' ');
 
   const allChanged = quoted(kept);

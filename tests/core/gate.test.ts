@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findGate, planGate, shellQuote, type GateInput } from '../../src/core/gate.js';
+import { changedInQuotes, findGate, planGate, shellQuote, type GateInput } from '../../src/core/gate.js';
 import type { GateRecord, QualityConfig, TaskState } from '../../src/core/types.js';
 
 const BASE = 'b'.repeat(40);
@@ -400,5 +400,73 @@ describe('findGate', () => {
     expect(findGate(state, 'task', 'f'.repeat(40))).toBeUndefined();
     expect(findGate(state, 'release', record().head)).toBeUndefined();
     expect(findGate(stateWith(undefined), 'task', record().head)).toBeUndefined();
+  });
+});
+
+describe('planGate and a file name that starts with a dash', () => {
+  // A scope that owns every path, so a name such as `--config=evil.mjs` is in a scope and not a full-gate reason.
+  const quality: QualityConfig = {
+    ...QUALITY,
+    always: [],
+    scopes: [{ name: 'all', paths: ['**'], unit: ['vitest related {changed}'], integration: [], e2e: [] }],
+  };
+
+  it('hands a name that starts with a dash over as ./name, so a tool cannot read it as an option', () => {
+    const p = plan(['--config=evil.mjs', '-', 'src/a.ts'], { quality });
+    expect(p.commands.map(c => c.command)).toEqual([
+      "vitest related './--config=evil.mjs' './-' 'src/a.ts'",
+    ]);
+  });
+
+  it('leaves a normal name as it is, also one with a dash inside or at the end', () => {
+    const p = plan(['src/a-b.ts', 'src/-c', 'dir-'], { quality });
+    expect(p.commands[0].command).toBe("vitest related 'src/a-b.ts' 'src/-c' 'dir-'");
+  });
+
+  it('keeps the real name in the plan, the scopes and the reason', () => {
+    const p = plan(['--config=evil.mjs'], { quality });
+    expect(p.scopes).toEqual([{ name: 'all', files: ['--config=evil.mjs'] }]);
+    expect(p.skipped).toEqual([]);
+    expect(p.reason).toBe('changes are in all');
+  });
+
+  it('still asks whether the real name exists at head', () => {
+    const p = plan(['--config=evil.mjs', 'src/a.ts'], { quality, existing: new Set(['src/a.ts']) });
+    expect(p.commands[0].command).toBe("vitest related 'src/a.ts'");
+  });
+
+  it('also protects the always commands', () => {
+    const p = plan(['-rf'], { quality: { ...quality, always: ['lint {changed}'] } });
+    expect(p.commands[0]).toEqual({ command: "lint './-rf'", origin: 'always' });
+  });
+});
+
+describe('changedInQuotes', () => {
+  it.each([
+    ['"{changed}"'],
+    ["'{changed}'"],
+    ['--files="{changed}"'],
+    ["--files='{changed}'"],
+    ['echo "a {changed} b"'],
+    ['"\\{changed}"'],
+    ['"\\"{changed}"'],
+    ["echo 'it' \"it's {changed}\""],
+    ['echo "a" "{changed}'],
+  ])('finds {changed} inside quotes in %s', template => {
+    expect(changedInQuotes(template)).toBe(true);
+  });
+
+  it.each([
+    ['vitest related --run {changed}'],
+    ['echo "a b" {changed}'],
+    ["echo 'it''s' {changed}"],
+    ["echo 'a b' \"c d\" {changed} 'e'"],
+    ['echo \\"{changed}'],
+    ["echo '\\' {changed}"],
+    ['echo "\\\\" {changed}'],
+    ['npm test'],
+    ['echo "{base}" \'{head}\''],
+  ])('accepts %s', template => {
+    expect(changedInQuotes(template)).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { changedInQuotes } from '../core/gate.js';
 import { compileGlob, GlobError } from '../core/glob.js';
 import { buildTypeRegistry, ConfigError } from '../core/taskTypes.js';
 import type {
@@ -77,6 +78,9 @@ export function setMcpIdValidator(validator: McpIdValidator): () => void {
 
 const nonEmpty = z.string().min(1);
 
+/** A gate command: a shell command line that is not empty after trimming. The text is kept as written. */
+const command = z.string().refine(text => text.trim().length > 0, { message: 'must not be empty or blank' });
+
 const CustomTypeSchema = z
   .strictObject({
     id: z.string().regex(SLUG, SLUG_MESSAGE),
@@ -119,13 +123,13 @@ const GateLevelsSchema = z
 const RawQualityScopeSchema = z.strictObject({
   name: z.string().regex(SLUG, SLUG_MESSAGE),
   paths: z.array(nonEmpty).min(1),
-  unit: z.array(nonEmpty).default([]),
-  integration: z.array(nonEmpty).default([]),
-  e2e: z.array(nonEmpty).default([]),
+  unit: z.array(command).default([]),
+  integration: z.array(command).default([]),
+  e2e: z.array(command).default([]),
 });
 
 const RawQualitySchema = z.strictObject({
-  always: z.array(nonEmpty).default([]),
+  always: z.array(command).default([]),
   full_when: z.array(nonEmpty).default([]),
   skip: z.array(nonEmpty).default([]),
   scopes: z.array(RawQualityScopeSchema).default([]),
@@ -179,7 +183,7 @@ const RawConfigSchema = z
     agents: z.array(nonEmpty).default([]),
     content_language: nonEmpty.default('en'),
     merge_policy: z.enum(['owner_only', 'agent_on_request']).default('owner_only'),
-    quality_gate: z.array(nonEmpty).default([]),
+    quality_gate: z.array(command).default([]),
     /** Opt-in scoped gate: which tests run for which changed files. Absent means the full `quality_gate`. */
     quality: RawQualitySchema.optional(),
     task_types: z.strictObject({
@@ -281,6 +285,20 @@ const RawConfigSchema = z
       checkGlobs(cfg.quality.skip, ['quality', 'skip']);
       checkGlobs(cfg.quality.full_when, ['quality', 'full_when']);
 
+      // The kit quotes each file name it puts in for {changed}: a quote around the placeholder undoes that.
+      const checkQuotes = (commands: string[], path: Array<string | number>): void => {
+        commands.forEach((template, i) => {
+          if (changedInQuotes(template)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: [...path, i],
+              message: '{changed} must not be inside quotes: the kit quotes each file name itself',
+            });
+          }
+        });
+      };
+      checkQuotes(cfg.quality.always, ['quality', 'always']);
+
       const scopeNames = new Set<string>();
       cfg.quality.scopes.forEach((scope, i) => {
         if (scopeNames.has(scope.name)) {
@@ -292,6 +310,7 @@ const RawConfigSchema = z
         }
         scopeNames.add(scope.name);
         checkGlobs(scope.paths, ['quality', 'scopes', i, 'paths']);
+        for (const level of GATE_LEVELS) checkQuotes(scope[level], ['quality', 'scopes', i, level]);
       });
 
       if (cfg.quality.scopes.length > 0 && cfg.quality_gate.length === 0) {

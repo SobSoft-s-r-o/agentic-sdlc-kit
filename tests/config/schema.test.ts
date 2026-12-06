@@ -774,3 +774,77 @@ describe('loadConfigFromString', () => {
     }
   });
 });
+
+describe('quality commands', () => {
+  const withQuality = (always: string, unit = 'npx vitest run tests/core'): string =>
+    withSections(`
+quality_gate: [npm test]
+quality:
+  always: [${always}]
+  scopes:
+    - name: core
+      paths: ["src/core/**"]
+      unit: [${unit}]
+`);
+  const quotedMessage = '{changed} must not be inside quotes: the kit quotes each file name itself';
+
+  it.each([
+    ['double quotes', `'"{changed}"'`],
+    ['single quotes', `"'{changed}'"`],
+    ['an option value in double quotes', `'lint --files="{changed}"'`],
+  ])('refuses {changed} in %s in an always command', (_label, command) => {
+    expect(issuesOf(withQuality(command))).toEqual([{ path: 'quality.always[0]', message: quotedMessage }]);
+  });
+
+  it.each([
+    ['unit', 'unit'],
+    ['integration', 'integration'],
+    ['e2e', 'e2e'],
+  ])('refuses {changed} in quotes in a %s command, at the command', (_label, level) => {
+    const issues = issuesOf(
+      withSections(`
+quality_gate: [npm test]
+quality:
+  scopes:
+    - name: core
+      paths: ["src/core/**"]
+      ${level}: [npx run ok, 'vitest related "{changed}"']
+`),
+    );
+    expect(issues).toEqual([{ path: `quality.scopes[0].${level}[1]`, message: quotedMessage }]);
+  });
+
+  it('accepts {changed} outside quotes, next to quoted words', () => {
+    const cfg = loadConfigFromString(
+      withQuality(`'vitest related --run {changed}', 'echo "a b" {changed}', "echo 'it''s' {changed}"`),
+    );
+    expect(cfg.quality?.always).toEqual(['vitest related --run {changed}', 'echo "a b" {changed}', "echo 'it''s' {changed}"]);
+  });
+
+  it('does not look at quality_gate, where {changed} is not substituted', () => {
+    const cfg = loadConfigFromString(withSections(`\nquality_gate: ['echo "{changed}"']\n`));
+    expect(cfg.qualityGate).toEqual(['echo "{changed}"']);
+  });
+
+  it.each([
+    ['quality_gate', 'quality_gate: ["  "]', 'quality_gate[0]'],
+    ['quality_gate, empty', 'quality_gate: [""]', 'quality_gate[0]'],
+    ['quality.always', 'quality_gate: [npm test]\nquality:\n  always: ["\\t "]', 'quality.always[0]'],
+    [
+      'a scope level',
+      'quality_gate: [npm test]\nquality:\n  scopes:\n    - { name: core, paths: ["src/**"], e2e: [" "] }',
+      'quality.scopes[0].e2e[0]',
+    ],
+  ])('refuses a command that is empty or only whitespace in %s', (_label, sections, path) => {
+    expect(issuesOf(withSections(`\n${sections}\n`)).map(issue => issue.path)).toEqual([path]);
+  });
+
+  it('keeps a command as it was written, spaces included', () => {
+    const cfg = loadConfigFromString(
+      withSections('\nquality_gate: ["  npm test "]\nquality:\n  always: [" tsc  "]\n  scopes:\n    - { name: core, paths: ["src/**"], unit: [" vitest "] }\n'),
+    );
+    expect(cfg.qualityGate).toEqual(['  npm test ']);
+    expect(cfg.quality?.always).toEqual([' tsc  ']);
+    expect(cfg.quality?.scopes[0]?.unit).toEqual([' vitest ']);
+  });
+});
