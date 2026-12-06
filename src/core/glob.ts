@@ -27,14 +27,23 @@ function segmentSource(segment: string): string {
  * number of segments, none included (a trailing `/**` needs at least one more segment, so `src/**`
  * does not match `src` itself); `*` matches any characters except `/`; `?` one character except
  * `/`. Matching is case-sensitive and a leading dot is an ordinary character. Everything else
- * (negation, a leading `/`, backslashes, braces, character classes, `**` inside a segment) is a
- * GlobError, so a pattern never silently means something other than what it says.
+ * (negation, a leading or trailing `/`, an empty segment, backslashes, braces, character classes,
+ * `**` inside a segment) is a GlobError, so a pattern never silently means something other than
+ * what it says, or matches nothing.
  */
 export function compileGlob(pattern: string): (path: string) => boolean {
   if (pattern === '') throw new GlobError('the pattern is empty');
   if (pattern.startsWith('!')) throw new GlobError('negation with a leading "!" is not supported');
   if (pattern.startsWith('/')) {
     throw new GlobError('a pattern is relative to the repository root and cannot start with "/"');
+  }
+  if (pattern.endsWith('/')) {
+    throw new GlobError(`a trailing "/" matches nothing, write "${pattern}**" to match everything inside`);
+  }
+  if (pattern.includes('//')) {
+    throw new GlobError(
+      `an empty path segment ("//") matches nothing, write "${pattern.replace(/\/{2,}/g, '/')}"`,
+    );
   }
   if (pattern.includes('\\')) throw new GlobError('a backslash is not supported, separate segments with "/"');
   for (const ch of UNSUPPORTED_CHARS) {

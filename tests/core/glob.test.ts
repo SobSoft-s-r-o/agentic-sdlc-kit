@@ -35,12 +35,22 @@ describe('compileGlob', () => {
     expect(compileGlob(pattern)(path)).toBe(expected);
   });
 
-  it.each(['', '!src/**', '/src/**', 'src/{a,b}.ts', 'src/[ab].ts', 'src\\a.ts', 'a**b', 'src/a**', 'src/**b/x.ts'])(
-    'rejects %j',
-    pattern => {
-      expect(() => compileGlob(pattern)).toThrow(GlobError);
-    },
-  );
+  it.each([
+    '',
+    '!src/**',
+    '/src/**',
+    'src/{a,b}.ts',
+    'src/[ab].ts',
+    'src\\a.ts',
+    'a**b',
+    'src/a**',
+    'src/**b/x.ts',
+    'docs/',
+    'src/**/',
+    'a//b',
+  ])('rejects %j', pattern => {
+    expect(() => compileGlob(pattern)).toThrow(GlobError);
+  });
 
   it('names the reason in the error', () => {
     expect(() => compileGlob('')).toThrow('empty');
@@ -49,6 +59,11 @@ describe('compileGlob', () => {
     expect(() => compileGlob('src/{a,b}.ts')).toThrow('{');
     expect(() => compileGlob('src\\a.ts')).toThrow('backslash');
     expect(() => compileGlob('a**b')).toThrow('**');
+  });
+
+  it('says what to write instead of a trailing slash or an empty segment', () => {
+    expect(() => compileGlob('docs/')).toThrow('"docs/**"');
+    expect(() => compileGlob('a//b')).toThrow('"a/b"');
   });
 
   it('is a GlobError with its own name', () => {

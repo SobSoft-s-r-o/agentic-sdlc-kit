@@ -694,6 +694,14 @@ quality:
     ]);
   });
 
+  it('refuses a glob with a trailing slash, as it would match nothing', () => {
+    const issues = issuesOf(withSections('\nquality:\n  skip: ["docs/"]\n'));
+    expect(issues).toEqual([
+      { path: 'quality.skip[0]', message: expect.stringContaining('unsupported glob "docs/"') },
+    ]);
+    expect(issues[0].message).toContain('"docs/**"');
+  });
+
   it.each([
     ['without a quality_gate', '\nquality:\n  scopes:\n    - { name: core, paths: ["src/**"] }\n'],
     [
