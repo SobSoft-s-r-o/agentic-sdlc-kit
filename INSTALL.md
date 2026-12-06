@@ -69,7 +69,7 @@ Always ask, even when nothing was detected: does merged work reach users only af
 
 Commands the agent runs before handing over for review. Key `quality_gate`, a list such as `["npm test"]`; detected from the `test` script in `package.json`, empty when there is none.
 
-To run only the checks of the files a task changed, add a `quality` block that maps paths to test commands: `sdlc gate run` then runs the scoped gate, and `sdlc review handoff` needs a passed run for the PR's head commit. Add it only when the owner asks, because a config with only `quality_gate` behaves as before; the format is on [the configuration page](https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/blob/main/docs/guide/configuration.md#quality).
+To run only the checks of the files a task changed, add a `quality` block that maps paths to test commands: `sdlc gate run` then runs the scoped gate, and `sdlc review handoff` needs a passed run for the PR's head commit. Add it only when the owner asks, because a config with only `quality_gate` behaves as before. Add the block only after `kit_ref` points at the release that adds `quality`: an older kit refuses the config, and every `sdlc` command and hook fails. The format is on [the configuration page](https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/blob/main/docs/guide/configuration.md#quality).
 
 #### 7. Merge policy
 

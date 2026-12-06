@@ -28,7 +28,7 @@ From the sdlc config:
 
 - Default branch: `{{defaultBranch}}`
 {{#if gateCommand}}
-- Quality gate: `sdlc gate run --task <issue>` before every review handoff (scoped to the changed files).{{#if qualityGate}} The full gate:{{else}} No full gate is configured: a change in no scope is refused.{{/if}}
+- Quality gate: `sdlc gate run --task <issue>` before every review handoff (scoped to the changed files). The full gate:
 {{#each qualityGate}}
   - `{{.}}`
 {{/each}}

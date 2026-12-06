@@ -667,6 +667,12 @@ describe('the scoped quality gate', () => {
     expect(text).not.toMatch(/Before handoff run the quality gate and fix every failure/);
   });
 
+  it('says to run the gate after the last commit and again after every new commit', () => {
+    expect(blockText(full(QUALITY))).toContain(
+      "- Before handoff run `sdlc gate run --task <issue>` in the task's worktree after your last commit, and again after every new commit, and fix every failure. It runs only",
+    );
+  });
+
   it('keeps the list of commands without quality', () => {
     expect(blockText(full())).toMatch(/Before handoff run the quality gate and fix every failure/);
     expect(blockText(full())).not.toMatch(/sdlc gate/);
@@ -686,6 +692,14 @@ describe('the scoped quality gate', () => {
     expect(blockText(full())).toContain('refuses steps the rules do not allow. Fix the cause of a block');
     // Observe mode has no refusal to name.
     expect(blockText(minimal('quality_gate: [npm test]\nquality: {}\n'))).not.toContain(check);
+  });
+
+  it('tells the agent that observe mode warns of a handoff without a passed gate, and only with a quality block', () => {
+    const clause = 'instead of blocking, and a review handoff without a passed gate is warned about and recorded as a gap. Follow every rule here anyway.';
+    expect(blockText(minimal('quality_gate: [npm test]\nquality: {}\n'))).toContain(`record gaps on the task ${clause}`);
+    expect(blockText(minimal())).toContain('instead of blocking. Follow every rule here anyway.');
+    expect(blockText(minimal())).not.toContain('warned about');
+    expect(blockText(full(QUALITY))).not.toContain('warned about');
   });
 
   it('sdlc-delivery runs the gate command, commits first and runs it again after every commit', () => {

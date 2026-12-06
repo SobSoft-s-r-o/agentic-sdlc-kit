@@ -36,7 +36,7 @@ Use the Superpowers skills in this order: `brainstorming` (design, before any co
 ### Review and pull requests
 - Branch `task/<issue>-<slug>` (the slug is a few kebab-case words from the title), in the task's worktree; PRs target `main`.
 - The PR body says `Related to #<issue>` (never `Fixes`, `Closes` or `Resolves`: the tracker closes the issue itself) and `Scope: partial` or `Scope: final`, plus a `Targets:` line with target names. Only a merged final PR, or the owner's `/accept` for a type that ends on acceptance, can end the task.
-- Before handoff run `sdlc gate run --task <issue>` in the task's worktree and fix every failure. It runs only the checks of the files the branch changed and records the result for the commit it tested; `sdlc gate plan --task <issue>` shows what it would run. A file in no scope runs the full gate:
+- Before handoff run `sdlc gate run --task <issue>` in the task's worktree after your last commit, and again after every new commit, and fix every failure. It runs only the checks of the files the branch changed and records the result for the commit it tested; `sdlc gate plan --task <issue>` shows what it would run. A file in no scope runs the full gate:
   - `npm test`
   - `npm run lint`
 - Hand over with `sdlc review handoff <issue> --pr <number>`, then wait for review. Answer findings with new commits on the same branch.
