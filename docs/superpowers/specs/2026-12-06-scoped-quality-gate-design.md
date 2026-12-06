@@ -73,7 +73,7 @@ quality:
 ```
 
 - `quality` is optional. Without it, `sdlc gate run` runs `quality_gate` in full for any change that is not empty.
-- The full gate is `quality_gate`. `quality.scopes` with an empty `quality_gate` is a config error: there would be nothing to fall back to.
+- The full gate is `quality_gate`. A `quality` block with an empty `quality_gate` is a config error: there would be nothing to fall back to, and no handoff could ever pass. (The first version said this only for a block with scopes.)
 - Levels are fixed: `unit`, `integration`, `e2e`. A scope lists commands for the levels it has. `gates.task` and `gates.release` say which levels each gate runs; both default to all three.
 - `always`: commands that run once whenever a scoped gate runs.
 - `full_when`: a changed file that matches runs the full gate.
@@ -109,7 +109,7 @@ sdlc gate run  (--task <issue> | --range <base>..<head>) [--gate task|release] [
 - `run` tests the checkout, so the head it is given must be the checkout's `HEAD`, for `--task` and `--range` alike.
 - `run` refuses when tracked files have uncommitted changes or when untracked files are not ignored: the record names a commit, and the commit must be what was tested. (The first version of this design said tracked files only; a forgotten `git add` would let a commit pass that CI cannot pass.)
 - After the commands, `run` reads `HEAD` and the status again. If a check moved `HEAD` or changed the checkout, the run fails and is recorded as failed.
-- Nothing configured is an error, not a pass: no `quality` block with an empty `quality_gate`, or a `full` plan with no command. Only a `skipped` plan passes without running anything.
+- Nothing configured is an error, not a pass: an empty `quality_gate`. Only a `skipped` plan passes without running anything. A command that cannot start is an error that says nothing was recorded.
 - File names in the text summary have control characters escaped.
 
 ### The record
@@ -143,8 +143,8 @@ Limit to state plainly: locally the record is as trustworthy as the shell the ag
 `sdlc review handoff <issue> --pr <n>` looks for a `gates` entry with `gate: task`, `passed: true` and `head` equal to the PR's head commit. `PrInfo` gets a `headSha` field for this.
 
 - Found: the handoff goes on as today.
-- Missing, failed or for an older commit: in `enforce` mode the handoff is refused with the command to run. In `observe` mode it goes on with a warning (my call, following `task set-type`), and the miss is recorded as a gap on the task under a new rule `gate-not-passed`. The message names the commit of the newest gate run when that run was on another commit.
-- **Only a repository with a `quality` block is checked** (my call). A config with only `quality_gate`, which is what `sdlc init` writes, behaves exactly as before an upgrade: no check, the same rendered instructions. `sdlc gate run` still works there and runs the full gate; nothing requires it. Opting in is adding `quality:`, even an empty one. The other choice, checking every repository that has a `quality_gate`, would make `enforce` installs refuse handoffs after an upgrade.
+- Missing, failed or for an older commit: in `enforce` mode the handoff is refused: the message says the PR head must be the commit the gate passed on, and to push or pull, run the gate there and hand over again. A handoff the task does not allow (a done task, missing evidence) is refused for that reason first. In `observe` mode it goes on with a warning (my call, following `task set-type`), and the miss is recorded as a gap on the task under a new rule `gate-not-passed`. The message names the commit of the newest gate run when that run was on another commit.
+- **Only a repository with a `quality` block is checked** (my call). A config with only `quality_gate`, which is what `sdlc init` writes, behaves exactly as before an upgrade: no check, the same rendered instructions. `sdlc gate run` still works there and runs the full gate; nothing requires it. Opting in is adding a `quality` block beside the `quality_gate`; `quality: {}` is the smallest one. The block needs a kit that knows it: an older pinned `kit_ref` refuses the whole config. The other choice, checking every repository that has a `quality_gate`, would make `enforce` installs refuse handoffs after an upgrade.
 - Where it is checked, every handoff is: any task type, `Scope: partial` and `Scope: final` alike, each against its own PR head. A PR that changes only skipped paths (docs on an `artifact` task) passes with a `skipped` record, which costs one command and no test run.
 
 ### Instructions, skills, docs

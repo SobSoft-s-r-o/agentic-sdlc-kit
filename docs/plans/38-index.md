@@ -33,11 +33,29 @@
 - Plan written: `docs/superpowers/plans/2026-12-06-scoped-quality-gate.md`, six tasks (glob and config; selection; state record; `gate plan|run`; handoff check; instructions and docs). It adds `gate plan --files` to the spec (Decision 10) and requires `gate run` to test the checkout's own HEAD (Decision 2).
 - Plan published for approval (planning, revision 1).
 
+- Owner approved the plan (2026-12-06). Implementation by subagents, one task at a time, each reviewed:
+  - Task 1 `c1f9f96`, `6ecaa86`: the `quality` block and the glob matcher.
+  - Task 2 `be80c6e`..`a14c390`: `planGate` (skipped, full, scoped).
+  - Task 3 `eaecd4d`: the gate record in the task state.
+  - Task 4 `0f271cb`..`267eb74`: `sdlc gate plan|run`. A security review of this task led to: `./` for names that start with `-`, no `{changed}` inside quotes, untracked files refused, the checkout re-checked after the run.
+  - Task 5 `a74ff12`: the handoff check and `PrInfo.headSha`.
+  - Task 6 `f873df4`: instructions, skills, guides, changelog, goldens for a config with `quality`.
+- Final review of the branch (`sdlc-final-reviewer`): no Critical, 7 Important, 8 Minor, all fixed in one wave `a1e0452`..`85c8d9a`. Main change: any `quality` block needs a non-empty `quality_gate`.
+- Design and plan updated with every decision made while building (`1870583` and the commit after the fix wave).
+
+## Decisions made while building (mine, for the owner to check)
+
+They are listed with their cost in the pull request and in the plan's last section. The ones that change behaviour the approved design described: `gate run` refuses untracked files that are not ignored; a run whose checks change the checkout fails; a `quality` block needs a `quality_gate`; `{changed}` must not be quoted in the config; the docs warn against `-- {changed}`.
+
+## Left open
+
+- The glob matcher is polynomial on very long paths with patterns of three or more `**`. Not a blocker now (patterns are the owner's); a segment-wise matcher must land before CI runs the gate on contributors' branches (step 3 of #37).
+- This repository's own `quality` scopes come with the `kit_ref` bump after the release.
+
 ## Next
 
-- Wait for the owner's approval of the plan.
-- Then `npm ci` in the worktree and carry out the plan task by task (`subagent-driven-development`): `sdlc-developer` per task, `sdlc-reviewer` after each, `sdlc-final-reviewer` on the branch.
-- After approval: plan (`writing-plans`), published for approval.
+- Verification: the full gate on the branch head, then the pull request (`Scope: final`, `Targets: npm`) and `sdlc review handoff 38 --pr <n>`.
+- Then wait: only the owner merges. After the merge the task waits as Awaiting deployment for an npm release.
 
 ## Noted in passing
 
