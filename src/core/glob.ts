@@ -11,7 +11,7 @@ const UNSUPPORTED_CHARS = ['{', '}', '[', ']'] as const;
 
 const REGEX_META = /[.*+?^${}()|[\]\\]/g;
 
-/** Turns one path segment into a regex source: `*` is any run of non-`/` characters, `?` one. */
+/** Turns one path segment into a regex source: `*` is any run of non-`/` characters, `?` one code point. */
 function segmentSource(segment: string): string {
   let source = '';
   for (const ch of segment) {
@@ -25,8 +25,9 @@ function segmentSource(segment: string): string {
 /**
  * Compiles a repository-relative glob into a path predicate. `**` as a whole segment matches any
  * number of segments, none included (a trailing `/**` needs at least one more segment, so `src/**`
- * does not match `src` itself); `*` matches any characters except `/`; `?` one character except
- * `/`. Matching is case-sensitive and a leading dot is an ordinary character. Everything else
+ * does not match `src` itself); `*` matches any characters except `/`; `?` one code point except
+ * `/`; none of them stops at a newline, which git allows in a file name. Matching is case-sensitive
+ * and a leading dot is an ordinary character. Everything else
  * (negation, a leading or trailing `/`, an empty segment, backslashes, braces, character classes,
  * `**` inside a segment) is a GlobError, so a pattern never silently means something other than
  * what it says, or matches nothing.
@@ -37,13 +38,14 @@ export function compileGlob(pattern: string): (path: string) => boolean {
   if (pattern.startsWith('/')) {
     throw new GlobError('a pattern is relative to the repository root and cannot start with "/"');
   }
+  // A suggestion is a pattern of its own, so repeated slashes are collapsed in it first.
+  const collapsed = pattern.replace(/\/{2,}/g, '/');
   if (pattern.endsWith('/')) {
-    throw new GlobError(`a trailing "/" matches nothing, write "${pattern}**" to match everything inside`);
+    const inside = collapsed.slice(0, -1).split('/').at(-1) === '**' ? collapsed.slice(0, -1) : `${collapsed}**`;
+    throw new GlobError(`a trailing "/" matches nothing, write "${inside}" to match everything inside`);
   }
   if (pattern.includes('//')) {
-    throw new GlobError(
-      `an empty path segment ("//") matches nothing, write "${pattern.replace(/\/{2,}/g, '/')}"`,
-    );
+    throw new GlobError(`an empty path segment ("//") matches nothing, write "${collapsed}"`);
   }
   if (pattern.includes('\\')) throw new GlobError('a backslash is not supported, separate segments with "/"');
   for (const ch of UNSUPPORTED_CHARS) {
@@ -66,11 +68,7 @@ export function compileGlob(pattern: string): (path: string) => boolean {
     if (!last) source += '/';
   });
 
-  const regex = new RegExp(`^${source}$`);
+  // `s`: `.` in `**` also matches a newline; `u`: `[^/]` for `?` is one code point, not one UTF-16 unit.
+  const regex = new RegExp(`^${source}$`, 'su');
   return path => regex.test(path);
-}
-
-/** True when `path` matches at least one of the patterns; throws a GlobError for a bad pattern. */
-export function matchesAny(patterns: readonly string[], path: string): boolean {
-  return patterns.some(pattern => compileGlob(pattern)(path));
 }

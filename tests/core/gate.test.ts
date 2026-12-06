@@ -395,6 +395,12 @@ describe('findGate', () => {
     expect(findGate(stateWith([upper]), 'task', 'abcdef'.padEnd(40, '0'))).toBe(upper);
   });
 
+  it('returns the newest of two entries for the same gate and commit: the later one in the list', () => {
+    const older = record({ passed: false, at: '2026-01-01T00:00:00.000Z' });
+    const newer = record({ passed: true, at: '2026-01-02T00:00:00.000Z' });
+    expect(findGate(stateWith([older, newer]), 'task', older.head)).toBe(newer);
+  });
+
   it('returns undefined for another commit, another gate, and a state without gates', () => {
     const state = stateWith([record()]);
     expect(findGate(state, 'task', 'f'.repeat(40))).toBeUndefined();
@@ -452,7 +458,10 @@ describe('changedInQuotes', () => {
     ['"\\"{changed}"'],
     ["echo 'it' \"it's {changed}\""],
     ['echo "a" "{changed}'],
-  ])('finds {changed} inside quotes in %s', template => {
+    ['lint \\{changed}'],
+    ['lint --files \\{changed}'],
+    ['echo "a" \\{changed}'],
+  ])('finds {changed} inside quotes or after a backslash in %s', template => {
     expect(changedInQuotes(template)).toBe(true);
   });
 
@@ -464,6 +473,7 @@ describe('changedInQuotes', () => {
     ['echo \\"{changed}'],
     ["echo '\\' {changed}"],
     ['echo "\\\\" {changed}'],
+    ['echo \\\\{changed}'],
     ['npm test'],
     ['echo "{base}" \'{head}\''],
   ])('accepts %s', template => {

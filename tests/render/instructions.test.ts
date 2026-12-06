@@ -61,7 +61,7 @@ stack: { superpowers: false, graphify: false }
 const QUALITY = '\nquality:\n  scopes:\n    - name: core\n      paths: ["src/**"]\n      unit: [npm test]\n';
 
 const HARNESSES: Harness[] = ['claude', 'codex', 'gemini', 'agents-md'];
-const SKILLS =['sdlc-task-tracking', 'sdlc-delivery', 'sdlc-orientation'] as const;
+const SKILLS = ['sdlc-task-tracking', 'sdlc-delivery', 'sdlc-orientation'] as const;
 const OWNER_COMMANDS = ['approve', 'accept', 'ran', 'cancel'] as const;
 const INSTRUCTION_FILE: Record<Harness, string> = {
   claude: 'CLAUDE.md',
@@ -685,17 +685,7 @@ describe('the scoped quality gate', () => {
     expect(blockText(full())).not.toContain(check);
     expect(blockText(full())).toContain('refuses steps the rules do not allow. Fix the cause of a block');
     // Observe mode has no refusal to name.
-    expect(blockText(minimal('quality: {}\n'))).not.toContain(check);
-  });
-
-  it('writes a sentence that ends when the full gate is empty', () => {
-    // A quality block without scopes needs no quality_gate: a change in no scope then has nothing to run.
-    const text = blockText(minimal('quality: {}\n'));
-    expect(text).toContain('A file in no scope runs the full gate, but no quality_gate is configured, so the command refuses.');
-    expect(text).not.toContain('full gate:');
-    const orientation = skill('sdlc-orientation', minimal('quality: {}\n'));
-    expect(orientation).toContain('(scoped to the changed files). No full gate is configured: a change in no scope is refused.');
-    expect(orientation).not.toContain('The full gate:');
+    expect(blockText(minimal('quality_gate: [npm test]\nquality: {}\n'))).not.toContain(check);
   });
 
   it('sdlc-delivery runs the gate command, commits first and runs it again after every commit', () => {

@@ -313,11 +313,13 @@ const RawConfigSchema = z
         for (const level of GATE_LEVELS) checkQuotes(scope[level], ['quality', 'scopes', i, level]);
       });
 
-      if (cfg.quality.scopes.length > 0 && cfg.quality_gate.length === 0) {
+      // Any change that is not skipped can need the full gate (a file in no scope, `full_when`, a scope
+      // with no command), so a block without one would leave a change with nothing to run.
+      if (cfg.quality_gate.length === 0) {
         ctx.addIssue({
           code: 'custom',
           path: ['quality', 'scopes'],
-          message: 'needs a non-empty quality_gate to fall back to for changes that match no scope',
+          message: 'quality needs a non-empty quality_gate to fall back to',
         });
       }
     }

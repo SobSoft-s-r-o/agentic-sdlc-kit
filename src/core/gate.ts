@@ -54,11 +54,12 @@ export function shellQuote(text: string): string {
 const CHANGED_PLACEHOLDER = '{changed}';
 
 /**
- * Whether a `{changed}` in the command template sits inside an open single or double quote, which
- * would defeat the quoting the kit puts around each file name (a `$(...)` in a file name would run).
- * One pass, as a POSIX shell reads quotes: inside single quotes nothing escapes; inside double quotes
- * and outside quotes a backslash escapes the next character, but a `{changed}` is still replaced there,
- * so the place the backslash escapes is looked at too.
+ * Whether a `{changed}` in the command template would defeat the quoting the kit puts around each file
+ * name (a `$(...)` in a file name would run): it sits inside an open single or double quote, or right
+ * after a backslash, which would escape the opening quote of the substituted name. One pass, as a POSIX
+ * shell reads quotes: inside single quotes nothing escapes; inside double quotes and outside quotes a
+ * backslash escapes the next character, but a `{changed}` is still replaced there, so the place the
+ * backslash escapes is looked at too, whatever the quote state.
  */
 export function changedInQuotes(template: string): boolean {
   let quote: "'" | '"' | undefined;
@@ -69,7 +70,7 @@ export function changedInQuotes(template: string): boolean {
       if (ch === "'") quote = undefined;
     } else if (ch === '\\') {
       i += 1;
-      if (quote !== undefined && template.startsWith(CHANGED_PLACEHOLDER, i)) return true;
+      if (template.startsWith(CHANGED_PLACEHOLDER, i)) return true;
     } else if (ch === quote) {
       quote = undefined;
     } else if (quote === undefined && (ch === "'" || ch === '"')) {
@@ -214,8 +215,17 @@ export function planGate(input: GateInput): GatePlan {
   };
 }
 
-/** The recorded run of `gate` on the commit `head` (case-insensitive), passed or not; `undefined` if there is none. */
+/**
+ * The recorded run of `gate` on the commit `head` (case-insensitive), passed or not; `undefined` if there
+ * is none. The newest run goes last in the list (see the `gate_recorded` event), so the last match wins.
+ */
 export function findGate(state: TaskState, gate: GateName, head: string): GateRecord | undefined {
   const wanted = head.toLowerCase();
-  return state.gates?.find(record => record.gate === gate && record.head.toLowerCase() === wanted);
+  const gates = state.gates ?? [];
+  // The lib target has no `findLast`.
+  for (let i = gates.length - 1; i >= 0; i -= 1) {
+    const record = gates[i]!;
+    if (record.gate === gate && record.head.toLowerCase() === wanted) return record;
+  }
+  return undefined;
 }

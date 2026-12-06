@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GlobError, compileGlob, matchesAny } from '../../src/core/glob.js';
+import { GlobError, compileGlob } from '../../src/core/glob.js';
 
 describe('compileGlob', () => {
   it.each([
@@ -35,6 +35,27 @@ describe('compileGlob', () => {
     expect(compileGlob(pattern)(path)).toBe(expected);
   });
 
+  it('lets ** and * match a newline in a name, as git allows one', () => {
+    expect(compileGlob('docs/**')('docs/a\nb')).toBe(true);
+    expect(compileGlob('**')('a\nb/c')).toBe(true);
+    expect(compileGlob('src/**/x.ts')('src/a\nb/x.ts')).toBe(true);
+    expect(compileGlob('docs/*')('docs/a\nb')).toBe(true);
+    expect(compileGlob('docs/?')('docs/\n')).toBe(true);
+  });
+
+  it('counts one code point for ?, so an emoji is one character', () => {
+    expect(compileGlob('src/?.ts')('src/\u{1F600}.ts')).toBe(true);
+    expect(compileGlob('src/?.ts')('src/ab.ts')).toBe(false);
+    expect(compileGlob('src/??.ts')('src/\u{1F600}.ts')).toBe(false);
+    expect(compileGlob('src/*.ts')('src/\u{1F600}.ts')).toBe(true);
+  });
+
+  it('compiles every special character of a literal segment', () => {
+    // The `u` flag refuses an escape of a character that is not a syntax character: all of these must be legal.
+    expect(compileGlob('a.b+c^d$e(f)g|h-i_j~k@l#m%n&o=p,q;r:s<t>u')('a.b+c^d$e(f)g|h-i_j~k@l#m%n&o=p,q;r:s<t>u')).toBe(true);
+    expect(compileGlob('\u{1F600}/*.ts')('\u{1F600}/a.ts')).toBe(true);
+  });
+
   it.each([
     '',
     '!src/**',
@@ -66,6 +87,27 @@ describe('compileGlob', () => {
     expect(() => compileGlob('a//b')).toThrow('"a/b"');
   });
 
+  it('suggests a pattern that is itself valid', () => {
+    const suggestionFor = (pattern: string): string => {
+      try {
+        compileGlob(pattern);
+      } catch (err) {
+        return /write "([^"]*)"/.exec((err as Error).message)?.[1] ?? '';
+      }
+      throw new Error(`expected ${pattern} to be refused`);
+    };
+
+    expect(suggestionFor('src/**/')).toBe('src/**');
+    expect(suggestionFor('**/')).toBe('**');
+    expect(suggestionFor('docs//')).toBe('docs/**');
+    expect(suggestionFor('a//b/')).toBe('a/b/**');
+    expect(suggestionFor('a///b')).toBe('a/b');
+    expect(suggestionFor('src//**/')).toBe('src/**');
+    for (const pattern of ['src/**/', '**/', 'docs//', 'a//b/', 'a///b', 'src//**/', 'docs/', 'a//b']) {
+      expect(() => compileGlob(suggestionFor(pattern)), pattern).not.toThrow();
+    }
+  });
+
   it('is a GlobError with its own name', () => {
     try {
       compileGlob('');
@@ -75,21 +117,5 @@ describe('compileGlob', () => {
       expect(err).toBeInstanceOf(Error);
       expect((err as Error).name).toBe('GlobError');
     }
-  });
-});
-
-describe('matchesAny', () => {
-  it('is true when any pattern matches', () => {
-    expect(matchesAny(['docs/**', '**/*.md'], 'README.md')).toBe(true);
-    expect(matchesAny(['docs/**', '**/*.md'], 'docs/a.txt')).toBe(true);
-  });
-
-  it('is false when none matches, and for no patterns', () => {
-    expect(matchesAny(['docs/**', '**/*.md'], 'src/a.ts')).toBe(false);
-    expect(matchesAny([], 'src/a.ts')).toBe(false);
-  });
-
-  it('throws a GlobError for a bad pattern', () => {
-    expect(() => matchesAny(['src/{a,b}.ts'], 'src/a.ts')).toThrow(GlobError);
   });
 });
