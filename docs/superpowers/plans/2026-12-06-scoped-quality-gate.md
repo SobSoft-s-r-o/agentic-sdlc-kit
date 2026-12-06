@@ -198,7 +198,7 @@ export interface GatePlan {
   reason: string;
   /** Scopes with changed files, in config order; empty unless `scoped`. */
   scopes: { name: string; files: string[] }[];
-  /** Levels of the gate that contribute at least one command; empty unless `scoped`. */
+  /** Levels of the gate with a command configured in a changed scope, also when that line ran under another entry; empty unless `scoped`. */
   levels: GateLevel[];
   commands: GateCommand[];
   /** Changed files dropped by `skip`. */
@@ -281,7 +281,7 @@ it('goes full when {changed} would be empty', () => {
 });
 it('quotes file names for the shell', () => {
   expect(shellQuote("a b's.ts")).toBe(`'a b'\\''s.ts'`);
-  expect(plan(["src/hooks/a b's.ts"]).commands.at(-1)?.command).toBe(`vitest related 'src/hooks/a b'\\''s.ts'`);
+  expect(plan(["src/hooks/a b's.ts"]).commands.find(c => c.origin === 'unit')?.command).toBe(`vitest related 'src/hooks/a b'\\''s.ts'`);
 });
 it('fills {base} and {head}', () => {
   const quality = { ...QUALITY, always: ['x {base} {head}'] };
