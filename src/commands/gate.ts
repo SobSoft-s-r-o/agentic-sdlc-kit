@@ -2,7 +2,8 @@ import type { Command } from 'commander';
 import { planGate, type GatePlan } from '../core/gate.js';
 import type { GateName, GateRecord } from '../core/types.js';
 import type { GitRunner } from '../install/provision.js';
-import { commit, parseChoice, parseIssueNumber, runCommand, type CommandContext } from './context.js';
+import { isTransportError } from '../outbox/outbox.js';
+import { commit, CommandError, parseChoice, parseIssueNumber, runCommand, type CommandContext } from './context.js';
 import { taskIssueOf } from './githook.js';
 
 /** Runs one shell command of a gate and resolves with its exit code. */
@@ -34,18 +35,37 @@ export interface GatePlanned {
 export interface GateRan extends GatePlanned {
   results: { command: string; exitCode: number; durationMs: number }[];
   passed: boolean;
-  /** `--task` only: whether the record was written; `recordError` says why not. */
+  /**
+   * `--task` only: whether the state was written to the task. With `recorded: true` a `recordError` means
+   * only the board sync failed after that; with `recorded: false` it says why nothing was written.
+   */
   recorded?: boolean;
   recordError?: string;
+  /** The record could not be written because GitHub did not answer: running the gate again may work. */
+  recordRetryable?: boolean;
+  /** The commands left the checkout different from the commit they tested; `passed` is false then. */
+  checkoutChanged?: boolean;
+  /** What changed: `HEAD moved to <12 characters>`, or the first changed path (`, ...` when there are more). */
+  checkoutChange?: string;
 }
 
 const GATE_NAMES: readonly GateName[] = ['task', 'release'];
+
+/** A refusal for untracked files names this many of them. */
+const MAX_UNTRACKED_NAMED = 3;
 
 /** A commit id is shown to people with this many characters. */
 const SHORT_SHA = 12;
 const short = (sha: string): string => sha.slice(0, SHORT_SHA);
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** Control characters: C0, DEL and C1. */
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/g;
+
+/** Shows control characters as `\xNN`, so a file name cannot start a line of its own or move the cursor of a terminal. */
+const escapeControl = (text: string): string =>
+  text.replace(CONTROL_CHARACTERS, character => `\\x${character.charCodeAt(0).toString(16).padStart(2, '0')}`);
 
 const NOTHING_CONFIGURED = 'no quality gate is configured: add quality_gate or quality to sdlc.config.yaml';
 const NO_MERGE_BASE_HINT = 'run git fetch origin (a shallow clone needs git fetch --unshallow)';
@@ -72,11 +92,56 @@ const pathsOf = (listing: string): string[] => listing.split('\0').filter(path =
 
 /** The branch that is checked out; `undefined` on a detached HEAD. */
 async function checkedOutBranch(ctx: GateContext): Promise<string | undefined> {
-  const result = await ctx.git(['symbolic-ref', '--short', '-q', 'HEAD']);
+  // The full ref, not `--short`: with a tag of the same name `--short` prints `heads/task/7-x`.
+  const result = await ctx.git(['symbolic-ref', '-q', 'HEAD']);
   // With `-q` a detached HEAD is exit 1 and no output; any other failure is not a detached HEAD.
   if (result.code === 1 && result.stdout.trim() === '') return undefined;
-  if (result.code !== 0) throw new Error(`git symbolic-ref --short -q HEAD failed: ${result.stderr.trim() || `exit ${result.code}`}`);
-  return result.stdout.trim();
+  if (result.code !== 0) throw new Error(`git symbolic-ref -q HEAD failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+  const ref = result.stdout.trim();
+  return ref.startsWith(BRANCH_REF_PREFIX) ? ref.slice(BRANCH_REF_PREFIX.length) : ref;
+}
+
+const BRANCH_REF_PREFIX = 'refs/heads/';
+
+interface StatusEntry {
+  path: string;
+  untracked: boolean;
+}
+
+/** What differs from `HEAD` in the checkout: tracked changes and untracked files that are not ignored. */
+async function checkoutStatus(ctx: GateContext): Promise<StatusEntry[]> {
+  const output = await gitText(ctx, ['status', '--porcelain', '-z', '--untracked-files=normal']);
+  const fields = output.split('\0');
+  const entries: StatusEntry[] = [];
+  for (let i = 0; i < fields.length; i += 1) {
+    const field = fields[i] ?? '';
+    if (field === '') continue;
+    const code = field.slice(0, 2);
+    entries.push({ path: field.slice(3), untracked: code === '??' });
+    // A rename or a copy is followed by the path it came from, which has no status of its own.
+    if (code.includes('R') || code.includes('C')) i += 1;
+  }
+  return entries;
+}
+
+/** The first changed path, and `, ...` when there are more. */
+const firstPath = (entries: readonly StatusEntry[]): string =>
+  `${entries[0]?.path ?? ''}${entries.length > 1 ? ', ...' : ''}`;
+
+/** The files that differ between `base` and `head`. */
+async function changedFiles(ctx: GateContext, base: string, head: string): Promise<string[]> {
+  // `--ignore-submodules=none`: a branch's `.gitmodules` can say `ignore = all` and hide a pointer change.
+  // `--` ends the revisions, so a file named like a commit id cannot make the call ambiguous.
+  const files = pathsOf(
+    await gitText(ctx, ['diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--']),
+  );
+  // The git runner decodes UTF-8: the bytes of a name that is not valid arrive as U+FFFD, and two different names
+  // would be one name that does not exist.
+  const invalid = files.find(file => file.includes('\uFFFD'));
+  if (invalid !== undefined) {
+    throw new Error(`a changed file name is not valid UTF-8 (${escapeControl(invalid)}): the gate cannot pass it to a command`);
+  }
+  return files;
 }
 
 /** A plan that would pass having run nothing, while its mode says something had to run: the config has no gate. */
@@ -126,7 +191,7 @@ async function resolveRevisions(
 /** Plans the changes of `--task` or `--range`: reads the changed files and the files that exist at head from git. */
 async function planFromGit(ctx: GateContext, selector: GateSelector): Promise<GatePlanned> {
   const { base, head, issue, gate } = await resolveRevisions(ctx, selector);
-  const changed = pathsOf(await gitText(ctx, ['diff', '--name-only', '--no-renames', '-z', base, head]));
+  const changed = await changedFiles(ctx, base, head);
   const existing = new Set(pathsOf(await gitText(ctx, ['ls-tree', '-r', '--name-only', '-z', head])));
   const plan = checked(
     planGate({ quality: ctx.cfg.quality, fullGate: ctx.cfg.qualityGate, gate, changed, existing, base, head }),
@@ -188,9 +253,16 @@ export async function gateRun(ctx: GateContext, input: GateSelector & { keepGoin
 
   const checkedOut = (await gitText(ctx, ['rev-parse', 'HEAD'])).trim();
   if (checkedOut !== head) throw new Error(`the gate tests the checkout: check out ${short(head)} first`);
-  const modified = (await gitText(ctx, ['status', '--porcelain', '--untracked-files=no'])).trim();
-  if (modified !== '') {
+  const before = await checkoutStatus(ctx);
+  if (before.some(entry => !entry.untracked)) {
     throw new Error('uncommitted changes in tracked files: commit them first, the gate records the commit it tested');
+  }
+  if (before.length > 0) {
+    const names = before.slice(0, MAX_UNTRACKED_NAMED).map(entry => escapeControl(entry.path)).join(', ');
+    const more = before.length > MAX_UNTRACKED_NAMED ? ', ...' : '';
+    throw new Error(
+      `untracked files (${names}${more}): commit them or add them to .gitignore first, the gate records the commit it tested`,
+    );
   }
 
   const results: GateRan['results'] = [];
@@ -200,8 +272,25 @@ export async function gateRun(ctx: GateContext, input: GateSelector & { keepGoin
     results.push({ command, exitCode, durationMs: Math.round(performance.now() - started) });
     if (exitCode !== 0 && input.keepGoing !== true) break;
   }
-  const passed = results.length === plan.commands.length && results.every(result => result.exitCode === 0);
-  const ran: GateRan = { ...planned, results, passed };
+
+  // A check that moved HEAD or left a file behind means the tree that passed is not the commit that is recorded.
+  let checkoutChange: string | undefined;
+  if (results.length > 0) {
+    const after = (await gitText(ctx, ['rev-parse', 'HEAD'])).trim();
+    if (after !== head) checkoutChange = `HEAD moved to ${short(after)}`;
+    else {
+      const left = await checkoutStatus(ctx);
+      if (left.length > 0) checkoutChange = firstPath(left);
+    }
+  }
+  const passed =
+    results.length === plan.commands.length && results.every(result => result.exitCode === 0) && checkoutChange === undefined;
+  const ran: GateRan = {
+    ...planned,
+    results,
+    passed,
+    ...(checkoutChange === undefined ? {} : { checkoutChanged: true, checkoutChange }),
+  };
   if (issue === undefined) return ran;
 
   const record: Omit<GateRecord, 'at'> = {
@@ -217,7 +306,16 @@ export async function gateRun(ctx: GateContext, input: GateSelector & { keepGoin
     await commit(ctx, issue, { kind: 'gate_recorded', record });
     return { ...ran, recorded: true };
   } catch (error) {
-    return { ...ran, recorded: false, recordError: reasonOf(error) };
+    // The state comment is written before the board is synced: a failure after it leaves the record in place.
+    if (error instanceof CommandError && (error.step === 'syncFields' || error.step === 'setIssueOpen')) {
+      return { ...ran, recorded: true, recordError: reasonOf(error) };
+    }
+    return {
+      ...ran,
+      recorded: false,
+      recordError: reasonOf(error),
+      ...(isTransportError(error) ? { recordRetryable: true } : {}),
+    };
   }
 }
 
@@ -227,6 +325,9 @@ function modeLine(plan: GatePlan, head: string): string {
   return `gate ${plan.gate}: ${plan.mode}${scopes}${head === '' ? '' : ` on ${short(head)}`}`;
 }
 
+/** The lines of a summary, with control characters shown as `\xNN`: a file name can be in any line. */
+const printable = (lines: readonly string[]): string => lines.map(escapeControl).join('\n');
+
 export function describePlanned({ plan, head }: GatePlanned): string {
   const lines = [modeLine(plan, head), plan.reason];
   if (plan.scopes.length > 0) {
@@ -234,7 +335,7 @@ export function describePlanned({ plan, head }: GatePlanned): string {
   }
   if (plan.skipped.length > 0) lines.push(`skipped files: ${plan.skipped.join(', ')}`);
   lines.push(plan.commands.length === 0 ? 'commands: none' : 'commands:', ...plan.commands.map(c => `  ${c.command}`));
-  return lines.join('\n');
+  return printable(lines);
 }
 
 export function describeRan(result: GateRan): string {
@@ -245,11 +346,23 @@ export function describeRan(result: GateRan): string {
   }
   // The commands after a failure were left out; the results are a prefix of the plan's commands.
   for (const { command } of plan.commands.slice(results.length)) lines.push(`  ${command}: not run`);
-  if (result.recorded === true) lines.push(`recorded on #${issue}`);
-  if (result.recorded === false) {
-    lines.push(`NOT RECORDED on #${issue}: ${result.recordError}; run it again when GitHub answers`);
+  if (result.checkoutChanged === true) {
+    lines.push(
+      `the checks changed the checkout (${result.checkoutChange}): commit or discard the changes and run the gate again`,
+    );
   }
-  return lines.join('\n');
+  if (result.recorded === true) {
+    lines.push(
+      result.recordError === undefined
+        ? `recorded on #${issue}`
+        : `recorded on #${issue}; the board is not synced: ${result.recordError}`,
+    );
+  }
+  if (result.recorded === false) {
+    const retry = result.recordRetryable === true ? '; run it again when GitHub answers' : '';
+    lines.push(`NOT RECORDED on #${issue}: ${result.recordError}${retry}`);
+  }
+  return printable(lines);
 }
 
 interface SelectorOptions {

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,9 +16,10 @@ import {
 import { loadConfig, typeRegistry, type Config } from '../../src/config/schema.js';
 import { newTask } from '../../src/core/stateMachine.js';
 import type { QualityConfig, TaskState } from '../../src/core/types.js';
+import { GhError } from '../../src/github/gh.js';
 import { createGitRunner, type GitRunner } from '../../src/install/provision.js';
 import { FakeTracker } from '../support/fakeTracker.js';
-import { createTestRepo, type TestRepo } from '../support/gitRepo.js';
+import { createTestRepo, isolatedEnv, type TestRepo } from '../support/gitRepo.js';
 
 const NOW = '2026-06-01T00:00:00.000Z';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -129,6 +130,16 @@ function moveCoreToHooks(h: Harness): void {
   mkdirSync(join(h.repo.root, 'src/hooks'), { recursive: true });
   renameSync(join(h.repo.root, 'src/core/a.ts'), join(h.repo.root, 'src/hooks/a.ts'));
   h.repo.commit('move a');
+}
+
+/** The error `promise` rejects with. */
+async function rejection(promise: Promise<unknown>): Promise<Error> {
+  try {
+    await promise;
+  } catch (error) {
+    return error as Error;
+  }
+  throw new Error('expected the promise to reject');
 }
 
 const NOTHING = 'no quality gate is configured: add quality_gate or quality to sdlc.config.yaml';
@@ -438,12 +449,127 @@ describe('gateRun', () => {
     await expect(gatePlan(h.ctx, { task: 7 })).resolves.toMatchObject({ issue: 7 });
   });
 
-  it('ignores an untracked file', async () => {
+  it('refuses an untracked file that is not ignored, and names up to three', async () => {
     const h = setup();
     h.change('src/core/a.ts');
     h.repo.write('notes.txt', 'not tracked\n');
 
-    await expect(gateRun(h.ctx, { task: 7 })).resolves.toMatchObject({ passed: true });
+    await expect(gateRun(h.ctx, { task: 7 })).rejects.toThrow(
+      'untracked files (notes.txt): commit them or add them to .gitignore first, the gate records the commit it tested',
+    );
+    expect(h.runGate).not.toHaveBeenCalled();
+
+    for (const name of ['b.txt', 'c.txt', 'd.txt']) h.repo.write(name, 'x\n');
+    await expect(gateRun(h.ctx, { task: 7 })).rejects.toThrow(/^untracked files \(b\.txt, c\.txt, d\.txt, \.\.\.\): commit them/);
+    // gatePlan does not look at the checkout.
+    await expect(gatePlan(h.ctx, { task: 7 })).resolves.toMatchObject({ issue: 7 });
+  });
+
+  it('names a file in an untracked directory by the directory, and escapes control characters', async () => {
+    const h = setup();
+    h.change('src/core/a.ts');
+    h.repo.write('scratch/inner\u001b[31m.txt', 'x\n');
+
+    await expect(gateRun(h.ctx, { task: 7 })).rejects.toThrow('untracked files (scratch/): commit them');
+    h.repo.write('esc\u001b[31m.txt', 'x\n');
+    const failure = await rejection(gateRun(h.ctx, { task: 7 }));
+    expect(failure.message).toContain('esc\\x1b[31m.txt');
+    expect(failure.message).not.toContain('\u001b');
+  });
+
+  it('does not mind an ignored file', async () => {
+    const h = setup();
+    h.change('src/core/a.ts');
+    appendFileSync(join(h.repo.root, '.git/info/exclude'), 'ignored.txt\n');
+    h.repo.write('ignored.txt', 'not tracked, and ignored\n');
+
+    await expect(gateRun(h.ctx, { task: 7 })).resolves.toMatchObject({ passed: true, recorded: true });
+  });
+
+  it('fails the run and records it as failed when a check leaves an untracked file', async () => {
+    const h = setup();
+    const head = h.change('src/core/a.ts');
+    h.runGate.mockImplementationOnce(async () => {
+      h.repo.write('made-by-the-check.txt', 'x\n');
+      return 0;
+    });
+
+    const ran = await gateRun(h.ctx, { task: 7 });
+
+    expect(h.runGate).toHaveBeenCalledTimes(3);
+    expect(ran).toMatchObject({ passed: false, checkoutChanged: true, recorded: true, checkoutChange: 'made-by-the-check.txt' });
+    expect(ran.results.map(result => result.exitCode)).toEqual([0, 0, 0]);
+    expect(await h.gates()).toMatchObject([{ head, passed: false }]);
+    expect(describeRan(ran)).toContain(
+      'the checks changed the checkout (made-by-the-check.txt): commit or discard the changes and run the gate again',
+    );
+  });
+
+  it('fails the run when a check modifies a tracked file, and names the first path with ... for more', async () => {
+    const h = setup();
+    h.change('src/core/a.ts');
+    h.runGate.mockImplementationOnce(async () => {
+      h.repo.write('README.md', 'edited by the check\n');
+      h.repo.write('src/core/a.ts', 'edited by the check\n');
+      return 0;
+    });
+
+    const ran = await gateRun(h.ctx, { task: 7 });
+
+    expect(ran).toMatchObject({ passed: false, checkoutChanged: true, checkoutChange: 'README.md, ...' });
+    expect(describeRan(ran)).toContain('the checks changed the checkout (README.md, ...): commit or discard');
+  });
+
+  it('fails the run when a check moves HEAD, and records the commit that was tested', async () => {
+    const h = setup();
+    const head = h.change('src/core/a.ts');
+    let moved = '';
+    h.runGate.mockImplementationOnce(async () => {
+      h.repo.write('src/core/b.ts', 'committed by the check\n');
+      h.repo.commit('by the check');
+      moved = h.sha('HEAD');
+      return 0;
+    });
+
+    const ran = await gateRun(h.ctx, { task: 7 });
+
+    expect(ran).toMatchObject({ passed: false, checkoutChanged: true, recorded: true, head });
+    expect(ran.checkoutChange).toBe(`HEAD moved to ${moved.slice(0, 12)}`);
+    expect(await h.gates()).toMatchObject([{ head, passed: false }]);
+    expect(describeRan(ran)).toContain(
+      `the checks changed the checkout (HEAD moved to ${moved.slice(0, 12)}): commit or discard the changes and run the gate again`,
+    );
+  });
+
+  it('does not flag a run that left the checkout as it was', async () => {
+    const h = setup();
+    h.change('src/core/a.ts');
+
+    const ran = await gateRun(h.ctx, { task: 7 });
+
+    expect(ran.passed).toBe(true);
+    expect(ran.checkoutChanged).toBeUndefined();
+    expect(ran.checkoutChange).toBeUndefined();
+    expect(describeRan(ran)).not.toContain('changed the checkout');
+  });
+
+  it('reads the checkout again only when a command ran', async () => {
+    const h = setup();
+    const calls: string[][] = [];
+    const git: GitRunner = args => {
+      calls.push(args);
+      return h.ctx.git(args);
+    };
+    const statusCalls = (): number => calls.filter(call => call[0] === 'status').length;
+
+    h.change('docs/a.md');
+    await gateRun({ ...h.ctx, git }, { task: 7 });
+    expect(statusCalls()).toBe(1);
+
+    h.change('src/core/a.ts');
+    calls.length = 0;
+    await gateRun({ ...h.ctx, git }, { task: 7 });
+    expect(statusCalls()).toBe(2);
   });
 
   it('says what to do without a merge base', async () => {
@@ -603,7 +729,8 @@ describe('the summary', () => {
     const ran = await gateRun(h.ctx, { task: 7 });
     expect(ran).toMatchObject({ passed: true, recorded: false });
     expect(ran.recordError).toContain('writeState failed for #7');
-    expect(describeRan(ran)).toContain(`NOT RECORDED on #7: ${ran.recordError}; run it again when GitHub answers`);
+    // Not a failure to reach GitHub, so no advice to try again.
+    expect(describeRan(ran).split('\n').at(-1)).toBe(`NOT RECORDED on #7: ${ran.recordError}`);
 
     h.tracker.failNext('writeState');
     const program = buildProgram({ makeGateContext: () => h.ctx });
@@ -611,6 +738,200 @@ describe('the summary', () => {
 
     expect(h.out.join('\n')).toContain('NOT RECORDED on #7');
     expect(process.exitCode).toBe(1);
+  });
+});
+
+describe('the record of a run', () => {
+  const run = async (h: Harness): Promise<void> => {
+    await buildProgram({ makeGateContext: () => h.ctx }).parseAsync(['gate', 'run', '--task', '7'], { from: 'user' });
+  };
+
+  it('is recorded when only the board sync failed, and the exit code is by the checks', async () => {
+    const h = setup();
+    h.change('src/core/a.ts');
+    h.tracker.failNext('syncFields');
+
+    const ran = await gateRun(h.ctx, { task: 7 });
+
+    expect(ran).toMatchObject({ passed: true, recorded: true });
+    expect(ran.recordError).toContain('syncFields failed for #7');
+    expect(describeRan(ran).split('\n').at(-1)).toBe(`recorded on #7; the board is not synced: ${ran.recordError}`);
+    expect(await h.gates()).toMatchObject([{ passed: true }]);
+
+    h.tracker.failNext('syncFields');
+    await run(h);
+    expect(process.exitCode).toBe(exitCode);
+    expect(h.out.join('\n')).toContain('the board is not synced');
+  });
+
+  it('exits 1 for a failed check even when the record is there', async () => {
+    const h = setup();
+    h.change('src/core/a.ts');
+    h.exits.push(2);
+    h.tracker.failNext('syncFields');
+
+    await run(h);
+
+    expect(process.exitCode).toBe(1);
+    expect(h.out.join('\n')).toContain('recorded on #7; the board is not synced');
+  });
+
+  it('is not recorded for a done task, and the summary does not say to try again', async () => {
+    const h = setup();
+    h.change('src/core/a.ts');
+    const { state } = await h.tracker.getTask(7);
+    await h.tracker.writeState(7, { ...state, status: 'done', phase: 'delivery', waitingOn: 'none', outcome: 'completed' });
+
+    const ran = await gateRun(h.ctx, { task: 7 });
+
+    expect(ran).toMatchObject({ passed: true, recorded: false });
+    expect(ran.recordError).toContain('done task');
+    const summary = describeRan(ran);
+    expect(summary.split('\n').at(-1)).toBe(`NOT RECORDED on #7: ${ran.recordError}`);
+    expect(summary).not.toContain('again');
+
+    await run(h);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('says to try again when GitHub could not be reached', async () => {
+    const h = setup();
+    h.change('src/core/a.ts');
+    h.tracker.writeState = async () => {
+      throw new GhError(['api', 'graphql'], 'dial tcp: could not resolve host: api.github.com');
+    };
+
+    const ran = await gateRun(h.ctx, { task: 7 });
+
+    expect(ran).toMatchObject({ passed: true, recorded: false });
+    expect(describeRan(ran).split('\n').at(-1)).toBe(
+      `NOT RECORDED on #7: ${ran.recordError}; run it again when GitHub answers`,
+    );
+  });
+});
+
+describe('what the gate reads from git', () => {
+  it('asks for the diff without hiding a submodule and with the revisions ended by --', async () => {
+    const h = setup();
+    const base = h.sha('main');
+    const head = h.change('src/core/a.ts');
+    const calls: string[][] = [];
+    const git: GitRunner = args => {
+      calls.push(args);
+      return h.ctx.git(args);
+    };
+
+    await gatePlan({ ...h.ctx, git }, { task: 7 });
+
+    expect(calls.filter(call => call[0] === 'diff')).toEqual([
+      ['diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--'],
+    ]);
+  });
+
+  /** A git runner that answers a task branch and the given `diff` output. */
+  const stubGit =
+    (diff: string): GitRunner =>
+    async args => {
+      const answers: Record<string, string> = {
+        'symbolic-ref': 'refs/heads/task/7-x\n',
+        'rev-parse': `${'a'.repeat(40)}\n`,
+        'merge-base': `${'b'.repeat(40)}\n`,
+        diff,
+        'ls-tree': '',
+      };
+      return { stdout: answers[args[0] ?? ''] ?? '', stderr: '', code: 0 };
+    };
+
+  it('refuses a changed file name that is not valid UTF-8, for plan and for run', async () => {
+    const h = setup();
+    const git = stubGit('src/core/a.ts\0src/core/b\uFFFD.ts\0');
+
+    await expect(gatePlan({ ...h.ctx, git }, { task: 7 })).rejects.toThrow(
+      'a changed file name is not valid UTF-8 (src/core/b\uFFFD.ts): the gate cannot pass it to a command',
+    );
+    await expect(gateRun({ ...h.ctx, git }, { task: 7 })).rejects.toThrow(/is not valid UTF-8/);
+    expect(h.runGate).not.toHaveBeenCalled();
+  });
+
+  it('escapes control characters in the name it refuses', async () => {
+    const h = setup();
+    const git = stubGit('src/\nb\uFFFD\u001b.ts\0');
+
+    const failure = await rejection(gatePlan({ ...h.ctx, git }, { task: 7 }));
+
+    expect(failure.message).toBe(
+      'a changed file name is not valid UTF-8 (src/\\x0ab\uFFFD\\x1b.ts): the gate cannot pass it to a command',
+    );
+  });
+
+  it('reads a task branch when a tag has the same name', async () => {
+    const h = setup();
+    h.change('src/core/a.ts');
+    h.repo.git('tag', 'task/7-x');
+
+    await expect(gatePlan(h.ctx, { task: 7 })).resolves.toMatchObject({ issue: 7 });
+  });
+});
+
+describe('what the summary prints of a file name', () => {
+  const WEIRD = 'src/hooks/a\nb\u001b[31m.ts';
+  const SHOWN = 'src/hooks/a\\x0ab\\x1b[31m.ts';
+  // `**` in a glob does not match a newline, so the scope owns its files by `*`: the name is in a scope.
+  const scopes = QUALITY.scopes.map(scope => (scope.name === 'hooks' ? { ...scope, paths: ['src/hooks/*'] } : scope));
+  const setupWeird = (): Harness => setup({ ...VALID, quality: { ...QUALITY, scopes } });
+
+  it('escapes control characters in a plan and keeps each command on one line', async () => {
+    const h = setupWeird();
+    h.change(WEIRD);
+    h.change('docs/x\ny.md');
+
+    const planned = await gatePlan(h.ctx, { task: 7 });
+    const text = describePlanned(planned);
+
+    expect(text.split('\n')).toEqual([
+      `gate task: scoped (hooks) on ${planned.head.slice(0, 12)}`,
+      'changes are in hooks',
+      'changed files:',
+      `  hooks: ${SHOWN}`,
+      'skipped files: docs/x\\x0ay.md',
+      'commands:',
+      '  tsc',
+      `  vitest related '${SHOWN}'`,
+    ]);
+    expect(text).not.toContain('\u001b');
+    // The data keeps the real name, for the JSON document.
+    expect(planned.plan.scopes[0]?.files).toEqual([WEIRD]);
+    expect(JSON.parse(JSON.stringify(planned)).plan.commands[1].command).toContain('\n');
+  });
+
+  it('escapes control characters in the reason', async () => {
+    const h = setup();
+    h.change('scripts/a\nb.sh');
+
+    const text = describePlanned(await gatePlan(h.ctx, { task: 7 }));
+
+    expect(text.split('\n')[1]).toBe('scripts/a\\x0ab.sh are in no scope');
+  });
+
+  it('escapes control characters in a run summary', async () => {
+    const h = setupWeird();
+    h.change(WEIRD);
+
+    const text = describeRan(await gateRun(h.ctx, { task: 7 }));
+
+    const lines = text.split('\n');
+    expect(lines).toHaveLength(5);
+    expect(lines[3]).toMatch(new RegExp(`^ {2}vitest related '${SHOWN.replace(/[\\[\].]/g, '\\$&')}': exit 0, `));
+    expect(text).not.toContain('\u001b');
+  });
+
+  it('escapes DEL and the C1 range too, and leaves other characters alone', async () => {
+    const h = setupWeird();
+    h.change('src/hooks/\u007f\u0085é ü.ts');
+
+    const text = describePlanned(await gatePlan(h.ctx, { task: 7 }));
+
+    expect(text).toContain('  hooks: src/hooks/\\x7f\\x85é ü.ts');
   });
 });
 
@@ -730,7 +1051,8 @@ describe('sdlc gate, the built program', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sdlc-gate-'));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
 
-    const result = sdlc(['gate', 'plan', '--files', 'a.ts'], { cwd: dir, env: process.env });
+    // Without the GIT_* variables a git hook gives its children: a GIT_DIR would make this a repository.
+    const result = sdlc(['gate', 'plan', '--files', 'a.ts'], { cwd: dir, env: isolatedEnv(join(dir, 'home')) });
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("Not inside a git repository: run sdlc gate from the task's worktree");
