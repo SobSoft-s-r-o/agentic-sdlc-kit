@@ -36,7 +36,9 @@ This task makes the gate a command. It runs only the tests of the code a change 
 - Runtime dependencies stay `commander`, `yaml`, `zod`. Node 20 is supported, so `path.matchesGlob` (Node 22.5) cannot be used.
 - The task state is one issue comment, so the record is small and capped.
 - Commands run through `/bin/sh -c`, as `sdlc deploy record --verify` does (`runShell` in `src/commands/deploy.ts`).
-- The state machine stays a pure function; running commands and reading git stay in the command layer, with injected runners, as `deployRecord` and `GitRunner` do today.
+- The state machine stays a pure function; running commands and reading git stay in the command layer, with injected runners, as `deployRecord` takes its `runVerify`.
+- `CommandContext` has no git runner today, and the one in `makeWorktreeContext` (`src/cli.ts`) is rooted at the main checkout. The gate needs a `GitRunner` rooted at the current checkout: with the main checkout's `HEAD`, the dirty check and the recorded `head` would both be wrong for a task worktree.
+- `runShell` says "no deployment recorded" when a command cannot start; the gate needs its own wording.
 
 ## Approaches
 
@@ -122,6 +124,7 @@ gates?: {
 - Written by `sdlc gate run --task` through a new event `gate_recorded`, for a failed run too.
 - One entry per `gate` and `head`: a later run replaces it. Only the newest 10 are kept (my call).
 - Refused on a done task and while awaiting deployment, like `evidence_added`.
+- When GitHub cannot be reached, the checks still run and the summary is printed, but nothing is recorded and the command exits with an error that says so; run it again when GitHub answers. `gate run` is not queued in the outbox (my call): a replay would run the checks again later, the reason `deploy record` is not queued either, and a stored result would be a file an agent can edit. A handoff queued in the same offline spell is replayed without a record and is treated as any handoff without one.
 - It is not a new `EvidenceKind`: evidence is a link someone gives, and a type lists the kinds it requires before review. A gate result has its own shape and its own check.
 
 Limit to state plainly: locally the record is as trustworthy as the shell the agent runs in. It replaces "the agent says the tests passed" with "the command recorded what it ran", not with proof. Proof is step 3, where CI runs the same command as a required check.
@@ -132,11 +135,12 @@ Limit to state plainly: locally the record is as trustworthy as the shell the ag
 
 - Found: the handoff goes on as today.
 - Missing, failed or for an older commit: in `enforce` mode the handoff is refused with the command to run. In `observe` mode it goes on with a warning (my call, following `task set-type`), and the miss is recorded as a gap on the task under a new rule `gate-not-passed`.
-- A repository with neither `quality` nor `quality_gate` is not checked.
+- **Only a repository with a `quality` block is checked** (my call). A config with only `quality_gate`, which is what `sdlc init` writes, behaves exactly as before an upgrade: no check, the same rendered instructions. `sdlc gate run` still works there and runs the full gate; nothing requires it. Opting in is adding `quality:`, even an empty one. The other choice, checking every repository that has a `quality_gate`, would make `enforce` installs refuse handoffs after an upgrade.
+- Where it is checked, every handoff is: any task type, `Scope: partial` and `Scope: final` alike, each against its own PR head. A PR that changes only skipped paths (docs on an `artifact` task) passes with a `skipped` record, which costs one command and no test run.
 
 ### Instructions, skills, docs
 
-- `templates/instructions/block.md` and the `sdlc-delivery` and `sdlc-orientation` skills: where a gate is configured, "run `sdlc gate run --task <issue>` and fix every failure" replaces the list of commands. The full gate stays listed for reference.
+- `templates/instructions/block.md` and the `sdlc-delivery` and `sdlc-orientation` skills: where a `quality` block is configured, "run `sdlc gate run --task <issue>` and fix every failure" replaces the list of commands, and the full gate stays listed for reference. Without a `quality` block the rendered text is byte for byte what it is today.
 - `sdlc-task-tracking`: `sdlc gate plan` at planning, to see which tests a plan's files bring.
 - `docs/guide/configuration.md`, `docs/guide/cli-reference.md`, `INSTALL.md`, `CHANGELOG.md`.
 - Golden files under `tests/golden/` follow the templates.
@@ -155,6 +159,7 @@ Limit to state plainly: locally the record is as trustworthy as the shell the ag
 - Globs: unit tests for each supported form and a config error for each unsupported one.
 - `gate run`: an injected runner and an injected `GitRunner`; stop at first failure, `--keep-going`, dirty checkout refused, the record written for pass and fail.
 - State machine: `gate_recorded` replaces by gate and head, keeps 10, is refused when done or awaiting deployment.
-- Handoff: found, missing, stale, failed, in both modes.
+- Handoff: found, missing, stale, failed, in both modes; no check without a `quality` block; a partial PR; a `skipped` record.
+- `gate run --task` with the tracker failing: summary printed, nothing recorded, non-zero exit.
 - Config: valid and invalid `quality` blocks; a config without `quality` parses exactly as before.
 - Rendering: goldens with and without a configured gate.

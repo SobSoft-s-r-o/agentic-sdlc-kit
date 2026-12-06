@@ -26,10 +26,12 @@
 - Recon: `quality_gate` is only rendered text; evidence kinds are `backup` and `dry_run`; `PrInfo` has no head commit; CI runs the whole suite on every PR.
 - Design written.
 
+- Builder check by `sdlc-architect`: three questions, all settled in the design as my calls (the handoff check only with a `quality` block; `gate run` is not queued offline; every handoff is checked where it applies), and one correction (no git runner in `CommandContext`; it must be rooted at the current checkout).
+- Design published for approval (brainstorming, revision 1).
+
 ## Next
 
-- Builder check of the design by a fresh agent.
-- Publish the design with `--needs-approval`, then wait for the owner.
+- Wait for the owner's approval of the design.
 - After approval: plan (`writing-plans`), published for approval.
 
 ## Noted in passing
