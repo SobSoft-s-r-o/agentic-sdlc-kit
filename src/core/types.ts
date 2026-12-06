@@ -144,7 +144,7 @@ export interface Gap {
   at: string;
   rule: GapRule;
   text: string;
-  /** The harness that ran the hook (`claude`, `codex`, `gemini`). */
+  /** The harness that ran the hook (`claude`, `codex`, `gemini`), or `cli` for a gap an sdlc command records itself. */
   harness: string;
   /** True when enforce mode refused the action, false when observe mode only warned. */
   blocked: boolean;

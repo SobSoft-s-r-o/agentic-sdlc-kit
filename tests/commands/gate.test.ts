@@ -142,7 +142,7 @@ async function rejection(promise: Promise<unknown>): Promise<Error> {
   throw new Error('expected the promise to reject');
 }
 
-const NOTHING = 'no quality gate is configured: add quality_gate or quality to sdlc.config.yaml';
+const NOTHING = 'no quality gate is configured: add quality_gate to sdlc.config.yaml';
 
 describe('gatePlan', () => {
   it('plans the scoped checks of a task branch', async () => {
@@ -541,6 +541,49 @@ describe('gateRun', () => {
     );
   });
 
+  it('rejects when a command cannot be started, and records nothing', async () => {
+    const h = setup();
+    h.change('src/core/a.ts');
+    h.runGate.mockImplementationOnce(async () => 0);
+    h.runGate.mockImplementationOnce(async () => {
+      throw new Error('spawn /bin/sh ENOENT');
+    });
+
+    await expect(gateRun(h.ctx, { task: 7 })).rejects.toThrow(
+      'gate command could not run: spawn /bin/sh ENOENT; nothing was recorded',
+    );
+
+    expect(h.runGate).toHaveBeenCalledTimes(2);
+    expect(await h.gates()).toBeUndefined();
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('names a reason that is not an Error too', async () => {
+    const h = setup();
+    h.change('src/core/a.ts');
+    h.runGate.mockImplementationOnce(async () => {
+      throw 'no shell';
+    });
+
+    await expect(gateRun(h.ctx, { task: 7 })).rejects.toThrow('gate command could not run: no shell; nothing was recorded');
+  });
+
+  it('prints the refusal and exits 1 when a command cannot be started', async () => {
+    const h = setup();
+    h.change('src/core/a.ts');
+    h.runGate.mockImplementationOnce(async () => {
+      throw new Error('spawn /bin/sh ENOENT');
+    });
+    const errors: string[] = [];
+    h.ctx.err = text => errors.push(text);
+
+    await buildProgram({ makeGateContext: () => h.ctx }).parseAsync(['gate', 'run', '--task', '7'], { from: 'user' });
+
+    expect(process.exitCode).toBe(1);
+    expect(h.out).toEqual([]);
+    expect(errors.join('\n')).toContain('gate command could not run: spawn /bin/sh ENOENT; nothing was recorded');
+  });
+
   it('does not flag a run that left the checkout as it was', async () => {
     const h = setup();
     h.change('src/core/a.ts');
@@ -656,13 +699,14 @@ describe('gateRun', () => {
 describe('the summary', () => {
   it('prints the verdict, the reason, the commands and where it was recorded', async () => {
     const h = setup();
+    const base = h.sha('main');
     const head = h.change('src/core/a.ts');
     h.exits.push(0, 2);
 
     const text = describeRan(await gateRun(h.ctx, { task: 7 }));
 
     const lines = text.split('\n');
-    expect(lines[0]).toBe(`gate task: scoped (core) on ${head.slice(0, 12)}: FAILED`);
+    expect(lines[0]).toBe(`gate task: scoped (core) on ${head.slice(0, 12)} against ${base.slice(0, 12)}: FAILED`);
     expect(lines[1]).toBe('changes are in core');
     expect(lines[2]).toMatch(/^ {2}tsc: exit 0, \d+\.\ds$/);
     expect(lines[3]).toMatch(/^ {2}vitest run tests\/core: exit 2, \d+\.\ds$/);
@@ -672,27 +716,30 @@ describe('the summary', () => {
 
   it('says that nothing was recorded for a range', async () => {
     const h = setup();
+    const base = h.sha('main');
     const head = h.change('src/core/a.ts');
 
     const text = describeRan(await gateRun(h.ctx, { range: 'origin/main..HEAD' }));
 
-    expect(text.split('\n')[0]).toBe(`gate release: scoped (core) on ${head.slice(0, 12)}: passed`);
+    expect(text.split('\n')[0]).toBe(`gate release: scoped (core) on ${head.slice(0, 12)} against ${base.slice(0, 12)}: passed`);
     expect(text).not.toContain('recorded');
     expect(text).not.toContain('RECORDED');
   });
 
   it('names the skipped mode without scopes', async () => {
     const h = setup();
+    const base = h.sha('main');
     const head = h.change('docs/a.md');
 
     const text = describeRan(await gateRun(h.ctx, { task: 7 }));
 
-    expect(text.split('\n')[0]).toBe(`gate task: skipped on ${head.slice(0, 12)}: passed`);
+    expect(text.split('\n')[0]).toBe(`gate task: skipped on ${head.slice(0, 12)} against ${base.slice(0, 12)}: passed`);
     expect(text).toContain('every changed file is skipped');
   });
 
   it('describes a plan with its files by scope, the skipped files and the commands', async () => {
     const h = setup();
+    const base = h.sha('main');
     h.change('src/core/a.ts');
     h.change('docs/b.md');
 
@@ -700,7 +747,7 @@ describe('the summary', () => {
 
     expect(text).toBe(
       [
-        `gate task: scoped (core) on ${h.sha('HEAD').slice(0, 12)}`,
+        `gate task: scoped (core) on ${h.sha('HEAD').slice(0, 12)} against ${base.slice(0, 12)}`,
         'changes are in core',
         'changed files:',
         '  core: src/core/a.ts',
@@ -788,7 +835,7 @@ describe('the record of a run', () => {
     expect(ran.recordError).toContain('done task');
     const summary = describeRan(ran);
     expect(summary.split('\n').at(-1)).toBe(`NOT RECORDED on #7: ${ran.recordError}`);
-    expect(summary).not.toContain('again');
+    expect(summary).not.toContain('run it again');
 
     await run(h);
     expect(process.exitCode).toBe(1);
@@ -826,6 +873,52 @@ describe('what the gate reads from git', () => {
     expect(calls.filter(call => call[0] === 'diff')).toEqual([
       ['diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--'],
     ]);
+  });
+
+  it('asks for the status ignoring the untracked files of submodules, before and after the commands', async () => {
+    const h = setup();
+    h.change('src/core/a.ts');
+    const calls: string[][] = [];
+    const git: GitRunner = args => {
+      calls.push(args);
+      return h.ctx.git(args);
+    };
+
+    await gateRun({ ...h.ctx, git }, { task: 7 });
+
+    const status = ['status', '--porcelain', '-z', '--untracked-files=normal', '--ignore-submodules=untracked'];
+    expect(calls.filter(call => call[0] === 'status')).toEqual([status, status]);
+  });
+
+  /** `setup()`, with a submodule `vendor/lib` that is already on `origin/main`. */
+  function setupWithSubmodule(): Harness {
+    const h = setup();
+    const lib = createTestRepo();
+    cleanups.push(() => lib.cleanup());
+    lib.write('lib.txt', 'one\n');
+    lib.commit('lib init');
+    h.repo.git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib.root, 'vendor/lib');
+    h.repo.commit('add submodule');
+    h.repo.git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    return h;
+  }
+
+  it('does not mind an untracked file in a submodule, such as its build output', async () => {
+    const h = setupWithSubmodule();
+    h.change('src/core/a.ts');
+    h.repo.write('vendor/lib/build.o', 'object code\n');
+
+    await expect(gateRun(h.ctx, { task: 7 })).resolves.toMatchObject({ passed: true, recorded: true });
+  });
+
+  it('refuses a submodule that is at another commit than the one recorded, also when its config says ignore = all', async () => {
+    const h = setupWithSubmodule();
+    h.repo.git('config', 'submodule.vendor/lib.ignore', 'all');
+    h.change('src/core/a.ts');
+    h.repo.git('-C', 'vendor/lib', 'commit', '--allow-empty', '-q', '-m', 'moved on');
+
+    await expect(gateRun(h.ctx, { task: 7 })).rejects.toThrow('uncommitted changes in tracked files');
+    expect(h.runGate).not.toHaveBeenCalled();
   });
 
   /** A git runner that answers a task branch and the given `diff` output. */
@@ -876,9 +969,8 @@ describe('what the gate reads from git', () => {
 describe('what the summary prints of a file name', () => {
   const WEIRD = 'src/hooks/a\nb\u001b[31m.ts';
   const SHOWN = 'src/hooks/a\\x0ab\\x1b[31m.ts';
-  // `**` in a glob does not match a newline, so the scope owns its files by `*`: the name is in a scope.
-  const scopes = QUALITY.scopes.map(scope => (scope.name === 'hooks' ? { ...scope, paths: ['src/hooks/*'] } : scope));
-  const setupWeird = (): Harness => setup({ ...VALID, quality: { ...QUALITY, scopes } });
+  // `**` in a glob matches a newline too, so `src/hooks/**` owns the name.
+  const setupWeird = (): Harness => setup();
 
   it('escapes control characters in a plan and keeps each command on one line', async () => {
     const h = setupWeird();
@@ -889,7 +981,7 @@ describe('what the summary prints of a file name', () => {
     const text = describePlanned(planned);
 
     expect(text.split('\n')).toEqual([
-      `gate task: scoped (hooks) on ${planned.head.slice(0, 12)}`,
+      `gate task: scoped (hooks) on ${planned.head.slice(0, 12)} against ${planned.base.slice(0, 12)}`,
       'changes are in hooks',
       'changed files:',
       `  hooks: ${SHOWN}`,
@@ -994,7 +1086,7 @@ describe('sdlc gate', () => {
 
     await run(h, 'plan', '--range', 'origin/main..HEAD', '--gate', 'task');
 
-    expect(String(h.out[0]).split('\n')[0]).toMatch(/^gate task: scoped \(core\) on [0-9a-f]{12}$/);
+    expect(String(h.out[0]).split('\n')[0]).toMatch(/^gate task: scoped \(core\) on [0-9a-f]{12} against [0-9a-f]{12}$/);
   });
 
   it('refuses a gate that is neither task nor release', async () => {
@@ -1025,13 +1117,14 @@ describe('sdlc gate, the built program', () => {
   const cli = join(ROOT, 'dist', 'cli.js');
 
   /** A repository whose config has the one gate command `gateCommand`, and a linked worktree on `task/7-x` with one commit in `sub/`. */
-  function linkedWorktree(gateCommand: string): { cwd: string; env: NodeJS.ProcessEnv; head: string } {
+  function linkedWorktree(gateCommand: string): { cwd: string; env: NodeJS.ProcessEnv; head: string; base: string } {
     const repo = createTestRepo();
     cleanups.push(() => repo.cleanup());
     const config = readFileSync(VALID_PATH, 'utf8').replace('quality_gate: ["npm test"]', `quality_gate: [${JSON.stringify(gateCommand)}]`);
     repo.write('sdlc.config.yaml', config);
     repo.write('README.md', 'one\n');
     repo.commit('init');
+    const base = repo.git('rev-parse', 'HEAD').trim();
     repo.git('update-ref', 'refs/remotes/origin/main', 'HEAD');
     const worktree = join(dirname(repo.root), 'task-7');
     repo.git('worktree', 'add', '-q', '-b', 'task/7-x', worktree);
@@ -1041,7 +1134,7 @@ describe('sdlc gate, the built program', () => {
       execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', ...args], { cwd: worktree, env: repo.env, encoding: 'utf8' });
     inWorktree('add', '-A');
     inWorktree('commit', '-q', '-m', 'change');
-    return { cwd: join(worktree, 'sub'), env: repo.env, head: inWorktree('rev-parse', 'HEAD').trim() };
+    return { cwd: join(worktree, 'sub'), env: repo.env, head: inWorktree('rev-parse', 'HEAD').trim(), base };
   }
 
   const sdlc = (args: string[], where: { cwd: string; env: NodeJS.ProcessEnv }) =>
@@ -1075,7 +1168,7 @@ describe('sdlc gate, the built program', () => {
     const result = sdlc(['gate', 'run', '--range', 'origin/main..HEAD'], where);
 
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain(`gate release: full on ${where.head.slice(0, 12)}: passed`);
+    expect(result.stdout).toContain(`gate release: full on ${where.head.slice(0, 12)} against ${where.base.slice(0, 12)}: passed`);
     expect(result.stdout).toContain('  test -f sdlc.config.yaml: exit 0, ');
   });
 

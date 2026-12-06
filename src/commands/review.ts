@@ -12,13 +12,11 @@ import {
   parseTargetList,
   persist,
   runCommand,
+  shortSha,
   trackerStep,
   type CommandContext,
   type ContextFactory,
 } from './context.js';
-
-/** A commit id as a person reads it: its first 12 characters. */
-const shortSha = (sha: string): string => sha.slice(0, 12);
 
 /**
  * Why the task has no passed `task` gate for `head`, or `undefined` when it has one (a run that

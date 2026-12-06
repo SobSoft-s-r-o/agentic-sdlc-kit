@@ -3,7 +3,16 @@ import { planGate, type GatePlan } from '../core/gate.js';
 import type { GateName, GateRecord } from '../core/types.js';
 import type { GitRunner } from '../install/provision.js';
 import { isTransportError } from '../outbox/outbox.js';
-import { commit, CommandError, parseChoice, parseIssueNumber, runCommand, type CommandContext } from './context.js';
+import {
+  commit,
+  CommandError,
+  parseChoice,
+  parseIssueNumber,
+  reasonOf,
+  runCommand,
+  shortSha,
+  type CommandContext,
+} from './context.js';
 import { taskIssueOf } from './githook.js';
 
 /** Runs one shell command of a gate and resolves with its exit code. */
@@ -54,12 +63,6 @@ const GATE_NAMES: readonly GateName[] = ['task', 'release'];
 /** A refusal for untracked files names this many of them. */
 const MAX_UNTRACKED_NAMED = 3;
 
-/** A commit id is shown to people with this many characters. */
-const SHORT_SHA = 12;
-const short = (sha: string): string => sha.slice(0, SHORT_SHA);
-
-const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
 /** Control characters: C0, DEL and C1. */
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/g;
 
@@ -67,7 +70,7 @@ const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/g;
 const escapeControl = (text: string): string =>
   text.replace(CONTROL_CHARACTERS, character => `\\x${character.charCodeAt(0).toString(16).padStart(2, '0')}`);
 
-const NOTHING_CONFIGURED = 'no quality gate is configured: add quality_gate or quality to sdlc.config.yaml';
+const NOTHING_CONFIGURED = 'no quality gate is configured: add quality_gate to sdlc.config.yaml';
 const NO_MERGE_BASE_HINT = 'run git fetch origin (a shallow clone needs git fetch --unshallow)';
 
 /** The output of a git call that must succeed. */
@@ -110,7 +113,15 @@ interface StatusEntry {
 
 /** What differs from `HEAD` in the checkout: tracked changes and untracked files that are not ignored. */
 async function checkoutStatus(ctx: GateContext): Promise<StatusEntry[]> {
-  const output = await gitText(ctx, ['status', '--porcelain', '-z', '--untracked-files=normal']);
+  // `--ignore-submodules=untracked`: the config can say `ignore = all` and hide a submodule that is at another
+  // commit, but `none` would also flag the untracked build output inside a submodule on a clean run.
+  const output = await gitText(ctx, [
+    'status',
+    '--porcelain',
+    '-z',
+    '--untracked-files=normal',
+    '--ignore-submodules=untracked',
+  ]);
   const fields = output.split('\0');
   const entries: StatusEntry[] = [];
   for (let i = 0; i < fields.length; i += 1) {
@@ -199,7 +210,11 @@ async function planFromGit(ctx: GateContext, selector: GateSelector): Promise<Ga
   return { plan, base, head, ...(issue === undefined ? {} : { issue }) };
 }
 
-/** A config with neither `quality_gate` nor `quality` has no gate to run: it is refused before git is asked anything. */
+/**
+ * A config with neither `quality_gate` nor `quality` has no gate to run: it is refused before git is asked
+ * anything. (A `quality` block without a `quality_gate` is a config error, so only a hand-built config
+ * object has one; `checked` refuses its full plan.)
+ */
 function requireConfigured(ctx: GateContext): void {
   if (ctx.cfg.quality === undefined && ctx.cfg.qualityGate.length === 0) throw new Error(NOTHING_CONFIGURED);
 }
@@ -241,7 +256,8 @@ export async function gatePlan(
  * at the first failure unless `keepGoing`. The gate tests the checkout, so its head must be `HEAD` and
  * no tracked file may be modified. With `task` the result is then recorded on the task (the tracker is
  * first read here, after the commands); a record that cannot be written is `recorded: false`, not a
- * rejection, because the checks did run.
+ * rejection, because the checks did run. A command that cannot be started at all (no shell) is a
+ * rejection, and nothing is recorded.
  */
 export async function gateRun(ctx: GateContext, input: GateSelector & { keepGoing?: boolean }): Promise<GateRan> {
   if ((input.task === undefined) === (input.range === undefined)) {
@@ -252,7 +268,7 @@ export async function gateRun(ctx: GateContext, input: GateSelector & { keepGoin
   const { plan, base, head, issue } = planned;
 
   const checkedOut = (await gitText(ctx, ['rev-parse', 'HEAD'])).trim();
-  if (checkedOut !== head) throw new Error(`the gate tests the checkout: check out ${short(head)} first`);
+  if (checkedOut !== head) throw new Error(`the gate tests the checkout: check out ${shortSha(head)} first`);
   const before = await checkoutStatus(ctx);
   if (before.some(entry => !entry.untracked)) {
     throw new Error('uncommitted changes in tracked files: commit them first, the gate records the commit it tested');
@@ -268,7 +284,13 @@ export async function gateRun(ctx: GateContext, input: GateSelector & { keepGoin
   const results: GateRan['results'] = [];
   for (const { command } of plan.commands) {
     const started = performance.now();
-    const exitCode = await ctx.runGate(command);
+    let exitCode: number;
+    try {
+      exitCode = await ctx.runGate(command);
+    } catch (error) {
+      // The shell could not be started: no check ran, so there is nothing true to record.
+      throw new Error(`gate command could not run: ${reasonOf(error)}; nothing was recorded`);
+    }
     results.push({ command, exitCode, durationMs: Math.round(performance.now() - started) });
     if (exitCode !== 0 && input.keepGoing !== true) break;
   }
@@ -277,7 +299,7 @@ export async function gateRun(ctx: GateContext, input: GateSelector & { keepGoin
   let checkoutChange: string | undefined;
   if (results.length > 0) {
     const after = (await gitText(ctx, ['rev-parse', 'HEAD'])).trim();
-    if (after !== head) checkoutChange = `HEAD moved to ${short(after)}`;
+    if (after !== head) checkoutChange = `HEAD moved to ${shortSha(after)}`;
     else {
       const left = await checkoutStatus(ctx);
       if (left.length > 0) checkoutChange = firstPath(left);
@@ -319,17 +341,19 @@ export async function gateRun(ctx: GateContext, input: GateSelector & { keepGoin
   }
 }
 
-/** `gate <gate>: <mode>[ (<scopes>)][ on <head>]`; a plan made from files has no head. */
-function modeLine(plan: GatePlan, head: string): string {
+/** `gate <gate>: <mode>[ (<scopes>)][ on <head>][ against <base>]`; a plan made from files has neither commit. */
+function modeLine(plan: GatePlan, head: string, base: string): string {
   const scopes = plan.scopes.length > 0 ? ` (${plan.scopes.map(scope => scope.name).join(', ')})` : '';
-  return `gate ${plan.gate}: ${plan.mode}${scopes}${head === '' ? '' : ` on ${short(head)}`}`;
+  const on = head === '' ? '' : ` on ${shortSha(head)}`;
+  const against = base === '' ? '' : ` against ${shortSha(base)}`;
+  return `gate ${plan.gate}: ${plan.mode}${scopes}${on}${against}`;
 }
 
 /** The lines of a summary, with control characters shown as `\xNN`: a file name can be in any line. */
 const printable = (lines: readonly string[]): string => lines.map(escapeControl).join('\n');
 
-export function describePlanned({ plan, head }: GatePlanned): string {
-  const lines = [modeLine(plan, head), plan.reason];
+export function describePlanned({ plan, head, base }: GatePlanned): string {
+  const lines = [modeLine(plan, head, base), plan.reason];
   if (plan.scopes.length > 0) {
     lines.push('changed files:', ...plan.scopes.map(scope => `  ${scope.name}: ${scope.files.join(', ')}`));
   }
@@ -339,8 +363,8 @@ export function describePlanned({ plan, head }: GatePlanned): string {
 }
 
 export function describeRan(result: GateRan): string {
-  const { plan, head, issue, results, passed } = result;
-  const lines = [`${modeLine(plan, head)}: ${passed ? 'passed' : 'FAILED'}`, plan.reason];
+  const { plan, head, base, issue, results, passed } = result;
+  const lines = [`${modeLine(plan, head, base)}: ${passed ? 'passed' : 'FAILED'}`, plan.reason];
   for (const { command, exitCode, durationMs } of results) {
     lines.push(`  ${command}: exit ${exitCode}, ${(durationMs / 1000).toFixed(1)}s`);
   }
