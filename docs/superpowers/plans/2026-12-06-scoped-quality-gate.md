@@ -622,3 +622,18 @@ Expected: PASS.
 git add src/render/instructions.ts templates tests/render tests/golden docs/guide INSTALL.md CHANGELOG.md
 git commit -m "docs: instructions, skills and guides for the scoped gate (#38)"
 ```
+
+---
+
+## Corrections made during execution
+
+The plan above is as approved, apart from the Task 2 test text fixed in commit 9650197. These points were decided while carrying it out; the design document has them in place.
+
+- Task 1: a glob with an empty segment (`docs/`, `a//b`) is a `GlobError`.
+- Task 2: every changed scope needs a command of its own at the gate, else the plan is `full`; `levels` are the gate's levels with a command configured in a changed scope.
+- Task 3: record fixtures are typed `Omit<GateRecord, 'at'>`; the brief's `as const` does not compile.
+- Task 4, Decision 5 widened: a `full` plan with no command is "nothing configured".
+- Task 4, after the security review: a name that starts with `-` is passed as `./<name>`; `{changed}` inside quotes and a whitespace-only command are config errors; `git diff` gets `--ignore-submodules=none` and a trailing `--`; `gate run` also refuses untracked files that are not ignored, and fails a run whose checks changed the checkout; a file name that is not valid UTF-8 is an error; file names in the text summary are escaped; the task branch is read as a full ref.
+- Task 4, the record: `recorded` is true when the state comment was written and only the board sync failed; "run it again when GitHub answers" is printed only for a transport error.
+- Task 5: "(the last one ran on <head>)" names the newest task record, and only when it is for another commit than the PR head.
+- Task 6: the docs warn against `-- {changed}` instead of recommending it.

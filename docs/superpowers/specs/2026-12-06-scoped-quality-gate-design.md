@@ -78,23 +78,26 @@ quality:
 - `always`: commands that run once whenever a scoped gate runs.
 - `full_when`: a changed file that matches runs the full gate.
 - `skip`: changed files that need no check.
-- Globs know `**`, `*`, `?` and literal characters, on repository-relative paths with forward slashes, case-sensitive, dotfiles included. Any other glob syntax (`{a,b}`, `[abc]`, a leading `!`) is a config error, so a pattern never silently matches nothing. The matcher is written in the kit (my call: no new dependency).
+- Globs know `**`, `*`, `?` and literal characters, on repository-relative paths with forward slashes, case-sensitive, dotfiles included. Any other glob syntax (`{a,b}`, `[abc]`, a leading `!`) is a config error, so a pattern never silently matches nothing. A pattern with an empty segment (`docs/`, `a//b`) is an error for the same reason. The matcher is written in the kit (my call: no new dependency).
 - A scope name is a slug and unique.
+- A command that is empty or only whitespace is a config error.
+- `{changed}` inside single or double quotes is a config error: the kit quotes each file name itself, and a second pair of quotes would turn a file name into shell code.
 
 ### Selection
 
 Input: the changed files between two commits, and the config. Output: a plan. This is one pure function.
 
-1. Changed files: `git diff --name-only --no-renames <merge-base>..<head>`, so a rename counts with its old and its new path.
+1. Changed files: `git diff --name-only --no-renames --ignore-submodules=none -z <merge-base> <head> --`, so a rename counts with its old and its new path, a moved submodule cannot be hidden by the branch's `.gitmodules`, and a name with a quote or non-ASCII characters arrives as it is. A name that is not valid UTF-8 is an error.
 2. Drop files that match `skip`. Nothing left: the plan is `skipped`, which passes.
 3. A file left that matches `full_when`, or that matches no scope: the plan is `full`, and names those files as the reason.
-4. Otherwise the plan is `scoped`: `always`, then for each scope with at least one changed file, in config order, the commands of each level of the gate, in the order `unit`, `integration`, `e2e`. An identical command line runs once.
-5. `{changed}` becomes the scope's changed files that exist at `head`, shell-quoted and separated by spaces. `{base}` and `{head}` become the commit ids. A command whose `{changed}` would be empty (the scope's changes are all deletions) turns the whole plan into `full`.
+4. Otherwise the plan is `scoped`: `always`, then for each scope with at least one changed file, in config order, the commands of each level of the gate, in the order `unit`, `integration`, `e2e`. An identical command line runs once. Every changed scope must bring a command of its own at the gate (`always` does not count): a scope with no command at the gate's levels turns the plan into `full`, so a `scoped` plan never tests nothing for a scope that changed.
+5. `{changed}` becomes the scope's changed files that exist at `head`, shell-quoted and separated by spaces. A name that starts with `-` is passed as `./<name>`, so a tool cannot read it as an option. `{base}` and `{head}` become the commit ids. A command whose `{changed}` would be empty (the scope's changes are all deletions) turns the whole plan into `full`.
+6. The plan's `levels` are the levels of the gate for which a changed scope has a command, also when that command line was dropped as a duplicate.
 
 ### Commands
 
 ```
-sdlc gate plan (--task <issue> | --range <base>..<head>) [--gate task|release] [--json]
+sdlc gate plan (--task <issue> | --range <base>..<head> | --files <path...>) [--gate task|release] [--json]
 sdlc gate run  (--task <issue> | --range <base>..<head>) [--gate task|release] [--keep-going] [--json]
 ```
 
@@ -102,7 +105,12 @@ sdlc gate run  (--task <issue> | --range <base>..<head>) [--gate task|release] [
 - `--range`: any two commits; nothing is recorded. `--gate` defaults to `release`. This is what the release gate and CI call.
 - `plan` prints the changed files by scope, the reason for the mode, and the commands. It runs nothing.
 - `run` executes the plan in order and stops at the first failing command; `--keep-going` runs them all. Command output goes to stderr, as with `--verify`; the summary (mode, scopes, each command with its exit code and duration) goes to stdout, as text or JSON. Exit code 1 when a command failed.
-- `run --task` refuses when tracked files have uncommitted changes: the record names a commit, and the commit must be what was tested.
+- `--files <path...>` (`plan` only): the plan for a list of paths, without git. It is for planning, before a diff exists.
+- `run` tests the checkout, so the head it is given must be the checkout's `HEAD`, for `--task` and `--range` alike.
+- `run` refuses when tracked files have uncommitted changes or when untracked files are not ignored: the record names a commit, and the commit must be what was tested. (The first version of this design said tracked files only; a forgotten `git add` would let a commit pass that CI cannot pass.)
+- After the commands, `run` reads `HEAD` and the status again. If a check moved `HEAD` or changed the checkout, the run fails and is recorded as failed.
+- Nothing configured is an error, not a pass: no `quality` block with an empty `quality_gate`, or a `full` plan with no command. Only a `skipped` plan passes without running anything.
+- File names in the text summary have control characters escaped.
 
 ### The record
 
@@ -125,6 +133,7 @@ gates?: {
 - One entry per `gate` and `head`: a later run replaces it. Only the newest 10 are kept (my call).
 - Refused on a done task and while awaiting deployment, like `evidence_added`.
 - When GitHub cannot be reached, the checks still run and the summary is printed, but nothing is recorded and the command exits with an error that says so; run it again when GitHub answers. `gate run` is not queued in the outbox (my call): a replay would run the checks again later, the reason `deploy record` is not queued either, and a stored result would be a file an agent can edit. A handoff queued in the same offline spell is replayed without a record and is treated as any handoff without one.
+- When the state comment was written and only the board sync failed, the run counts as recorded and the summary says the board is not synced. The advice to run it again is given only when GitHub could not be reached, not for a refusal that will not clear (a done task).
 - It is not a new `EvidenceKind`: evidence is a link someone gives, and a type lists the kinds it requires before review. A gate result has its own shape and its own check.
 
 Limit to state plainly: locally the record is as trustworthy as the shell the agent runs in. It replaces "the agent says the tests passed" with "the command recorded what it ran", not with proof. Proof is step 3, where CI runs the same command as a required check.
@@ -134,7 +143,7 @@ Limit to state plainly: locally the record is as trustworthy as the shell the ag
 `sdlc review handoff <issue> --pr <n>` looks for a `gates` entry with `gate: task`, `passed: true` and `head` equal to the PR's head commit. `PrInfo` gets a `headSha` field for this.
 
 - Found: the handoff goes on as today.
-- Missing, failed or for an older commit: in `enforce` mode the handoff is refused with the command to run. In `observe` mode it goes on with a warning (my call, following `task set-type`), and the miss is recorded as a gap on the task under a new rule `gate-not-passed`.
+- Missing, failed or for an older commit: in `enforce` mode the handoff is refused with the command to run. In `observe` mode it goes on with a warning (my call, following `task set-type`), and the miss is recorded as a gap on the task under a new rule `gate-not-passed`. The message names the commit of the newest gate run when that run was on another commit.
 - **Only a repository with a `quality` block is checked** (my call). A config with only `quality_gate`, which is what `sdlc init` writes, behaves exactly as before an upgrade: no check, the same rendered instructions. `sdlc gate run` still works there and runs the full gate; nothing requires it. Opting in is adding `quality:`, even an empty one. The other choice, checking every repository that has a `quality_gate`, would make `enforce` installs refuse handoffs after an upgrade.
 - Where it is checked, every handoff is: any task type, `Scope: partial` and `Scope: final` alike, each against its own PR head. A PR that changes only skipped paths (docs on an `artifact` task) passes with a `skipped` record, which costs one command and no test run.
 
