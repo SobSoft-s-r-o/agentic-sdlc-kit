@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  type ConfigIssue,
   ConfigValidationError,
   loadConfig,
   loadConfigFromString,
@@ -544,6 +545,193 @@ describe('secrets section', () => {
 
   it('refuses an empty store name', () => {
     expect(messageOf(withSections('secrets:\n  local_store: ""\n'))).toContain('secrets.local_store');
+  });
+});
+
+const QUALITY = `
+quality_gate: [npm test]
+quality:
+  always: [npm run typecheck]
+  full_when: [package.json]
+  skip: ["docs/**"]
+  scopes:
+    - name: core
+      paths: ["src/core/**"]
+      unit: [npx vitest run tests/core]
+`;
+
+/** The issues (path and message) `loadConfigFromString` reports for config text that must be invalid. */
+const issuesOf = (text: string): ConfigIssue[] => {
+  try {
+    loadConfigFromString(text);
+  } catch (err) {
+    expect(err).toBeInstanceOf(ConfigValidationError);
+    return (err as ConfigValidationError).issues;
+  }
+  throw new Error('expected loadConfigFromString to throw');
+};
+
+describe('quality section', () => {
+  it('reads a quality block and fills the defaults', () => {
+    const cfg = loadConfigFromString(withSections(QUALITY));
+    expect(cfg.quality).toEqual({
+      always: ['npm run typecheck'],
+      fullWhen: ['package.json'],
+      skip: ['docs/**'],
+      scopes: [
+        { name: 'core', paths: ['src/core/**'], unit: ['npx vitest run tests/core'], integration: [], e2e: [] },
+      ],
+      gates: { task: ['unit', 'integration', 'e2e'], release: ['unit', 'integration', 'e2e'] },
+    });
+  });
+
+  it('has no quality without the block', () => {
+    expect(loadConfigFromString(withSections('')).quality).toBeUndefined();
+  });
+
+  it('accepts an empty block, also without a quality_gate', () => {
+    expect(loadConfigFromString(withSections('\nquality: {}\n')).quality?.scopes).toEqual([]);
+  });
+
+  it('defaults every list of an empty block to empty and both gates to all three levels', () => {
+    expect(loadConfigFromString(withSections('\nquality: {}\n')).quality).toEqual({
+      always: [],
+      fullWhen: [],
+      skip: [],
+      scopes: [],
+      gates: { task: ['unit', 'integration', 'e2e'], release: ['unit', 'integration', 'e2e'] },
+    });
+  });
+
+  it('gives each gate and each config its own default lists', () => {
+    const a = loadConfigFromString(withSections('\nquality: {}\n')).quality;
+    const b = loadConfigFromString(withSections('\nquality: {}\n')).quality;
+    expect(a?.gates.task).not.toBe(a?.gates.release);
+    expect(a?.gates.task).not.toBe(b?.gates.task);
+    expect(a?.always).not.toBe(b?.always);
+  });
+
+  it('reads the commands of every level and the gates', () => {
+    const cfg = loadConfigFromString(
+      withSections(`
+quality_gate: [npm test]
+quality:
+  scopes:
+    - name: api
+      paths: ["src/api/**", "tests/api/**"]
+      unit: [npx vitest run tests/api]
+      integration: [npm run test:int]
+      e2e: [npm run test:e2e]
+  gates:
+    task: [unit]
+    release: [unit, integration, e2e]
+`),
+    );
+    expect(cfg.quality?.scopes).toEqual([
+      {
+        name: 'api',
+        paths: ['src/api/**', 'tests/api/**'],
+        unit: ['npx vitest run tests/api'],
+        integration: ['npm run test:int'],
+        e2e: ['npm run test:e2e'],
+      },
+    ]);
+    expect(cfg.quality?.gates).toEqual({ task: ['unit'], release: ['unit', 'integration', 'e2e'] });
+  });
+
+  it('keeps the default for the gate that is not set', () => {
+    const cfg = loadConfigFromString(withSections('\nquality:\n  gates: { release: [unit, e2e] }\n'));
+    expect(cfg.quality?.gates).toEqual({ task: ['unit', 'integration', 'e2e'], release: ['unit', 'e2e'] });
+  });
+
+  it('refuses two scopes with the same name', () => {
+    const issues = issuesOf(
+      withSections(`
+quality_gate: [npm test]
+quality:
+  scopes:
+    - { name: core, paths: ["src/core/**"] }
+    - { name: core, paths: ["src/other/**"] }
+`),
+    );
+    expect(issues).toEqual([
+      { path: 'quality.scopes[1].name', message: expect.stringContaining('duplicate scope name "core"') },
+    ]);
+  });
+
+  it('refuses a scope name that is not kebab-case', () => {
+    const issues = issuesOf(
+      withSections('\nquality_gate: [npm test]\nquality:\n  scopes:\n    - { name: Core Lib, paths: ["src/**"] }\n'),
+    );
+    expect(issues.map(i => i.path)).toEqual(['quality.scopes[0].name']);
+    expect(issues[0].message).toContain('kebab-case');
+  });
+
+  it('refuses a scope without paths', () => {
+    const issues = issuesOf(
+      withSections('\nquality_gate: [npm test]\nquality:\n  scopes:\n    - { name: core, paths: [] }\n'),
+    );
+    expect(issues.map(i => i.path)).toEqual(['quality.scopes[0].paths']);
+  });
+
+  it('refuses a glob the matcher does not support in a scope path', () => {
+    const issues = issuesOf(
+      withSections(
+        '\nquality_gate: [npm test]\nquality:\n  scopes:\n    - { name: core, paths: ["src/{a,b}/**"] }\n',
+      ),
+    );
+    expect(issues).toEqual([
+      { path: 'quality.scopes[0].paths[0]', message: expect.stringContaining('unsupported glob') },
+    ]);
+    expect(issues[0].message).toContain('"src/{a,b}/**"');
+  });
+
+  it('reports a bad glob in skip and in full_when under its own key', () => {
+    const issues = issuesOf(withSections('\nquality:\n  skip: ["docs/**", "!x"]\n  full_when: ["a**b"]\n'));
+    expect(issues).toEqual([
+      { path: 'quality.skip[1]', message: expect.stringContaining('unsupported glob "!x"') },
+      { path: 'quality.full_when[0]', message: expect.stringContaining('unsupported glob "a**b"') },
+    ]);
+  });
+
+  it.each([
+    ['without a quality_gate', '\nquality:\n  scopes:\n    - { name: core, paths: ["src/**"] }\n'],
+    [
+      'with an empty quality_gate',
+      '\nquality_gate: []\nquality:\n  scopes:\n    - { name: core, paths: ["src/**"] }\n',
+    ],
+  ])('refuses scopes %s, as there is nothing to fall back to', (_label, sections) => {
+    expect(issuesOf(withSections(sections))).toEqual([
+      { path: 'quality.scopes', message: expect.stringContaining('needs a non-empty quality_gate to fall back to') },
+    ]);
+  });
+
+  it('refuses an unknown gate level', () => {
+    const issues = issuesOf(withSections('\nquality:\n  gates: { task: [smoke] }\n'));
+    expect(issues.map(i => i.path)).toEqual(['quality.gates.task[0]']);
+  });
+
+  it('refuses an unknown key in the block', () => {
+    const issues = issuesOf(withSections('\nquality:\n  levels: [unit]\n'));
+    expect(issues).toEqual([{ path: 'quality', message: expect.stringContaining('levels') }]);
+  });
+
+  it('refuses an unknown key in a scope and in gates', () => {
+    expect(
+      issuesOf(
+        withSections(
+          '\nquality_gate: [npm test]\nquality:\n  scopes:\n    - { name: core, paths: ["src/**"], smoke: [x] }\n',
+        ),
+      ).map(i => i.path),
+    ).toEqual(['quality.scopes[0]']);
+    expect(issuesOf(withSections('\nquality:\n  gates: { nightly: [unit] }\n')).map(i => i.path)).toEqual([
+      'quality.gates',
+    ]);
+  });
+
+  it('refuses an empty command', () => {
+    const issues = issuesOf(withSections('\nquality:\n  always: [""]\n'));
+    expect(issues.map(i => i.path)).toEqual(['quality.always[0]']);
   });
 });
 

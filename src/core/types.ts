@@ -40,6 +40,35 @@ export interface TaskTypeDef {
   targetsRequired: boolean;
 }
 
+/** How far a test run goes: unit tests, then integration tests, then end-to-end tests. */
+export type GateLevel = 'unit' | 'integration' | 'e2e';
+
+/** The two points the quality gate runs at: while a task is built, and before a release. */
+export type GateName = 'task' | 'release';
+
+/** A part of the repository (`paths`) and the commands that test it, per level. */
+export interface QualityScope {
+  name: string;
+  paths: string[];
+  unit: string[];
+  integration: string[];
+  e2e: string[];
+}
+
+/** The `quality` block of `sdlc.config.yaml`: which tests the gate runs for which changed files. */
+export interface QualityConfig {
+  /** Commands that run once whenever a scoped gate runs. */
+  always: string[];
+  /** Globs: a changed file that matches runs the full `quality_gate`. */
+  fullWhen: string[];
+  /** Globs: changed files that match need no check. */
+  skip: string[];
+  /** Needs a non-empty `quality_gate` to fall back to. */
+  scopes: QualityScope[];
+  /** The levels each gate runs. */
+  gates: Record<GateName, GateLevel[]>;
+}
+
 export interface Approval {
   /**
    * `prompt`: the prompt hook matched an owner command in a human prompt. `prompt-judged`: the agent
