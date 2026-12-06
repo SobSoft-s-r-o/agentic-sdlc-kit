@@ -1078,4 +1078,16 @@ describe('sdlc gate, the built program', () => {
     expect(result.stdout).toContain(`gate release: full on ${where.head.slice(0, 12)}: passed`);
     expect(result.stdout).toContain('  test -f sdlc.config.yaml: exit 0, ');
   });
+
+  it('keeps what the commands print off stdout, so --json is one document', () => {
+    const where = linkedWorktree('echo noise');
+
+    const result = sdlc(['gate', 'run', '--range', 'origin/main..HEAD', '--json'], where);
+
+    expect(result.status, result.stderr).toBe(0);
+    const printed = JSON.parse(result.stdout) as { passed: boolean; results: { command: string; exitCode: number }[] };
+    expect(printed.passed).toBe(true);
+    expect(printed.results.map(r => [r.command, r.exitCode])).toEqual([['echo noise', 0]]);
+    expect(result.stderr).toContain('noise');
+  });
 });
