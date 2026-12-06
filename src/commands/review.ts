@@ -5,7 +5,6 @@ import { parsePrBody } from '../core/prBody.js';
 import { applyEvent } from '../core/stateMachine.js';
 import type { TaskEvent, TaskState } from '../core/types.js';
 import {
-  commitLoaded,
   describeState,
   loadTask,
   parseIssueNumber,
@@ -44,8 +43,9 @@ function gateProblem(state: TaskState, head: string): string | undefined {
  *
  * A repository with a `quality` block also needs a passed `task` gate run recorded for the PR's head
  * commit, whatever the scope of the PR (`sdlc gate run`): `enforce` refuses the handoff, `observe`
- * hands over with a warning and records a `gate-not-passed` gap in the same write. Without a
- * `quality` block the gate is not looked at.
+ * hands over with a warning (printed once the write succeeded) and records a `gate-not-passed` gap in
+ * the same write. Without a `quality` block the gate is not looked at. The handoff itself is checked
+ * first in both modes, so a task that cannot be handed over reports why before any word about the gate.
  */
 export async function reviewHandoff(
   ctx: CommandContext,
@@ -71,26 +71,30 @@ export async function reviewHandoff(
   }
 
   const handoff: TaskEvent = { kind: 'review_handoff', pr: pr.number, scope: info.scope, targets };
+  // Applied first, in both modes: it throws for what the rules do not allow (a done task, missing
+  // evidence, no target), so the real blocker is named before any message about the gate.
+  const handedOver = applyEvent(loaded.task.state, handoff, loaded.type, ctx.now());
   const problem = ctx.cfg.quality === undefined ? undefined : gateProblem(loaded.task.state, pr.headSha);
-  if (problem === undefined) return commitLoaded(ctx, loaded, handoff);
+  if (problem === undefined) return persist(ctx, loaded, handedOver);
 
   if (ctx.cfg.mode === 'enforce') {
     throw new Error(
-      `PR #${pr.number} of #${issue}: ${problem}; ` +
-        `run \`sdlc gate run --task ${issue}\` in the task's worktree, push, and hand over again`,
+      `PR #${pr.number} of #${issue}: ${problem}; the PR head must be the commit the gate passed on: ` +
+        "push your commits or pull the PR's so the worktree is at the PR head, " +
+        `run \`sdlc gate run --task ${issue}\` there, and hand over again`,
     );
   }
-  // Both events are applied before anything is said or written, so an invalid handoff warns of nothing.
   const gap: TaskEvent = {
     kind: 'gap_recorded',
     gaps: [
       { at: ctx.now(), rule: 'gate-not-passed', text: `PR #${pr.number}: ${problem}`, harness: 'cli', blocked: false },
     ],
   };
-  const withGap = applyEvent(loaded.task.state, gap, loaded.type, ctx.now());
-  const next = applyEvent(withGap, handoff, loaded.type, ctx.now());
+  const next = applyEvent(applyEvent(loaded.task.state, gap, loaded.type, ctx.now()), handoff, loaded.type, ctx.now());
+  await persist(ctx, loaded, next);
+  // After the write: a handoff that was not saved has nothing to warn of.
   ctx.err?.(`warning: PR #${pr.number}: ${problem}; handed over without a passed gate (observe mode)`);
-  return persist(ctx, loaded, next);
+  return next;
 }
 
 /** Registers `sdlc review handoff`. */

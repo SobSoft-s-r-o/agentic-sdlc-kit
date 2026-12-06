@@ -1105,6 +1105,17 @@ describe('review handoff and the gate', () => {
     expect(await stateOf(h.tracker, issue)).toEqual(state);
   });
 
+  it('a record whose head is in upper case counts for a PR head in lower case', async () => {
+    const { h, issue } = await inImplementation();
+    await recordGate(h, issue, { ...PASSED, head: HEAD.toUpperCase() });
+    prAt(h, issue, HEAD);
+
+    const state = await reviewHandoff(enforcing(h), issue, { pr: 50 });
+
+    expect(state.status).toBe('in_review');
+    expect(state.gaps).toBeUndefined();
+  });
+
   it('a skipped record for the PR head hands over', async () => {
     const { h, issue } = await inImplementation();
     await recordGate(h, issue, { ...PASSED, mode: 'skipped', scopes: [], levels: [] });
@@ -1136,7 +1147,8 @@ describe('review handoff and the gate', () => {
         h,
         issue,
         `PR #50 of #${issue}: no gate run is recorded for cccccccccccc; ` +
-          `run \`sdlc gate run --task ${issue}\` in the task's worktree, push, and hand over again`,
+          'the PR head must be the commit the gate passed on: push your commits or pull the PR\'s so the worktree is at the PR head, ' +
+          `run \`sdlc gate run --task ${issue}\` there, and hand over again`,
       );
       expect((await stateOf(h.tracker, issue)).status).toBe('in_progress');
     });
@@ -1146,7 +1158,11 @@ describe('review handoff and the gate', () => {
       await recordGate(h, issue, { ...PASSED, passed: false });
       prAt(h, issue, HEAD);
 
-      await refused(h, issue, /PR #50 of #\d+: the gate failed on cccccccccccc; run `sdlc gate run --task \d+`/);
+      await refused(
+        h,
+        issue,
+        /PR #50 of #\d+: the gate failed on cccccccccccc; the PR head must be the commit the gate passed on: .*run `sdlc gate run --task \d+` there, and hand over again$/,
+      );
     });
 
     it('enforce refuses a record for an older commit and says which', async () => {
@@ -1166,7 +1182,7 @@ describe('review handoff and the gate', () => {
       // The newest run is the failed one on the PR head: no hint about the older commit.
       const error = await reviewHandoff(enforcing(h), issue, { pr: 50 }).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toContain('the gate failed on cccccccccccc; run');
+      expect((error as Error).message).toContain('the gate failed on cccccccccccc; the PR head must be');
       expect((error as Error).message).not.toContain('the last one ran');
     });
 
@@ -1190,6 +1206,44 @@ describe('review handoff and the gate', () => {
       const state = await reviewHandoff(enforcing(h), issue, { pr: 50 });
       expect(state.prs).toEqual([{ number: 50, scope: 'partial' }]);
       expect(state.status).toBe('in_review');
+    });
+  });
+
+  describe('a handoff that cannot be made', () => {
+    it('enforce reports that and not the missing gate', async () => {
+      const { h, issue } = await inImplementation();
+      linkPr(h.tracker, issue, 50, `Related to #${issue}\nScope: final`, { headSha: HEAD });
+      const before = await stateOf(h.tracker, issue);
+      const writes = h.tracker.writes;
+
+      const error = await reviewHandoff(enforcing(h), issue, { pr: 50 }).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(/requires at least one target/);
+      expect((error as Error).message).not.toContain('gate');
+      expect(h.tracker.writes).toBe(writes);
+      expect(await stateOf(h.tracker, issue)).toEqual(before);
+    });
+
+    it('enforce reports a finished task and not the missing gate', async () => {
+      const { h, issue } = await inImplementation();
+      prAt(h, issue, HEAD);
+      const { state } = await h.tracker.getTask(issue);
+      await h.tracker.writeState(issue, { ...state, status: 'done', phase: 'delivery', waitingOn: 'none', outcome: 'completed' });
+
+      await expect(reviewHandoff(enforcing(h), issue, { pr: 50 })).rejects.toThrow(
+        'cannot apply "review_handoff" to a done task',
+      );
+    });
+
+    it('observe reports it too, with no gap and no warning', async () => {
+      const { h, issue } = await inImplementation();
+      linkPr(h.tracker, issue, 50, `Related to #${issue}\nScope: final`, { headSha: HEAD });
+
+      await expect(reviewHandoff(h.ctx, issue, { pr: 50 })).rejects.toThrow(/requires at least one target/);
+
+      expect(h.err).toEqual([]);
+      expect((await stateOf(h.tracker, issue)).gaps).toBeUndefined();
     });
   });
 
@@ -1230,6 +1284,29 @@ describe('review handoff and the gate', () => {
       expect(state.status).toBe('in_review');
       expect(state.gaps).toBeUndefined();
       expect(h.err).toEqual([]);
+    });
+
+    it('says in the gap which commit the last run was on', async () => {
+      const { h, issue } = await inImplementation();
+      await recordGate(h, issue, { ...PASSED, head: OLDER });
+      prAt(h, issue, HEAD);
+
+      const state = await reviewHandoff(h.ctx, issue, { pr: 50 });
+
+      const text = 'PR #50: no gate run is recorded for cccccccccccc (the last one ran on dddddddddddd)';
+      expect(state.gaps).toEqual([{ at: expect.any(String), rule: 'gate-not-passed', text, harness: 'cli', blocked: false }]);
+      expect(h.err).toEqual([`warning: ${text}; handed over without a passed gate (observe mode)`]);
+    });
+
+    it('does not warn when the state could not be written', async () => {
+      const { h, issue } = await inImplementation();
+      prAt(h, issue, HEAD);
+      h.tracker.failNext('writeState');
+
+      await expect(reviewHandoff(h.ctx, issue, { pr: 50 })).rejects.toThrow(/writeState failed for #\d+/);
+
+      expect(h.err).toEqual([]);
+      expect((await stateOf(h.tracker, issue)).status).toBe('in_progress');
     });
 
     it('writes nothing, and does not warn, when the handoff itself is not valid', async () => {
