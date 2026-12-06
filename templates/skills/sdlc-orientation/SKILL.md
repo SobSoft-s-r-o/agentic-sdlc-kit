@@ -27,6 +27,12 @@ description: "Use at the start of work in this repository to learn what the proj
 From the sdlc config:
 
 - Default branch: `{{defaultBranch}}`
+{{#if gateCommand}}
+- Quality gate: `sdlc gate run --task <issue>` before every review handoff (scoped to the changed files).{{#if qualityGate}} The full gate:{{else}} No full gate is configured: a change in no scope is refused.{{/if}}
+{{#each qualityGate}}
+  - `{{.}}`
+{{/each}}
+{{else}}
 {{#if qualityGate}}
 - Quality gate, run before every review handoff:
 {{#each qualityGate}}
@@ -34,6 +40,7 @@ From the sdlc config:
 {{/each}}
 {{else}}
 - Quality gate: none configured.
+{{/if}}
 {{/if}}
 {{#each targets}}
 - Deployment target `{{name}}`: environment `{{environment}}`, {{deployText}}.

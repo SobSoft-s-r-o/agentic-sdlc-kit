@@ -9,6 +9,9 @@ The path of a task to Done: review, merge (owner) and, for a type that ends on a
 
 ## 1. Review
 
+{{#if gateCommand}}
+1. Run `sdlc gate run --task <issue>` and fix every failure. Commit first: it refuses uncommitted changes and untracked files that are not ignored, and the record names the commit. Run it again after every new commit, since the handoff looks for a passed gate on the PR's head commit.
+{{else}}
 1. Run the quality gate and fix every failure:
 {{#if qualityGate}}
 {{#each qualityGate}}
@@ -16,6 +19,7 @@ The path of a task to Done: review, merge (owner) and, for a type that ends on a
 {{/each}}
 {{else}}
    - none is configured: run the project's tests and linters and report what you ran.
+{{/if}}
 {{/if}}
 2. Open the PR from `task/<issue>-<slug>` against `{{defaultBranch}}`. Its body has `Related to #<issue>`, `Scope: partial` or `Scope: final`{{#if targets}}, `Targets: <name>, <name>`{{/if}}, and a short account of what you verified and the result. Never use `Fixes`, `Closes` or `Resolves`.
 3. `sdlc review handoff <issue> --pr <number>`, then wait. Answer review findings with new commits on the same branch; never rewrite published history and never `git push --force`.

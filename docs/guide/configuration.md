@@ -77,7 +77,55 @@ The language agents write issues, PRs and comments in (default `en`). The instru
 
 ### `quality_gate`
 
-Commands the agent must run and pass before it hands a PR over for review.
+Commands the agent must run and pass before it hands a PR over for review. This is the full gate.
+
+### `quality`
+
+Optional. It makes the gate a command that runs only the checks of the files a change touched. Without it nothing changes: agents run `quality_gate` by hand, the rendered instructions are the same, and `review handoff` looks at no gate. Adding the block, even an empty `quality: {}`, is what turns on the instructions for `sdlc gate run` and the handoff check below. `sdlc gate run` also works without the block and then runs `quality_gate` in full.
+
+```yaml
+quality_gate: [npm run typecheck, npm test, npm run build]   # the full gate, as before
+
+quality:
+  always: [npm run typecheck]
+  full_when: [package.json, package-lock.json, "tsconfig*.json"]
+  skip: ["docs/**", "**/*.md"]
+  scopes:
+    - name: core
+      paths: ["src/core/**", "tests/core/**"]
+      unit: [npx vitest run tests/core]
+    - name: hooks
+      paths: ["src/hooks/**", "tests/hooks/**"]
+      unit: ["npx vitest related --run {changed}"]
+      e2e: [npm run test:e2e]
+  gates:
+    task: [unit, integration, e2e]
+    release: [unit, integration, e2e]
+```
+
+- `always`: commands that run once whenever a scoped gate runs.
+- `full_when`: globs. A changed file that matches runs the full gate.
+- `skip`: globs. A changed file that matches needs no check.
+- `scopes`: each has a `name` (kebab-case, unique), `paths` (globs, at least one) and, for each level it has, a list of commands: `unit`, `integration` and `e2e`. `scopes` with an empty `quality_gate` is a config error: a change in no scope falls back to the full gate, so there must be one.
+- `gates`: which levels `task` and `release` run. Both default to all three. `sdlc gate run --task` uses `task`, `--range` uses `release`, and `--gate` chooses.
+
+**Globs.** A pattern is a path relative to the repository root, with forward slashes. Matching is case-sensitive, and a dotfile is a file like any other. `**` as a whole path segment matches any number of segments, `*` any characters except `/`, `?` one character except `/`, and every other character stands for itself. Anything else is a config error, so a pattern never silently matches nothing: `{a,b}`, `[abc]`, a leading `!`, a leading `/`, a trailing `/` (write `docs/**`, not `docs/`), an empty segment (`a//b`), a backslash, and `**` inside a segment (`a**b`).
+
+**What runs.** The gate takes the files the change touched, drops those that match `skip`, and picks one of three modes:
+
+- `skipped`: no changed file is left. The gate passes and runs no command.
+- `full`: `quality_gate` runs. That happens when a changed file matches `full_when`, when a changed file is in no scope, when a changed scope has no command at the gate (an `always` command does not count), and when a command takes `{changed}` but has no file to stand for. That is the case for a scope whose changes are all deletions, and for an `always` command when all the changes that are not skipped are deletions.
+- `scoped`: the `always` commands run first. Then each scope with a changed file runs, in the order of the config, its commands for the levels of the gate, in the order `unit`, `integration`, `e2e`. A command line that appears twice runs once.
+
+`sdlc gate plan` shows the mode, the reason and the commands. `sdlc gate` refuses to run when nothing is configured: with neither `quality_gate` nor `quality`, or when a change needs the full gate and `quality_gate` is empty (possible with an empty `quality:` block).
+
+**Placeholders.** In a command, `{changed}` is replaced by the scope's changed files that exist at the head commit, each quoted by the kit and separated by spaces. In an `always` command it stands for all the changed files that are not skipped. `{base}` and `{head}` are replaced by the commit ids of the merge base and of the head. Never put `{changed}` inside shell quotes: the config is refused, because the kit quotes each file name itself. The YAML quotes around a whole command are fine. The check reads POSIX shell quoting, so a rare valid form (the placeholder inside `"$( ... )"`, an apostrophe in a `#` comment ahead of it) is refused too. Move the placeholder out of the quotes. A file name that starts with `-` is passed as `./<name>`, so a tool cannot read it as an option. Do not add `--` before `{changed}`: with some tools (`vitest related --run -- a.ts`) the tool then runs no test and exits 0.
+
+**The record.** `sdlc gate run --task <issue>` runs the commands in the task's worktree and records the result in the task's state, for the commit it tested and also when a check failed. It refuses uncommitted changes and untracked files that are not ignored, because the record names the commit. A later run of the same gate on the same commit replaces the record. Locally the record is only as trustworthy as the shell the agent runs in: it replaces "the agent says the tests passed" with "the command recorded what it ran", not with proof.
+
+**The handoff check.** `sdlc review handoff` looks at the gate only when a `quality` block is configured. It then needs a passed `task` gate run recorded for the PR's head commit, for every task type and for `Scope: partial` as well as `Scope: final` PRs. A run that only skipped files counts as passed. In `enforce` the handoff is refused, and the message names the command to run. In `observe` it goes on with a warning, and a `gate-not-passed` gap is recorded on the task. Run the gate again after every new commit.
+
+**In CI.** `sdlc gate run --range <base>..<head>` is the form for CI and for a release (the head must be the commit that is checked out, and nothing is recorded). The commands inherit the environment, so do not run it on a branch from an untrusted fork with secrets in the environment. The config is read from the checked-out tree, so the branch under test defines what runs.
 
 ### Task types
 

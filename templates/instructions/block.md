@@ -3,7 +3,7 @@
 Managed by agentic-sdlc-kit: edits between the markers are overwritten, so change `sdlc.config.yaml` instead. Detail lives in the skills `sdlc-task-tracking`, `sdlc-delivery` and `sdlc-orientation`; read the one you need.
 {{#if enforce}}
 
-Mode: **enforce**. The git hooks block commits to `{{defaultBranch}}` and pushes of `task/*` branches without a tracked task. Harness hooks block file edits before the plan is approved (docs, debugging repro and task types without a planning phase excepted), subagents without a role and model tier, `gh pr merge --admin`, other AI CLIs and `sdlc config set`, and `sdlc` refuses steps the rules do not allow. Fix the cause of a block; never work around it.
+Mode: **enforce**. The git hooks block commits to `{{defaultBranch}}` and pushes of `task/*` branches without a tracked task. Harness hooks block file edits before the plan is approved (docs, debugging repro and task types without a planning phase excepted), subagents without a role and model tier, `gh pr merge --admin`, other AI CLIs and `sdlc config set`, and `sdlc` refuses steps the rules do not allow.{{#if gateCommand}} A review handoff needs a passed gate for the PR's head commit.{{/if}} Fix the cause of a block; never work around it.
 {{else}}
 
 Mode: **observe**. The harness hooks warn you and record gaps on the task instead of blocking. Follow every rule here anyway.
@@ -40,6 +40,12 @@ Use the Superpowers skills in this order: `brainstorming` (design, before any co
 ### Review and pull requests
 - Branch `task/<issue>-<slug>` (the slug is a few kebab-case words from the title), in the task's worktree; PRs target `{{defaultBranch}}`.
 - The PR body says `Related to #<issue>` (never `Fixes`, `Closes` or `Resolves`: the tracker closes the issue itself) and `Scope: partial` or `Scope: final`{{#if targets}}, plus a `Targets:` line with target names{{/if}}. Only a merged final PR, or the owner's `/accept` for a type that ends on acceptance, can end the task.
+{{#if gateCommand}}
+- Before handoff run `sdlc gate run --task <issue>` in the task's worktree and fix every failure. It runs only the checks of the files the branch changed and records the result for the commit it tested; `sdlc gate plan --task <issue>` shows what it would run. A file in no scope runs the full gate{{#if qualityGate}}:{{else}}, but no quality_gate is configured, so the command refuses.{{/if}}
+{{#each qualityGate}}
+  - `{{.}}`
+{{/each}}
+{{else}}
 {{#if qualityGate}}
 - Before handoff run the quality gate and fix every failure:
 {{#each qualityGate}}
@@ -47,6 +53,7 @@ Use the Superpowers skills in this order: `brainstorming` (design, before any co
 {{/each}}
 {{else}}
 - No quality gate is configured: before handoff run the project's tests and linters and report what you ran.
+{{/if}}
 {{/if}}
 - Hand over with `sdlc review handoff <issue> --pr <number>`, then wait for review. Answer findings with new commits on the same branch.
 
