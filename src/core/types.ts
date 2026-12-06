@@ -46,6 +46,9 @@ export type GateLevel = 'unit' | 'integration' | 'e2e';
 /** The two points the quality gate runs at: while a task is built, and before a release. */
 export type GateName = 'task' | 'release';
 
+/** `scoped`: only the commands of the scopes that changed. `full`: the whole `quality_gate`. `skipped`: nothing to check. */
+export type GateMode = 'scoped' | 'full' | 'skipped';
+
 /** A part of the repository (`paths`) and the commands that test it, per level. */
 export interface QualityScope {
   name: string;
@@ -67,6 +70,19 @@ export interface QualityConfig {
   scopes: QualityScope[];
   /** The levels each gate runs. */
   gates: Record<GateName, GateLevel[]>;
+}
+
+/** One run of the quality gate on one commit, as kept in the task state. */
+export interface GateRecord {
+  gate: GateName;
+  /** Full commit id the checks ran on. */
+  head: string;
+  base: string;
+  mode: GateMode;
+  scopes: string[];
+  levels: GateLevel[];
+  passed: boolean;
+  at: string;
 }
 
 export interface Approval {
@@ -120,7 +136,8 @@ export type GapRule =
   | 'no-verify'
   | 'force-push'
   | 'worktree-prune'
-  | 'rm-rf';
+  | 'rm-rf'
+  | 'gate-not-passed';
 
 /** A rule an agent broke, or was stopped from breaking, as seen by a harness hook. */
 export interface Gap {
@@ -163,6 +180,8 @@ export interface TaskState {
   typeChanges?: TypeChange[];
   /** Rule gaps recorded by the harness hooks, newest last, capped; absent in state written before it existed. */
   gaps?: Gap[];
+  /** Quality gate runs, one per gate and commit, newest last, capped; absent in state written before it existed. */
+  gates?: GateRecord[];
   updatedAt: string;
 }
 
@@ -186,6 +205,7 @@ export type TaskEvent =
   | { kind: 'cancelled'; reason: string; approval: Approval }
   | { kind: 'reopened' }
   | { kind: 'gap_recorded'; gaps: Gap[] }
+  | { kind: 'gate_recorded'; record: Omit<GateRecord, 'at'> }
   | {
       kind: 'checkpoint';
       currentStep?: string;

@@ -1,8 +1,7 @@
 import { compileGlob } from './glob.js';
-import type { GateLevel, GateName, QualityConfig } from './types.js';
+import type { GateLevel, GateMode, GateName, GateRecord, QualityConfig, TaskState } from './types.js';
 
-/** `scoped`: only the commands of the scopes that changed. `full`: the whole `quality_gate`. `skipped`: nothing to check. */
-export type GateMode = 'scoped' | 'full' | 'skipped';
+export type { GateMode };
 
 export interface GateCommand {
   command: string;
@@ -180,4 +179,10 @@ export function planGate(input: GateInput): GatePlan {
     commands,
     skipped: dropped,
   };
+}
+
+/** The recorded run of `gate` on the commit `head` (case-insensitive), passed or not; `undefined` if there is none. */
+export function findGate(state: TaskState, gate: GateName, head: string): GateRecord | undefined {
+  const wanted = head.toLowerCase();
+  return state.gates?.find(record => record.gate === gate && record.head.toLowerCase() === wanted);
 }

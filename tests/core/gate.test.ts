@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { planGate, shellQuote, type GateInput } from '../../src/core/gate.js';
-import type { QualityConfig } from '../../src/core/types.js';
+import { findGate, planGate, shellQuote, type GateInput } from '../../src/core/gate.js';
+import type { GateRecord, QualityConfig, TaskState } from '../../src/core/types.js';
 
 const BASE = 'b'.repeat(40);
 const HEAD = 'h'.repeat(40);
@@ -364,5 +364,41 @@ describe('planGate', () => {
     expect(changed).toEqual(['src/core/a.ts', 'docs/a.md']);
     expect([...existing]).toEqual(['src/core/a.ts', 'docs/a.md']);
     expect(JSON.stringify(QUALITY)).toBe(snapshot);
+  });
+});
+
+describe('findGate', () => {
+  const record = (overrides: Partial<GateRecord> = {}): GateRecord => ({
+    gate: 'task',
+    head: 'abcdef'.padEnd(40, '0'),
+    base: BASE,
+    mode: 'scoped',
+    scopes: ['core'],
+    levels: ['unit'],
+    passed: false,
+    at: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  });
+  const stateWith = (gates?: GateRecord[]): TaskState => ({ gates }) as TaskState;
+
+  it('returns the entry for the gate and commit, in either letter case, passed or not', () => {
+    const failed = record();
+    const passed = record({ gate: 'release', passed: true });
+    const state = stateWith([failed, passed]);
+    expect(findGate(state, 'task', 'ABCDEF'.padEnd(40, '0'))).toBe(failed);
+    expect(findGate(state, 'task', failed.head)).toBe(failed);
+    expect(findGate(state, 'release', failed.head)).toBe(passed);
+  });
+
+  it('matches a head recorded in upper case against one given in lower case', () => {
+    const upper = record({ head: 'ABCDEF'.padEnd(40, '0') });
+    expect(findGate(stateWith([upper]), 'task', 'abcdef'.padEnd(40, '0'))).toBe(upper);
+  });
+
+  it('returns undefined for another commit, another gate, and a state without gates', () => {
+    const state = stateWith([record()]);
+    expect(findGate(state, 'task', 'f'.repeat(40))).toBeUndefined();
+    expect(findGate(state, 'release', record().head)).toBeUndefined();
+    expect(findGate(stateWith(undefined), 'task', record().head)).toBeUndefined();
   });
 });

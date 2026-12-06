@@ -104,6 +104,75 @@ describe('parseStateComment', () => {
     expect(() => parseStateComment(render({}))).toThrow('"gaps"');
   });
 
+  it('round-trips recorded gates, reads state written before they existed, and refuses a malformed list', () => {
+    const gated: TaskState = {
+      ...base(),
+      gates: [
+        {
+          gate: 'task',
+          head: 'a'.repeat(40),
+          base: 'b'.repeat(40),
+          mode: 'scoped',
+          scopes: ['core'],
+          levels: ['unit', 'integration'],
+          passed: true,
+          at: '2026-01-02T00:00:00.000Z',
+        },
+        {
+          gate: 'release',
+          head: 'c'.repeat(40),
+          base: 'b'.repeat(40),
+          mode: 'full',
+          scopes: [],
+          levels: [],
+          passed: false,
+          at: '2026-01-02T00:01:00.000Z',
+        },
+      ],
+    };
+    expect(parseStateComment(renderStateComment(gated))).toStrictEqual(gated);
+    expect(parseStateComment(renderStateComment(base()))).not.toHaveProperty('gates');
+    const render = (gates: unknown): string => renderStateComment({ ...base(), gates } as unknown as TaskState);
+    expect(() => parseStateComment(render('x'))).toThrow(StateCommentError);
+    expect(() => parseStateComment(render('x'))).toThrow('"gates"');
+    expect(() => parseStateComment(render({}))).toThrow('"gates"');
+    expect(() => parseStateComment(render([{ gate: 'task' }]))).toThrow('"gates"');
+  });
+
+  it('refuses a gate entry that is not an object with the right field types', () => {
+    const entry = {
+      gate: 'task',
+      head: 'a'.repeat(40),
+      base: 'b'.repeat(40),
+      mode: 'scoped',
+      scopes: ['core'],
+      levels: ['unit'],
+      passed: true,
+      at: '2026-01-02T00:00:00.000Z',
+    };
+    const bad: unknown[] = [
+      'x',
+      null,
+      [],
+      { ...entry, gate: 1 },
+      { ...entry, head: undefined },
+      { ...entry, base: null },
+      { ...entry, mode: 2 },
+      { ...entry, at: undefined },
+      { ...entry, scopes: 'core' },
+      { ...entry, scopes: undefined },
+      { ...entry, levels: {} },
+      { ...entry, levels: undefined },
+      { ...entry, passed: 'yes' },
+      { ...entry, passed: undefined },
+    ];
+    for (const item of bad) {
+      const body = renderStateComment({ ...base(), gates: [entry, item] } as unknown as TaskState);
+      expect(() => parseStateComment(body), JSON.stringify(item)).toThrow(StateCommentError);
+      expect(() => parseStateComment(body), JSON.stringify(item)).toThrow('"gates"');
+    }
+  });
+
   it('refuses a gap entry that is not an object with string at, rule, text, harness and boolean blocked', () => {
     const entry = { at: '2026-01-02T00:00:00.000Z', rule: 'rm-rf', text: 't', harness: 'gemini', blocked: false };
     const bad: unknown[] = [

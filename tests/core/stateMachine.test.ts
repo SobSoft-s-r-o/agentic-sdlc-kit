@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { applyEvent, MAX_GAPS, newTask, TransitionError } from '../../src/core/stateMachine.js';
+import { applyEvent, MAX_GAPS, MAX_GATES, newTask, TransitionError } from '../../src/core/stateMachine.js';
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
-import type { Approval, Gap, TaskEvent, TaskState, TaskTypeDef } from '../../src/core/types.js';
+import type { Approval, Gap, GateRecord, TaskEvent, TaskState, TaskTypeDef } from '../../src/core/types.js';
 
 /** ISO timestamp `n` seconds after a fixed origin; lets tests state ordering explicitly. */
 const ts = (n: number): string => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();
@@ -1314,6 +1314,102 @@ describe('gap_recorded', () => {
     expect(frozen).toEqual(snapshot);
     carried.text = 'changed afterwards';
     expect(next.gaps?.[0].text).toBe('edit 1');
+  });
+});
+
+describe('gate_recorded', () => {
+  const FEATURE = typeDef('feature');
+  const REC: Omit<GateRecord, 'at'> = {
+    gate: 'task',
+    head: 'a'.repeat(40),
+    base: 'b'.repeat(40),
+    mode: 'scoped',
+    scopes: ['core'],
+    levels: ['unit'],
+    passed: false,
+  };
+
+  it('records a gate run with the time', () => {
+    const next = applyEvent(fresh('feature'), { kind: 'gate_recorded', record: REC }, FEATURE, ts(5));
+    expect(next.gates).toEqual([{ ...REC, at: ts(5) }]);
+    expect(next.updatedAt).toBe(ts(5));
+  });
+
+  it('replaces the record of the same gate and commit', () => {
+    const passed = drive(
+      FEATURE,
+      fresh('feature'),
+      [{ kind: 'gate_recorded', record: REC }, 5],
+      [{ kind: 'gate_recorded', record: { ...REC, head: 'A'.repeat(40), passed: true } }, 6],
+    );
+    expect(passed.gates).toHaveLength(1);
+    expect(passed.gates?.[0]).toMatchObject({ passed: true, at: ts(6) });
+  });
+
+  it('puts the replacing record at the end of the list', () => {
+    const other = { ...REC, head: 'c'.repeat(40) };
+    const next = drive(
+      FEATURE,
+      fresh('feature'),
+      [{ kind: 'gate_recorded', record: REC }, 5],
+      [{ kind: 'gate_recorded', record: other }, 6],
+      [{ kind: 'gate_recorded', record: { ...REC, passed: true } }, 7],
+    );
+    expect(next.gates?.map(g => [g.head, g.passed])).toEqual([
+      [other.head, false],
+      [REC.head, true],
+    ]);
+  });
+
+  it('keeps the gates apart: the same commit at the task gate and the release gate', () => {
+    const next = drive(
+      FEATURE,
+      fresh('feature'),
+      [{ kind: 'gate_recorded', record: REC }, 5],
+      [{ kind: 'gate_recorded', record: { ...REC, gate: 'release' } }, 6],
+    );
+    expect(next.gates?.map(g => g.gate)).toEqual(['task', 'release']);
+  });
+
+  it('keeps a record per commit, the newest ten', () => {
+    let s = fresh('feature');
+    for (let i = 0; i < 12; i++) {
+      s = applyEvent(s, { kind: 'gate_recorded', record: { ...REC, head: String(i).padStart(40, '0') } }, FEATURE, ts(i));
+    }
+    expect(s.gates).toHaveLength(MAX_GATES);
+    expect(s.gates?.[0].head).toBe('2'.padStart(40, '0'));
+  });
+
+  it('refuses a gate record while awaiting deployment and when done', () => {
+    const awaiting = drive(FEATURE, featureInReview(['web']), [
+      { kind: 'pr_merged', pr: 11, scope: 'final', mergeSha: 'c'.repeat(40) },
+      20,
+    ]);
+    const done = drive(FEATURE, awaiting, [{ kind: 'targets_deployed', targets: ['web'], deploymentUrls: [] }, 30]);
+    expect(awaiting.status).toBe('awaiting_deployment');
+    expect(done.status).toBe('done');
+    const record = (state: TaskState): TaskState => applyEvent(state, { kind: 'gate_recorded', record: REC }, FEATURE, ts(40));
+    expect(() => record(awaiting)).toThrow(TransitionError);
+    expect(() => record(awaiting)).toThrow(/awaiting deployment/);
+    expect(() => record(done)).toThrow(TransitionError);
+    expect(() => record(done)).toThrow(/done task/);
+  });
+
+  it('does not mutate the input state or alias the lists carried by the event', () => {
+    const frozen = deepFreeze(applyEvent(fresh('feature'), { kind: 'gate_recorded', record: REC }, FEATURE, ts(1)));
+    const snapshot = structuredClone(frozen);
+    const scopes = ['core'];
+    const levels: Array<'unit' | 'e2e'> = ['unit'];
+    const next = applyEvent(
+      frozen,
+      { kind: 'gate_recorded', record: { ...REC, head: 'd'.repeat(40), scopes, levels } },
+      FEATURE,
+      ts(2),
+    );
+    expect(frozen).toEqual(snapshot);
+    scopes.push('web');
+    levels.push('e2e');
+    expect(next.gates?.at(-1)).toMatchObject({ scopes: ['core'], levels: ['unit'] });
   });
 });
 
