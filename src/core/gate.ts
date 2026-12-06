@@ -70,9 +70,10 @@ function compileAll(patterns: readonly string[]): (path: string) => boolean {
  *
  * In order: no changed files is `skipped`; no `quality` block means the full gate; files that match
  * `skip` are dropped, and if none are left the plan is `skipped`; a file that matches `full_when`, or
- * that is in no scope, means the full gate; otherwise the plan is `scoped`: the `always` commands,
- * then the commands of each changed scope, per level of the gate. A `{changed}` placeholder that has
- * no existing file to stand for (every changed file was deleted) falls back to the full gate.
+ * that is in no scope, means the full gate; so does a changed scope with no command at this gate (an
+ * `always` command does not count); otherwise the plan is `scoped`: the `always` commands, then the
+ * commands of each changed scope, per level of the gate. A `{changed}` placeholder that has no
+ * existing file to stand for (every changed file was deleted) falls back to the full gate.
  */
 export function planGate(input: GateInput): GatePlan {
   const { quality, fullGate, gate, changed, existing, base, head } = input;
@@ -116,6 +117,16 @@ export function planGate(input: GateInput): GatePlan {
     .map(({ scope, inScope }) => ({ scope, files: kept.filter(file => inScope(file)) }))
     .filter(({ files }) => files.length > 0);
 
+  // A change must never run nothing: every changed scope needs a command of its own at this gate
+  // (an `always` command does not count), or the full gate runs instead.
+  const gateLevels = LEVEL_ORDER.filter(level => quality.gates[gate].includes(level));
+  const silent = hit.filter(({ scope }) => gateLevels.every(level => scope[level].length === 0));
+  if (silent.length > 0) {
+    const names = silent.map(({ scope }) => scope.name);
+    const subject = names.length === 1 ? `scope ${names[0]} has` : `scopes ${names.join(', ')} have`;
+    return fullPlan(`${subject} no command at the ${gate} gate`, dropped);
+  }
+
   const commands: GateCommand[] = [];
   const planned = new Set<string>();
   /** Adds the command unless the plan already has that line. */
@@ -143,7 +154,6 @@ export function planGate(input: GateInput): GatePlan {
     add({ command: fill(template, allChanged), origin: 'always' });
   }
 
-  const gateLevels = LEVEL_ORDER.filter(level => quality.gates[gate].includes(level));
   const checked = new Set<GateLevel>();
   for (const { scope, files } of hit) {
     const scopeChanged = quoted(files);

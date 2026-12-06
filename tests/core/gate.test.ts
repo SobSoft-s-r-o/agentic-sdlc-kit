@@ -137,6 +137,102 @@ describe('planGate', () => {
     expect(plan(['src/core/a.ts']).levels).toEqual(['unit', 'e2e']);
   });
 
+  describe('a changed scope with no command at the gate', () => {
+    const scopeA = { name: 'a', paths: ['src/a/**'], unit: ['test a'], integration: [], e2e: [] };
+    const scopeB = { name: 'b', paths: ['src/b/**'], unit: [], integration: [], e2e: [] };
+    const noCommands = { name: 'a', paths: ['src/**'], unit: [], integration: [], e2e: [] };
+    const base: QualityConfig = { always: [], fullWhen: [], skip: [], scopes: [], gates: QUALITY.gates };
+
+    it('goes full for a scope with no command at all and nothing in always', () => {
+      const quality = { ...base, scopes: [noCommands] };
+      expect(plan(['src/x.ts'], { quality })).toMatchObject({
+        mode: 'full',
+        reason: 'scope a has no command at the task gate',
+        scopes: [],
+        levels: [],
+        commands: [{ command: 'npm test', origin: 'full' }],
+      });
+    });
+
+    it('does not count an always command as a command of the scope', () => {
+      const quality = { ...base, always: ['tsc'], scopes: [noCommands] };
+      expect(plan(['src/x.ts'], { quality })).toMatchObject({
+        mode: 'full',
+        reason: 'scope a has no command at the task gate',
+      });
+    });
+
+    it('goes full when the gate runs no level at all', () => {
+      const quality: QualityConfig = {
+        ...base,
+        scopes: [{ ...noCommands, unit: ['test a'] }],
+        gates: { task: [], release: ['unit'] },
+      };
+      expect(plan(['src/x.ts'], { quality })).toMatchObject({
+        mode: 'full',
+        reason: 'scope a has no command at the task gate',
+      });
+    });
+
+    it('goes full when the scope has commands only at levels the gate does not run', () => {
+      const quality: QualityConfig = {
+        ...base,
+        scopes: [{ ...noCommands, unit: ['test a'] }],
+        gates: { task: ['e2e'], release: ['unit'] },
+      };
+      expect(plan(['src/x.ts'], { quality })).toMatchObject({
+        mode: 'full',
+        reason: 'scope a has no command at the task gate',
+      });
+    });
+
+    it('goes full for the silent scope next to a scope that has commands', () => {
+      const quality = { ...base, scopes: [scopeA, scopeB] };
+      expect(plan(['src/a/x.ts', 'src/b/y.ts'], { quality })).toMatchObject({
+        mode: 'full',
+        reason: 'scope b has no command at the task gate',
+        scopes: [],
+        levels: [],
+      });
+    });
+
+    it('names every silent scope, in config order', () => {
+      const scopeC = { ...scopeB, name: 'c', paths: ['src/c/**'] };
+      const quality = { ...base, scopes: [scopeB, scopeA, scopeC] };
+      expect(plan(['src/a/x.ts', 'src/b/y.ts', 'src/c/z.ts'], { quality }).reason).toBe(
+        'scopes b, c have no command at the task gate',
+      );
+    });
+
+    it('names the gate it was asked for', () => {
+      const quality: QualityConfig = {
+        ...base,
+        scopes: [{ ...noCommands, unit: ['test a'] }],
+        gates: { task: ['unit'], release: [] },
+      };
+      expect(plan(['src/x.ts'], { quality, gate: 'release' })).toMatchObject({
+        mode: 'full',
+        reason: 'scope a has no command at the release gate',
+      });
+    });
+
+    it('keeps the skipped files in the full plan', () => {
+      const quality = { ...base, skip: ['docs/**'], scopes: [noCommands] };
+      expect(plan(['src/x.ts', 'docs/a.md'], { quality })).toMatchObject({
+        mode: 'full',
+        skipped: ['docs/a.md'],
+      });
+    });
+
+    it('ignores a scope with no command when none of its files changed', () => {
+      const quality = { ...base, scopes: [scopeA, scopeB] };
+      expect(plan(['src/a/x.ts'], { quality })).toMatchObject({
+        mode: 'scoped',
+        commands: [{ command: 'test a', origin: 'unit', scope: 'a' }],
+      });
+    });
+  });
+
   it('keeps to the levels of the gate', () => {
     const quality: QualityConfig = {
       ...QUALITY,
@@ -167,9 +263,17 @@ describe('planGate', () => {
     expect(plan(['src/core/a.ts'], { quality }).levels).toEqual(['unit', 'e2e']);
   });
 
-  it('counts a rename in both scopes', () => {
-    const p = plan(['src/core/a.ts', 'src/hooks/a.ts'], { existing: new Set(['src/hooks/a.ts']) });
+  it('counts a rename in both scopes, and gives {changed} the new path only', () => {
+    const existing = new Set(['src/hooks/a.ts']);
+    const p = plan(['src/core/a.ts', 'src/hooks/a.ts'], { existing });
     expect(p.scopes.map(s => s.name)).toEqual(['core', 'hooks']);
+    expect(p.commands.find(c => c.origin === 'unit' && c.scope === 'hooks')?.command).toBe(
+      "vitest related 'src/hooks/a.ts'",
+    );
+    const quality = { ...QUALITY, always: ['lint {changed}'] };
+    expect(plan(['src/core/a.ts', 'src/hooks/a.ts'], { quality, existing }).commands[0].command).toBe(
+      "lint 'src/hooks/a.ts'",
+    );
   });
 
   it('goes full when {changed} would be empty', () => {
@@ -200,7 +304,9 @@ describe('planGate', () => {
     const p = plan(['src/hooks/a.ts', 'src/hooks/gone.ts', 'src/core/b.ts'], {
       existing: new Set(['src/hooks/a.ts', 'src/core/b.ts']),
     });
-    expect(p.commands.at(-1)?.command).toBe("vitest related 'src/hooks/a.ts'");
+    expect(p.commands.find(c => c.origin === 'unit' && c.scope === 'hooks')?.command).toBe(
+      "vitest related 'src/hooks/a.ts'",
+    );
   });
 
   it('quotes file names for the shell', () => {
