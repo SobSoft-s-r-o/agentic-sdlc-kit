@@ -71,9 +71,9 @@ function labelSpecs(cfg: Config): LabelSpec[] {
 
 /**
  * Creates the labels the tracker puts on issues and PRs: `sdlc:task`, `sdlc:partial`, `sdlc:backlog`
- * (only when the config has a `flow` block) and `type:<id>` for every enabled task type. A label that exists (GitHub compares names without
- * regard to case) is left exactly as it is. On a dry run `created` lists the labels a real run
- * would create.
+ * (only when the config has a `flow` block) and `type:<id>` for every enabled task type. A label
+ * that exists (GitHub compares names without regard to case) is left exactly as it is. On a dry
+ * run `created` lists the labels a real run would create.
  */
 export async function ensureLabels(
   run: GhRunner,

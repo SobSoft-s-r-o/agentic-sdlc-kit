@@ -152,7 +152,8 @@ export const expectedOf = (task: TrackedTask): ExpectedStateComment => ({
 /**
  * A task that leaves Backlog no longer carries `sdlc:backlog`: the label goes once the new state is
  * saved, by the name the issue has it under. Nothing is asked of the tracker when the task was not
- * in Backlog, stays there, or has no such label. A failure says the state is saved: reconcile removes the label.
+ * in Backlog, stays there, or has no such label. A failure says the state is saved: reconcile
+ * removes the label.
  */
 async function dropBacklogLabel(ctx: CommandContext, task: TrackedTask, next: TaskState): Promise<void> {
   if (task.state.status !== 'backlog' || next.status === 'backlog') return;

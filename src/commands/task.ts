@@ -68,9 +68,9 @@ const taskLabels = (typeId: string, backlog: boolean): string[] => [
 
 /**
  * Starts tracking an existing issue that has no state comment: adds the `sdlc:task` and `type:<id>`
- * labels (and `sdlc:backlog` with `backlog`), puts it on the board and writes the initial state. The issue keeps its title and body;
- * the summary defaults to the title. Refused when the issue is already tracked or its state comment
- * cannot be read.
+ * labels (and `sdlc:backlog` with `backlog`), puts it on the board and writes the initial state.
+ * The issue keeps its title and body; the summary defaults to the title. Refused when the issue is
+ * already tracked or its state comment cannot be read.
  */
 async function adoptIssue(
   ctx: CommandContext,
@@ -125,10 +125,10 @@ const weakensEnd = (from: EndsOn, to: EndsOn): boolean =>
  * the phase to the new type's first when the new type has no such phase. Not for done tasks, nor
  * for one awaiting deployment. A Ready task whose type changes goes back to In progress, waiting on
  * the agent (its preparation starts again under the new type); a task in Backlog stays in Backlog.
- * A change that weakens how the task ends (`weakensEnd`) needs, in
- * enforce mode, an owner's `/approve type <new-id>` comment newer than the task's last change and
- * not recorded before; observe mode allows it without one, with a warning. The approval used (or
- * `unverified`) is recorded in `typeChanges`, so the comment never counts again.
+ * A change that weakens how the task ends (`weakensEnd`) needs, in enforce mode, an owner's
+ * `/approve type <new-id>` comment newer than the task's last change and not recorded before;
+ * observe mode allows it without one, with a warning. The approval used (or `unverified`) is
+ * recorded in `typeChanges`, so the comment never counts again.
  */
 export async function taskSetType(
   ctx: CommandContext,
