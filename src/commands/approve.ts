@@ -28,6 +28,7 @@ import {
   parseChoice,
   parseIssueNumber,
   parsePhase,
+  readyHint,
   runCommand,
   trackerStep,
   type CommandContext,
@@ -418,6 +419,10 @@ export async function approve(ctx: CommandContext, issue: number, input: Approve
   return applyApproval(ctx, issue, { action, phase, reason }, approval, loaded);
 }
 
+/** The state line; a task the approval left Ready gets a second line that says how to pull it. */
+const describeApproval = (state: TaskState): string =>
+  state.status === 'ready' ? `${describeState(state)}\n${readyHint(state.issue)}` : describeState(state);
+
 /**
  * The prompt for `--from-prompt <key>`: the key and all of stdin, as UTF-8. The other sources are
  * refused first, so a refused command never waits for stdin.
@@ -478,7 +483,7 @@ export function registerApproveCommand(
                 ? {}
                 : { fromPrompt: await promptFromStdin(options.fromPrompt, options, readStdin) }),
             }),
-          describeState,
+          describeApproval,
         );
       },
     );

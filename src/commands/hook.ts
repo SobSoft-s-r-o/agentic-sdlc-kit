@@ -57,7 +57,7 @@ import type { GitRunner } from '../install/provision.js';
 import { queuedCounts } from '../outbox/outbox.js';
 import { StateChangedError, type TrackedTask, type Tracker } from '../tracker/types.js';
 import { applyApproval } from './approve.js';
-import { CommandError, loadTask, trackerStep, type CommandContext, type LoadedTask } from './context.js';
+import { CommandError, loadTask, readyHint, trackerStep, type CommandContext, type LoadedTask } from './context.js';
 import { DeadlineError, deadlineOf, isMissingTaskError, oneLine, type Deadline } from './githook.js';
 
 /**
@@ -706,14 +706,16 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
     // The one write of this prompt (the comment and the state of the task): a read-only run stops before it.
     if (env.ctx.readOnly === true) return READ_ONLY_APPROVAL;
     writing = true;
-    await applyApproval(
+    const approved = await applyApproval(
       ctx,
       issue,
       { action, ...(command.reason === undefined ? {} : { reason: command.reason }) },
       { source: 'prompt', ref, by: approver.by, at: env.ctx.now() },
       loaded,
     );
-    return `sdlc: recorded the owner's ${action} for #${issue}${target} from this prompt.`;
+    const recorded = `sdlc: recorded the owner's ${action} for #${issue}${target} from this prompt.`;
+    // A plan approval that made the task Ready: the agent is told the next step, which is no decision of the owner's.
+    return approved.status === 'ready' ? `${recorded} ${readyHint(issue)}.` : recorded;
   } catch (error) {
     if (writing && issue !== undefined) return failedWriteLine(issue, error);
     return notRecordedLine(error);

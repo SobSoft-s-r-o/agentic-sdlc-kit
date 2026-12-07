@@ -1488,6 +1488,35 @@ describe('runHook prompt: owner approvals', () => {
     taskBranch('task/5-x');
   });
 
+  it('tells the agent to pull the task the approval made Ready, on a config with flow', async () => {
+    tracker.seedTask(publishedPlan());
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE), cfg: { ...enforce, flow: { wip: {} } } });
+
+    expect(result.stderr).toEqual([]);
+    expect(contextLines(result.stdout)).toEqual([
+      `sdlc: recorded the owner's approve for #5 (planning) from this prompt. #5 is Ready: pull it with "sdlc task pull 5".`,
+    ]);
+    expect((await stateOf()).status).toBe('ready');
+  });
+
+  it('adds no hint when the approval does not make the task Ready, on a config with flow', async () => {
+    tracker.seedTask(publishedStage('brainstorming'));
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE), cfg: { ...enforce, flow: { wip: {} } } });
+
+    expect(contextLines(result.stdout)).toEqual(["sdlc: recorded the owner's approve for #5 (brainstorming) from this prompt."]);
+  });
+
+  it('adds no hint without flow, where the approval leaves the task in progress', async () => {
+    tracker.seedTask(publishedPlan());
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE) });
+
+    expect(contextLines(result.stdout)).toEqual(["sdlc: recorded the owner's approve for #5 (planning) from this prompt."]);
+    expect((await stateOf()).status).toBe('in_progress');
+  });
+
   it("records the owner's /approve as a prompt approval and tells the agent", async () => {
     tracker.seedTask(publishedPlan());
 

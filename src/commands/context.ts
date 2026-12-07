@@ -239,6 +239,9 @@ export function describeState(state: TaskState): string {
   return `#${state.issue}: ${STATUS_LABELS[state.status]}, ${displayPhase(state.phase)}, waiting on ${WAITING_ON_LABELS[state.waitingOn]}`;
 }
 
+/** What to do with a Ready task: `#41 is Ready: pull it with "sdlc task pull 41"`. The one command takes it into implementation. */
+export const readyHint = (issue: number): string => `#${issue} is Ready: pull it with "sdlc task pull ${issue}"`;
+
 const printLine = (stream: NodeJS.WriteStream) => (text: string) => void stream.write(`${text}\n`);
 
 export interface RunOptions {

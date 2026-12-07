@@ -2442,6 +2442,62 @@ describe('commander wiring', () => {
     expect(process.exitCode).toBe(exitCode);
   });
 
+  describe('approving a plan', () => {
+    /** A feature task with its plan published and waiting for the owner. */
+    async function planPublished(h: Harness, root: Command): Promise<void> {
+      const file = await summaryFile('Plan.');
+      await run(root, 'task', 'new', '--title', 'Add search', '--summary', 'Search box', '--type', 'feature');
+      await run(root, 'stage', 'start', '1', 'planning');
+      await run(root, 'stage', 'publish', '1', 'planning', '--file', file, '--needs-approval');
+      h.out.length = 0;
+    }
+
+    it('tells the agent to pull the task the approval made Ready, on a flow config', async () => {
+      const h = setup(flowCfg);
+      const root = program(h);
+      await planPublished(h, root);
+
+      await run(root, 'approve', '1', 'approve', '--unverified');
+
+      expect(h.err).toEqual([]);
+      expect(h.out).toEqual(['#1: Ready, Planning, waiting on \u2014\n#1 is Ready: pull it with "sdlc task pull 1"']);
+    });
+
+    it('prints the one line of today without flow', async () => {
+      const h = setup();
+      const root = program(h);
+      await planPublished(h, root);
+
+      await run(root, 'approve', '1', 'approve', '--unverified');
+
+      expect(h.out).toEqual(['#1: In progress, Planning, waiting on Agent']);
+    });
+
+    it('prints the plain state as JSON with --json, hint or not', async () => {
+      const h = setup(flowCfg);
+      const root = program(h);
+      await planPublished(h, root);
+
+      await run(root, 'approve', '1', 'approve', '--unverified', '--json');
+
+      expect(JSON.parse(h.out[0] as string)).toMatchObject({ issue: 1, status: 'ready', waitingOn: 'none' });
+    });
+
+    it('adds no hint when the approval does not make the task Ready', async () => {
+      const h = setup(flowCfg);
+      const root = program(h);
+      const file = await summaryFile('Design.');
+      await run(root, 'task', 'new', '--title', 'Add search', '--summary', 'Search box', '--type', 'feature');
+      await run(root, 'stage', 'start', '1', 'brainstorming');
+      await run(root, 'stage', 'publish', '1', 'brainstorming', '--file', file, '--needs-approval');
+      h.out.length = 0;
+
+      await run(root, 'approve', '1', 'approve', '--unverified');
+
+      expect(h.out).toEqual(['#1: In progress, Brainstorming, waiting on Agent']);
+    });
+  });
+
   it('runs the evidence, review and set-type commands', async () => {
     const h = setup();
     const root = program(h);

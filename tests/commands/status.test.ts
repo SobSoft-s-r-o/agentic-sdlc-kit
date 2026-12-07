@@ -437,13 +437,12 @@ describe('describeStatus: the backlog, the Ready queue and the limits', () => {
 
   describe('of a real report', () => {
     const flow: Config = { ...cfg, flow: { wip: { inProgress: 2, inReview: 5 } } };
-    const stateIn = (issue: number, overrides: Partial<TaskState>): TaskState => task(issue, overrides);
 
     it('prints the queue in pull order and the limits, and carries wip in the JSON', async () => {
       const h = setup(flow);
       const approval = (at: string) => ({ source: 'comment' as const, ref: `https://example.test/${at}`, by: 'shop-owner', at });
       const ready = (issue: number, approvedAgo: number): TaskState =>
-        stateIn(issue, {
+        task(issue, {
           status: 'ready',
           phase: 'planning',
           waitingOn: 'none',
@@ -451,7 +450,7 @@ describe('describeStatus: the backlog, the Ready queue and the limits', () => {
         });
       h.tracker.seedTask(ready(21, 2), { title: 'Newer plan' });
       h.tracker.seedTask(ready(22, 9), { title: 'Older plan' });
-      h.tracker.seedTask(stateIn(23, { status: 'in_progress', phase: 'implementation', pulledAt: ago(1) }), { title: 'Underway' });
+      h.tracker.seedTask(task(23, { status: 'in_progress', phase: 'implementation', pulledAt: ago(1) }), { title: 'Underway' });
 
       await run(h);
       const text = h.out[0] as string;
@@ -470,7 +469,7 @@ describe('describeStatus: the backlog, the Ready queue and the limits', () => {
 
     it('prints what it printed before without the flow block', async () => {
       const h = setup();
-      h.tracker.seedTask(stateIn(23, { status: 'in_progress', phase: 'implementation', pulledAt: ago(1) }), { title: 'Underway' });
+      h.tracker.seedTask(task(23, { status: 'in_progress', phase: 'implementation', pulledAt: ago(1) }), { title: 'Underway' });
 
       await run(h);
 

@@ -13,7 +13,7 @@ import type { HookHarness } from './types.js';
  */
 
 export interface SessionContextInput {
-  cfg: Pick<Config, 'mode'>;
+  cfg: Pick<Config, 'mode' | 'flow'>;
   /** The checked-out branch; absent on a detached HEAD. */
   branch?: string;
   /** The task of the branch. */
@@ -48,6 +48,10 @@ export function sessionContext(input: SessionContextInput): string[] {
   const lines = [
     `${mode} Task #${task.issue} "${oneLine(task.title)}": ${describeCheckout(state)}. Next step: ${oneLine(state.nextStep) || '—'}.`,
   ];
+  // With `flow` a Ready task waits for the agent to pull it: `sdlc task pull` is the way into implementation.
+  if (cfg.flow !== undefined && state.status === 'ready') {
+    lines.push(`#${task.issue} is Ready: pull it with \`sdlc task pull ${task.issue}\`.`);
+  }
   if (pending > 0) lines.push(`Pending reconcile for #${task.issue}: ${pending} action(s); run \`sdlc reconcile\`.`);
   if (queued.outbox > 0 || queued.gaps > 0) {
     const next = input.syncRunning === false ? 'run `sdlc sync`.' : '`sdlc sync` is running in the background.';
