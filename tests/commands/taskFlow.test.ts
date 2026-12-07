@@ -35,6 +35,8 @@ import { FakeTracker } from '../support/fakeTracker.js';
 
 const cfg = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
 const enforceCfg: Config = { ...cfg, mode: 'enforce' };
+/** The opt-in Kanban flow, with no limits: filing to the backlog needs the block. */
+const flowCfg: Config = { ...cfg, flow: { wip: {} } };
 const OWNER = 'shop-owner';
 /** The command clock runs from 2026-06-01; owner comments are placed clearly before or after it. */
 const BEFORE = '2026-05-01T00:00:00.000Z';
@@ -226,6 +228,184 @@ describe('taskNew', () => {
       await expect(taskNew(h.ctx, { issue: 7, type: 'tooling', title: 'Other' })).rejects.toThrow(
         '--title cannot be used with --issue: the issue keeps its own title',
       );
+    });
+  });
+
+  describe('filing to the backlog (--backlog)', () => {
+    const handMade = (h: Harness, number: number): void =>
+      void h.tracker.issues.push({
+        number,
+        title: 'Hand-made issue',
+        body: 'Written by a person',
+        labels: ['bug'],
+        open: true,
+        onBoard: false,
+      });
+
+    it('creates the issue with the sdlc:backlog label, the state backlog, and Backlog on the board', async () => {
+      const h = setup(flowCfg);
+      const { issue } = await taskNew(h.ctx, { title: 'Add search', summary: 'Search box', type: 'feature', backlog: true });
+
+      expect(issueOf(h.tracker, issue)).toMatchObject({
+        labels: ['sdlc:task', 'type:feature', 'sdlc:backlog'],
+        open: true,
+        onBoard: true,
+      });
+      expect(await stateOf(h.tracker, issue)).toMatchObject({
+        issue,
+        type: 'feature',
+        status: 'backlog',
+        phase: 'intake',
+        waitingOn: 'none',
+        summary: 'Search box',
+      });
+      expect(h.tracker.fields.get(issue)).toMatchObject({ status: 'Backlog', phase: 'Intake', type: 'Feature' });
+    });
+
+    it("starts a custom type at its first phase, still in the backlog", async () => {
+      const h = setup({
+        ...flowCfg,
+        taskTypes: {
+          ...cfg.taskTypes,
+          custom: [{ ...cfg.taskTypes.custom[0], id: 'debug-first', phases: ['debugging', 'delivery'] }],
+        },
+      });
+      const { issue } = await taskNew(h.ctx, { title: 'T', summary: 'S', type: 'debug-first', backlog: true });
+      expect(await stateOf(h.tracker, issue)).toMatchObject({ status: 'backlog', phase: 'debugging', waitingOn: 'none' });
+    });
+
+    it('with --issue adopts the issue into the backlog: the three labels are added, same state', async () => {
+      const h = setup(flowCfg);
+      handMade(h, 7);
+      const setLabels = vi.spyOn(h.tracker, 'setLabels');
+
+      const { issue } = await taskNew(h.ctx, { issue: 7, type: 'bugfix', backlog: true });
+
+      expect(issue).toBe(7);
+      expect(setLabels).toHaveBeenCalledWith(7, ['sdlc:task', 'type:bugfix', 'sdlc:backlog'], []);
+      expect(issueOf(h.tracker, 7).labels).toEqual(['bug', 'sdlc:task', 'type:bugfix', 'sdlc:backlog']);
+      expect(await stateOf(h.tracker, 7)).toMatchObject({
+        status: 'backlog',
+        phase: 'intake',
+        waitingOn: 'none',
+        summary: 'Hand-made issue',
+      });
+      expect(h.tracker.fields.get(7)).toMatchObject({ status: 'Backlog' });
+      expect(issueOf(h.tracker, 7)).toMatchObject({ open: true, onBoard: true });
+    });
+
+    it('is refused without a flow block, creating nothing, for a new issue and for an adopted one', async () => {
+      const h = setup();
+      handMade(h, 7);
+      const message =
+        '--backlog needs a "flow" block in sdlc.config.yaml; add it and run "sdlc board ensure"';
+
+      await expect(taskNew(h.ctx, { title: 'T', summary: 'S', type: 'feature', backlog: true })).rejects.toThrow(message);
+      await expect(taskNew(h.ctx, { issue: 7, type: 'feature', backlog: true })).rejects.toThrow(message);
+
+      expect(h.tracker.issues).toHaveLength(1);
+      expect(issueOf(h.tracker, 7).labels).toEqual(['bug']);
+      expect(h.tracker.writes).toBe(0);
+    });
+
+    it('is refused before anything else is checked: the message comes first', async () => {
+      const h = setup();
+      await expect(taskNew(h.ctx, { title: '', summary: '', type: 'nope', backlog: true })).rejects.toThrow(/--backlog needs a "flow" block/);
+    });
+
+    it('a task new without --backlog is as it was under a flow block: In progress, no backlog label', async () => {
+      const h = setup(flowCfg);
+      const { issue } = await taskNew(h.ctx, { title: 'T', summary: 'S', type: 'feature' });
+      expect(issueOf(h.tracker, issue).labels).toEqual(['sdlc:task', 'type:feature']);
+      expect(await stateOf(h.tracker, issue)).toMatchObject({ status: 'in_progress', waitingOn: 'agent' });
+      expect(h.tracker.fields.get(issue)).toMatchObject({ status: 'In progress' });
+    });
+
+    it('starting a phase takes the task out of the backlog and removes the label', async () => {
+      const h = setup(flowCfg);
+      const { issue } = await taskNew(h.ctx, { title: 'T', summary: 'S', type: 'feature', backlog: true });
+      expect(issueOf(h.tracker, issue).labels).toContain('sdlc:backlog');
+
+      await stageStart(h.ctx, issue, 'brainstorming');
+
+      expect(await stateOf(h.tracker, issue)).toMatchObject({ status: 'in_progress', phase: 'brainstorming', waitingOn: 'agent' });
+      expect(issueOf(h.tracker, issue).labels).toEqual(['sdlc:task', 'type:feature']);
+      expect(h.tracker.fields.get(issue)).toMatchObject({ status: 'In progress' });
+    });
+
+    it('removes the label under the name the issue has, whatever the letter case', async () => {
+      const h = setup(flowCfg);
+      h.tracker.seedTask(
+        { ...newTaskState({ issue: 5, type: BUILTIN_TYPES.find(t => t.id === 'feature')!, summary: 's', now: BEFORE, backlog: true }), phase: 'intake' },
+        { labels: ['sdlc:task', 'type:feature', 'SDLC:Backlog'] },
+      );
+      const setLabels = vi.spyOn(h.tracker, 'setLabels');
+
+      await stageStart(h.ctx, 5, 'brainstorming');
+
+      expect(setLabels).toHaveBeenCalledWith(5, [], ['SDLC:Backlog']);
+      expect(issueOf(h.tracker, 5).labels).toEqual(['sdlc:task', 'type:feature']);
+    });
+
+    it('a cancel of a task in the backlog works and removes the label', async () => {
+      const h = setup(flowCfg);
+      const { issue } = await taskNew(h.ctx, { title: 'T', summary: 'S', type: 'feature', backlog: true });
+      const approval: Approval = { source: 'prompt', ref: 'prompt:claude:s1:0123456789abcdef', by: OWNER, at: '2026-06-01T00:00:00.000Z' };
+      expect((await stateOf(h.tracker, issue)).status).toBe('backlog');
+
+      const state = await applyApproval(h.ctx, issue, { action: 'cancel', reason: 'not needed' }, approval);
+
+      expect(state).toMatchObject({ status: 'done', outcome: 'cancelled', cancelReason: 'not needed' });
+      expect(issueOf(h.tracker, issue).labels).toEqual(['sdlc:task', 'type:feature']);
+      expect(issueOf(h.tracker, issue)).toMatchObject({ open: false, closeReason: 'not_planned' });
+    });
+
+    it('leaves the label while the task stays in the backlog, and asks the tracker for nothing about labels', async () => {
+      const h = setup(flowCfg);
+      const { issue } = await taskNew(h.ctx, { title: 'T', summary: 'S', type: 'feature', backlog: true });
+      const setLabels = vi.spyOn(h.tracker, 'setLabels');
+
+      await taskCheckpoint(h.ctx, issue, { current: 'Thinking about it', next: 'Start brainstorming' });
+
+      expect(await stateOf(h.tracker, issue)).toMatchObject({ status: 'backlog', currentStep: 'Thinking about it' });
+      expect(setLabels).not.toHaveBeenCalled();
+      expect(issueOf(h.tracker, issue).labels).toContain('sdlc:backlog');
+    });
+
+    it('does not touch the labels of a task that leaves the backlog without the label (reconcile adds nothing, removes nothing)', async () => {
+      const h = setup(flowCfg);
+      h.tracker.seedTask(newTaskState({ issue: 5, type: BUILTIN_TYPES.find(t => t.id === 'feature')!, summary: 's', now: BEFORE, backlog: true }));
+      expect((await stateOf(h.tracker, 5)).status).toBe('backlog');
+      const setLabels = vi.spyOn(h.tracker, 'setLabels');
+
+      await stageStart(h.ctx, 5, 'brainstorming');
+
+      expect(setLabels).not.toHaveBeenCalled();
+      expect((await stateOf(h.tracker, 5)).status).toBe('in_progress');
+    });
+
+    it('says the state is saved and reconcile finishes the job when removing the label fails', async () => {
+      const h = setup(flowCfg);
+      const { issue } = await taskNew(h.ctx, { title: 'T', summary: 'S', type: 'feature', backlog: true });
+      h.tracker.failNext('setLabels');
+
+      await expect(stageStart(h.ctx, issue, 'brainstorming')).rejects.toThrow(
+        /setLabels failed for #1: .*\(the state of #1 is saved; run "sdlc reconcile" to finish syncing\)/,
+      );
+
+      expect(await stateOf(h.tracker, issue)).toMatchObject({ status: 'in_progress' });
+      expect(issueOf(h.tracker, issue).labels).toContain('sdlc:backlog');
+    });
+
+    it('does not remove the label when the state could not be written', async () => {
+      const h = setup(flowCfg);
+      const { issue } = await taskNew(h.ctx, { title: 'T', summary: 'S', type: 'feature', backlog: true });
+      h.tracker.failNext('writeState');
+
+      await expect(stageStart(h.ctx, issue, 'brainstorming')).rejects.toThrow(/writeState failed/);
+
+      expect((await stateOf(h.tracker, issue)).status).toBe('backlog');
+      expect(issueOf(h.tracker, issue).labels).toContain('sdlc:backlog');
     });
   });
 
@@ -685,6 +865,49 @@ describe('taskSetType', () => {
       'cannot change the type of #5 while it is awaiting deployment',
     );
     expect((await stateOf(h.tracker, 5)).type).toBe('feature');
+  });
+
+  it('takes a Ready task back to In progress, waiting on the agent: the change restarts its preparation', async () => {
+    const h = setup(flowCfg);
+    const issue = await newTask(h, 'feature');
+    await stageStart(h.ctx, issue, 'planning');
+    await stagePublish(h.ctx, issue, 'planning', { file: await summaryFile('Plan.'), needsApproval: true });
+    await approve(h.ctx, issue, { action: 'approve', unverified: true });
+    expect(await stateOf(h.tracker, issue)).toMatchObject({ status: 'ready', waitingOn: 'none' });
+
+    const state = await taskSetType(h.ctx, issue, 'tooling');
+
+    expect(state).toMatchObject({ type: 'tooling', status: 'in_progress', waitingOn: 'agent' });
+    expect(await stateOf(h.tracker, issue)).toMatchObject({ type: 'tooling', status: 'in_progress', waitingOn: 'agent' });
+    expect(h.tracker.fields.get(issue)).toMatchObject({ type: 'Tooling', status: 'In progress', waitingOn: 'Agent' });
+  });
+
+  it('leaves a task in the backlog in the backlog, with its label', async () => {
+    const h = setup(flowCfg);
+    const { issue } = await taskNew(h.ctx, { title: 'T', summary: 'S', type: 'feature', backlog: true });
+
+    const state = await taskSetType(h.ctx, issue, 'bugfix');
+
+    expect(state).toMatchObject({ type: 'bugfix', status: 'backlog', phase: 'intake', waitingOn: 'none' });
+    expect(await stateOf(h.tracker, issue)).toMatchObject({ type: 'bugfix', status: 'backlog', waitingOn: 'none' });
+    expect(issueOf(h.tracker, issue).labels).toEqual(['sdlc:task', 'sdlc:backlog', 'type:bugfix']);
+    expect(h.tracker.fields.get(issue)).toMatchObject({ type: 'Bug fix', status: 'Backlog' });
+  });
+
+  it('leaves a Ready task Ready when the type is not changed', async () => {
+    const h = setup(flowCfg);
+    const issue = await newTask(h, 'feature');
+    await stageStart(h.ctx, issue, 'planning');
+    await stagePublish(h.ctx, issue, 'planning', { file: await summaryFile('Plan.'), needsApproval: true });
+    await approve(h.ctx, issue, { action: 'approve', unverified: true });
+
+    expect(await taskSetType(h.ctx, issue, 'feature')).toMatchObject({ type: 'feature', status: 'ready', waitingOn: 'none' });
+  });
+
+  it('changes the status of nothing else: a task in progress stays in progress', async () => {
+    const h = setup(flowCfg);
+    const issue = await newTask(h, 'feature');
+    expect((await taskSetType(h.ctx, issue, 'bugfix'))).toMatchObject({ status: 'in_progress', waitingOn: 'agent' });
   });
 
   describe('a change that weakens how the task ends', () => {
@@ -2242,6 +2465,42 @@ describe('commander wiring', () => {
     expect(h.err).toEqual([]);
     expect(h.out).toEqual(['Tracking #4: https://github.test/issues/4']);
     expect((await stateOf(h.tracker, 4)).summary).toBe('Old issue');
+  });
+
+  it('files a task in the backlog with task new --backlog and says so', async () => {
+    const h = setup(flowCfg);
+    const root = program(h);
+    await run(root, 'task', 'new', '--type', 'feature', '--title', 'T', '--summary', 'S', '--backlog');
+    expect(h.err).toEqual([]);
+    expect(h.out).toEqual(['Created #1 in Backlog: https://github.test/issues/1']);
+    expect(await stateOf(h.tracker, 1)).toMatchObject({ status: 'backlog', waitingOn: 'none' });
+  });
+
+  it('files an adopted issue in the backlog with task new --issue --backlog', async () => {
+    const h = setup(flowCfg);
+    h.tracker.issues.push({ number: 4, title: 'Old issue', body: '', labels: [], open: true, onBoard: false });
+    const root = program(h);
+    await run(root, 'task', 'new', '--issue', '4', '--type', 'tooling', '--backlog');
+    expect(h.err).toEqual([]);
+    expect(h.out).toEqual(['Tracking #4 in Backlog: https://github.test/issues/4']);
+    expect(issueOf(h.tracker, 4).labels).toEqual(['sdlc:task', 'type:tooling', 'sdlc:backlog']);
+  });
+
+  it('prints the plain JSON with --backlog --json', async () => {
+    const h = setup(flowCfg);
+    const root = program(h);
+    await run(root, 'task', 'new', '--type', 'feature', '--title', 'T', '--summary', 'S', '--backlog', '--json');
+    expect(JSON.parse(h.out[0] as string)).toEqual({ issue: 1, url: 'https://github.test/issues/1' });
+  });
+
+  it('refuses --backlog without a flow block, telling what to add, and exits 1', async () => {
+    const h = setup();
+    const root = program(h);
+    await run(root, 'task', 'new', '--type', 'feature', '--title', 'T', '--summary', 'S', '--backlog');
+    expect(h.out).toEqual([]);
+    expect(h.err).toEqual(['--backlog needs a "flow" block in sdlc.config.yaml; add it and run "sdlc board ensure"']);
+    expect(process.exitCode).toBe(1);
+    expect(h.tracker.issues).toHaveLength(0);
   });
 
   it('still needs --title and --summary for a new issue', async () => {

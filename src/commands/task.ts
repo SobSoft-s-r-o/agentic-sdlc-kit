@@ -4,7 +4,7 @@ import { typeRegistry } from '../config/schema.js';
 import { normalizeCommentUrl, recordedRefs, validateOwnerComment } from '../core/approvals.js';
 import type { Approval, EndsOn, TaskState, TypeChange, WaitingOn } from '../core/types.js';
 import { StateCommentError } from '../core/stateComment.js';
-import { NoStateCommentError, type TrackedTask } from '../tracker/types.js';
+import { BACKLOG_LABEL, NoStateCommentError, type TrackedTask } from '../tracker/types.js';
 import { findComment } from './approve.js';
 import {
   commit,
@@ -22,15 +22,21 @@ import {
   type ContextFactory,
 } from './context.js';
 
+/** What `--backlog` is refused with when the config has no `flow` block: the board has no Backlog option then. */
+const BACKLOG_NEEDS_FLOW = '--backlog needs a "flow" block in sdlc.config.yaml; add it and run "sdlc board ensure"';
+
 /**
  * Creates the tracked issue (labels `sdlc:task` and `type:<id>`), adds it to the board and writes
  * the initial state, at the first phase of the type. With `issue`, adopts that existing issue
- * instead (see `adoptIssue`).
+ * instead (see `adoptIssue`). With `backlog` the task waits in Backlog (status `backlog`, waiting
+ * on none, the issue labelled `sdlc:backlog`) until a phase is started on it; that needs a `flow`
+ * block in the config, and is refused before anything is created without one.
  */
 export async function taskNew(
   ctx: CommandContext,
-  input: { title?: string; summary?: string; type: string; body?: string; issue?: number },
+  input: { title?: string; summary?: string; type: string; body?: string; issue?: number; backlog?: boolean },
 ): Promise<{ issue: number; url: string }> {
+  if (input.backlog === true && ctx.cfg.flow === undefined) throw new Error(BACKLOG_NEEDS_FLOW);
   if (input.issue !== undefined) return adoptIssue(ctx, { ...input, issue: input.issue });
   const title = input.title?.trim() ?? '';
   const summary = input.summary?.trim() ?? '';
@@ -38,26 +44,37 @@ export async function taskNew(
   if (!summary) throw new Error('A task needs a summary');
   const type = resolveType(ctx.cfg, input.type);
 
+  const labels = taskLabels(type.id, input.backlog === true);
   const created = await trackerStep('createIssue', undefined, () =>
-    ctx.tracker.createIssue(title, input.body ?? summary, ['sdlc:task', `type:${type.id}`]),
+    ctx.tracker.createIssue(title, input.body ?? summary, labels),
   );
   const issue = created.number;
   const untracked = `issue #${issue} was created but has no task state yet; "sdlc status" lists it as untracked`;
   await trackerStep('addToBoard', issue, () => ctx.tracker.addToBoard(issue), untracked);
-  const state: TaskState = { ...newTask({ issue, type, summary, now: ctx.now() }), phase: type.phases[0] };
+  const state: TaskState = {
+    ...newTask({ issue, type, summary, now: ctx.now(), backlog: input.backlog === true }),
+    phase: type.phases[0],
+  };
   await saveAndSync(ctx, issue, state, type, true, { writeHint: untracked });
   return { issue, url: created.url };
 }
 
+/** The labels a tracked issue gets: `sdlc:task`, its type, and `sdlc:backlog` while it waits in Backlog. */
+const taskLabels = (typeId: string, backlog: boolean): string[] => [
+  'sdlc:task',
+  `type:${typeId}`,
+  ...(backlog ? [BACKLOG_LABEL] : []),
+];
+
 /**
  * Starts tracking an existing issue that has no state comment: adds the `sdlc:task` and `type:<id>`
- * labels, puts it on the board and writes the initial state. The issue keeps its title and body;
+ * labels (and `sdlc:backlog` with `backlog`), puts it on the board and writes the initial state. The issue keeps its title and body;
  * the summary defaults to the title. Refused when the issue is already tracked or its state comment
  * cannot be read.
  */
 async function adoptIssue(
   ctx: CommandContext,
-  input: { issue: number; type: string; title?: string; summary?: string; body?: string },
+  input: { issue: number; type: string; title?: string; summary?: string; body?: string; backlog?: boolean },
 ): Promise<{ issue: number; url: string }> {
   const { issue } = input;
   if (input.title !== undefined) throw new Error('--title cannot be used with --issue: the issue keeps its own title');
@@ -79,9 +96,13 @@ async function adoptIssue(
   const summary = input.summary?.trim() || found.title.trim();
   if (!summary) throw new Error('A task needs a summary');
   const untracked = `issue #${issue} has no task state yet; "sdlc status" lists it as untracked`;
-  await trackerStep('setLabels', issue, () => ctx.tracker.setLabels(issue, ['sdlc:task', `type:${type.id}`], []));
+  const labels = taskLabels(type.id, input.backlog === true);
+  await trackerStep('setLabels', issue, () => ctx.tracker.setLabels(issue, labels, []));
   await trackerStep('addToBoard', issue, () => ctx.tracker.addToBoard(issue), untracked);
-  const state: TaskState = { ...newTask({ issue, type, summary, now: ctx.now() }), phase: type.phases[0] };
+  const state: TaskState = {
+    ...newTask({ issue, type, summary, now: ctx.now(), backlog: input.backlog === true }),
+    phase: type.phases[0],
+  };
   await saveAndSync(ctx, issue, state, type, found.open, { writeHint: untracked });
   return { issue, url: found.url };
 }
@@ -102,7 +123,9 @@ const weakensEnd = (from: EndsOn, to: EndsOn): boolean =>
 /**
  * Moves the task to another enabled type: swaps the `type:` label and updates the state, resetting
  * the phase to the new type's first when the new type has no such phase. Not for done tasks, nor
- * for one awaiting deployment. A change that weakens how the task ends (`weakensEnd`) needs, in
+ * for one awaiting deployment. A Ready task whose type changes goes back to In progress, waiting on
+ * the agent (its preparation starts again under the new type); a task in Backlog stays in Backlog.
+ * A change that weakens how the task ends (`weakensEnd`) needs, in
  * enforce mode, an owner's `/approve type <new-id>` comment newer than the task's last change and
  * not recorded before; observe mode allows it without one, with a warning. The approval used (or
  * `unverified`) is recorded in `typeChanges`, so the comment never counts again.
@@ -157,6 +180,12 @@ export async function taskSetType(
     updatedAt: now,
     ...(typeChange && { typeChanges: [...(state.typeChanges ?? []), typeChange] }),
   };
+  // A Ready task whose type changes starts its preparation again under the new type, so it is no longer
+  // Ready. A task in Backlog stays there. This write does not go through the state machine, so the rule is here.
+  if (state.status === 'ready' && state.type !== type.id) {
+    next.status = 'in_progress';
+    next.waitingOn = 'agent';
+  }
   return persist(ctx, { task, type }, next);
 }
 
@@ -246,9 +275,18 @@ export function registerTaskCommand(program: Command, makeContext: ContextFactor
     .requiredOption('--type <id>', 'task type id')
     .option('--body <text>', 'issue body (defaults to the summary)')
     .option('--issue <number>', 'adopt this existing issue, which has no task state yet, instead of creating one')
+    .option('--backlog', 'file the task in the backlog: nothing starts until a phase is started on it')
     .option('--json', 'print machine-readable JSON')
     .action(
-      async (options: { title?: string; summary?: string; type: string; body?: string; issue?: string; json?: boolean }) => {
+      async (options: {
+        title?: string;
+        summary?: string;
+        type: string;
+        body?: string;
+        issue?: string;
+        backlog?: boolean;
+        json?: boolean;
+      }) => {
         await runCommand(
           makeContext,
           options,
@@ -260,7 +298,8 @@ export function registerTaskCommand(program: Command, makeContext: ContextFactor
             if (options.summary === undefined) throw new Error('A new task needs --summary');
             return taskNew(ctx, { ...options, issue: undefined });
           },
-          created => `${options.issue !== undefined ? 'Tracking' : 'Created'} #${created.issue}: ${created.url}`,
+          created =>
+            `${options.issue !== undefined ? 'Tracking' : 'Created'} #${created.issue}${options.backlog === true ? ' in Backlog' : ''}: ${created.url}`,
         );
       },
     );
