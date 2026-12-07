@@ -64,7 +64,7 @@ const QUALITY = '\nquality:\n  scopes:\n    - name: core\n      paths: ["src/**"
 const FLOW = '\nflow:\n  wip:\n    in_progress: 3\n';
 
 const HARNESSES: Harness[] = ['claude', 'codex', 'gemini', 'agents-md'];
-const SKILLS =['sdlc-task-tracking', 'sdlc-delivery', 'sdlc-orientation'] as const;
+const SKILLS = ['sdlc-task-tracking', 'sdlc-delivery', 'sdlc-orientation'] as const;
 const OWNER_COMMANDS = ['approve', 'accept', 'ran', 'cancel'] as const;
 const INSTRUCTION_FILE: Record<Harness, string> = {
   claude: 'CLAUDE.md',
@@ -796,9 +796,24 @@ describe('the flow block', () => {
     expect(bullet('Not pulled: In progress is full')).toContain('Stop and tell the owner which column is full.');
     expect(bullet('Not pulled: another pull took')).toContain('its pull stands. Stop and tell the owner.');
     expect(bullet('Not pulled: another pull took')).toContain('If the message adds that the board was not updated, run `sdlc reconcile`.');
-    expect(bullet('#41 stays pulled although')).toContain('over its limit. Tell the owner.');
-    // An edit is refused for a task that waits in Backlog or Ready.
+    expect(bullet('#41 stays pulled although')).toContain('The pull stands, but In progress is, or may be, over its limit. Tell the owner.');
+    // A board step that failed after the pull's own write: the pull stands, reconcile finishes the board, no second pull.
+    expect(bullet('warning: #41 is pulled')).toContain('but the board was not updated (...); run "sdlc reconcile"`.');
+    expect(bullet('warning: #41 is pulled')).toContain('The pull stands');
+    expect(bullet('warning: #41 is pulled')).toContain('Run `sdlc reconcile`, and do not pull again.');
+    // A new plan revision takes the task out of Ready: Paused when it waits for the approval, else In progress.
+    const revision = section.split('\n').find(line => line.startsWith('- A new revision of the plan')) ?? '';
+    expect(revision).toContain('so the task leaves Ready');
+    expect(revision).toContain("it is Paused, waiting on the owner's approval, when it is published with `--needs-approval`, else In progress.");
+    // An edit is refused for a task that waits in Backlog or Ready, or has an approved plan and was not pulled.
     expect(text).toContain('task-not-started');
+    expect(text).toContain(
+      'Edits are refused for a task that waits in Backlog or Ready, and for a task whose plan is approved and that was not pulled, whatever its status (the rule `task-not-started`).',
+    );
+    // A checkpoint is refused only for a status or who it waits on; the steps and the agent are accepted.
+    expect(text).toContain(
+      'A `task checkpoint` on a task in Backlog or Ready is refused when `--status` or `--waiting-on` is given; its steps (`--current`, `--next`) and `--agent` are accepted.',
+    );
     // A pull is never replayed by sync.
     expect(text).toContain('`task pull` is never queued for `sdlc sync`');
     // The section sits between the owner decisions and the evidence.
