@@ -1,0 +1,8 @@
+file .agents/skills/sdlc-delivery/SKILL.md
+file .agents/skills/sdlc-orientation/SKILL.md
+file .agents/skills/sdlc-task-tracking/SKILL.md
+file .gemini/commands/accept.toml
+file .gemini/commands/approve.toml
+file .gemini/commands/cancel.toml
+file .gemini/commands/ran.toml
+md-block GEMINI.md
