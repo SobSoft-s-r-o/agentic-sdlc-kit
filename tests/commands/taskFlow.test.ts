@@ -20,11 +20,13 @@ import {
   registerTaskCommand,
   taskCheckpoint,
   taskNew,
+  taskPull,
   taskReopen,
   taskSetType,
 } from '../../src/commands/task.js';
 import { loadConfig, typeRegistry, type Config } from '../../src/config/schema.js';
 import { ApprovalRefusedError } from '../../src/core/approvals.js';
+import { editsAllowed } from '../../src/core/edits.js';
 import { STATE_MARKER } from '../../src/core/stateComment.js';
 import { renderStageSummary } from '../../src/core/summary.js';
 import { reconcile } from '../../src/engine/reconcile.js';
@@ -880,6 +882,33 @@ describe('taskSetType', () => {
     expect(state).toMatchObject({ type: 'tooling', status: 'in_progress', waitingOn: 'agent' });
     expect(await stateOf(h.tracker, issue)).toMatchObject({ type: 'tooling', status: 'in_progress', waitingOn: 'agent' });
     expect(h.tracker.fields.get(issue)).toMatchObject({ type: 'Tooling', status: 'In progress', waitingOn: 'Agent' });
+  });
+
+  it('keeps a Ready task waiting for the pull after its type changes: no edits until it is pulled by name', async () => {
+    const h = setup(flowCfg);
+    const issue = await newTask(h, 'feature');
+    await stageStart(h.ctx, issue, 'planning');
+    await stagePublish(h.ctx, issue, 'planning', { file: await summaryFile('Plan.'), needsApproval: true });
+    await approve(h.ctx, issue, { action: 'approve', unverified: true });
+
+    const changed = await taskSetType(h.ctx, issue, 'bugfix');
+
+    expect(changed).toMatchObject({ type: 'bugfix', status: 'in_progress', phase: 'planning' });
+    expect(changed.stages.planning?.approval).toBeDefined();
+    expect(changed.pulledAt).toBeUndefined();
+    const bugfix = typeRegistry(flowCfg).get('bugfix')!;
+    expect(editsAllowed(await stateOf(h.tracker, issue), bugfix)).toEqual({
+      allowed: false,
+      rule: 'task-not-started',
+      text: `#${issue} has an approved plan and has not been pulled; pull it with \`sdlc task pull ${issue}\` before changing files for it`,
+    });
+
+    expect(await taskPull(h.ctx, { issue })).toMatchObject({ pulled: issue });
+
+    const pulled = await stateOf(h.tracker, issue);
+    expect(pulled).toMatchObject({ type: 'bugfix', status: 'in_progress', phase: 'implementation' });
+    expect(pulled.pulledAt).toBeDefined();
+    expect(editsAllowed(pulled, bugfix)).toEqual({ allowed: true });
   });
 
   it('leaves a task in the backlog in the backlog, with its label', async () => {

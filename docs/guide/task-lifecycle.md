@@ -75,7 +75,7 @@ With a `flow` block, your approval of the plan makes the task **Ready**, not In 
 
 ## 4. Implement, verify, hand over
 
-With a `flow` block one step comes first: the agent pulls the task. `sdlc task pull 3` takes a Ready task into implementation: it becomes In progress, waiting on the agent. Without a number, `sdlc task pull` takes the Ready task whose plan was approved first. That is what "take the next task" means. While a task is at `planning` or earlier and was not pulled, `stage start` into a later phase and `review handoff` are refused, so a pull is the only way in.
+With a `flow` block one step comes first: the agent pulls the task. `sdlc task pull 3` takes a Ready task into implementation: it becomes In progress, waiting on the agent. Without a number, `sdlc task pull` takes the Ready task whose plan was approved first. That is what "take the next task" means. While a task is at `planning` or earlier and was not pulled, `stage start` into a later phase and `review handoff` are refused, so a pull is the only way in. Once its plan is approved, no `stage start` works until the pull, whatever status the task has: publish the plan again if it has to change.
 
 A pull can be refused. The agent then stops and tells you, and the task stays Ready:
 

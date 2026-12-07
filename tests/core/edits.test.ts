@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { editsAllowed } from '../../src/core/edits.js';
-import { newTask } from '../../src/core/stateMachine.js';
+import { applyEvent, newTask } from '../../src/core/stateMachine.js';
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
 import type { Approval, Phase, Status, TaskState, TaskTypeDef } from '../../src/core/types.js';
 
@@ -144,6 +144,74 @@ describe('editsAllowed', () => {
       expect(editsAllowed(task('feature', 'delivery', 'done', true), committed('feature'))).toMatchObject({
         allowed: false,
         rule: 'task-done',
+      });
+    });
+
+    describe('a task with an approved plan that was not pulled', () => {
+      const awaitsPullText =
+        '#7 has an approved plan and has not been pulled; pull it with `sdlc task pull 7` before changing files for it';
+      const base = (): TaskState => task('feature', 'planning', 'ready', true);
+
+      it('is refused after Ready became Paused by the publish of another phase that waits for approval', () => {
+        const state = applyEvent(
+          base(),
+          { kind: 'stage_published', phase: 'brainstorming', needsApproval: true },
+          committed('feature'),
+          '2026-01-01T04:00:00.000Z',
+        );
+        expect(state.status).toBe('paused');
+        expect(editsAllowed(state, committed('feature'))).toEqual({
+          allowed: false,
+          rule: 'task-not-started',
+          text: awaitsPullText,
+        });
+      });
+
+      it('is refused after a checkpoint moved that Paused task to In progress', () => {
+        const def = committed('feature');
+        const paused = applyEvent(
+          base(),
+          { kind: 'stage_published', phase: 'brainstorming', needsApproval: true },
+          def,
+          '2026-01-01T04:00:00.000Z',
+        );
+        const state = applyEvent(paused, { kind: 'checkpoint', status: 'in_progress' }, def, '2026-01-01T05:00:00.000Z');
+        expect(state.status).toBe('in_progress');
+        expect(editsAllowed(state, def)).toEqual({ allowed: false, rule: 'task-not-started', text: awaitsPullText });
+      });
+
+      it('is refused in planning although it is In progress and was never Ready (approved before `flow` was turned on)', () => {
+        expect(editsAllowed(task('feature', 'planning', 'in_progress', true), committed('feature'))).toEqual({
+          allowed: false,
+          rule: 'task-not-started',
+          text: awaitsPullText,
+        });
+      });
+
+      it('is refused in debugging too', () => {
+        expect(editsAllowed(task('bugfix', 'debugging', 'in_progress', true), committed('bugfix'))).toEqual({
+          allowed: false,
+          rule: 'task-not-started',
+          text: awaitsPullText,
+        });
+      });
+
+      it('is allowed once it was pulled', () => {
+        const pulled: TaskState = {
+          ...task('feature', 'implementation', 'in_progress', true),
+          pulledAt: '2026-01-01T03:00:00.000Z',
+        };
+        expect(editsAllowed(pulled, committed('feature'))).toEqual({ allowed: true });
+      });
+
+      it('is allowed for a type without a commitment point (no `flow`), as before', () => {
+        expect(editsAllowed(task('feature', 'planning', 'in_progress', true), typeDef('feature'))).toEqual({
+          allowed: true,
+        });
+      });
+
+      it('does not stop a debugging phase that has no approved plan', () => {
+        expect(editsAllowed(task('bugfix', 'debugging', 'in_progress'), committed('bugfix'))).toEqual({ allowed: true });
       });
     });
   });

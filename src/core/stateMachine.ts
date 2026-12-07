@@ -1,3 +1,4 @@
+import { STATUS_LABELS } from './projection.js';
 import type { Approval, EndsOn, Gap, Phase, PrRecord, TaskEvent, TaskState, TaskTypeDef } from './types.js';
 
 export class TransitionError extends Error {
@@ -53,6 +54,16 @@ export function beforeCommitment(state: Pick<TaskState, 'phase'>, type: TaskType
   const planning = type.phases.indexOf('planning');
   const phase = type.phases.indexOf(state.phase);
   return planning >= 0 && phase >= 0 && phase <= planning;
+}
+
+/** The task's plan is approved and the task was not pulled yet, while it is before the commitment point: it waits for `sdlc task pull`, whatever its status says. */
+export function awaitsPull(state: Pick<TaskState, 'phase' | 'pulledAt' | 'stages'>, type: TaskTypeDef): boolean {
+  return (
+    type.commitment === true &&
+    state.pulledAt === undefined &&
+    beforeCommitment(state, type) &&
+    state.stages.planning?.approval !== undefined
+  );
 }
 
 /**
@@ -239,6 +250,12 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
           `#${state.issue} is Ready: pull it with "sdlc task pull ${state.issue}", or publish its plan again`,
         );
       }
+      // Whatever the status says (Paused, Blocked, In progress), an approved plan that was not pulled waits for the pull.
+      if (awaitsPull(state, type)) {
+        throw new TransitionError(
+          `#${state.issue} has an approved plan and has not been pulled: a phase cannot be started before "sdlc task pull ${state.issue}"; publish its plan again to change the plan`,
+        );
+      }
       if (target > type.phases.indexOf('planning')) assertPulled(state, type);
       next.phase = event.phase;
       next.status = 'in_progress';
@@ -273,11 +290,7 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       if (!stage) throw new TransitionError(`stage "${event.phase}" has not been published, nothing to approve`);
       stage.approval = { ...event.approval };
       // Any approval can make a task Ready, once its plan is approved: while it is before the commitment point and not pulled.
-      const ready =
-        type.commitment === true &&
-        next.pulledAt === undefined &&
-        beforeCommitment(next, type) &&
-        next.stages.planning?.approval !== undefined;
+      const ready = awaitsPull(next, type);
       next.status = ready ? 'ready' : 'in_progress';
       next.waitingOn = ready ? 'none' : 'agent';
       break;
@@ -418,9 +431,14 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
         );
       }
       if (state.pulledAt !== undefined) throw new TransitionError(`#${state.issue} was pulled already`);
-      const pullable = state.status === 'ready' || state.status === 'in_progress';
-      if (!pullable || !beforeCommitment(state, type) || state.stages.planning?.approval === undefined) {
+      if (!awaitsPull(state, type)) {
         throw new TransitionError(`#${state.issue} is not Ready: its plan needs the owner's approval first`);
+      }
+      // A Paused or Blocked task keeps its approved plan but is not ready to be taken on: the pull waits for Ready or In progress.
+      if (state.status !== 'ready' && state.status !== 'in_progress') {
+        throw new TransitionError(
+          `#${state.issue} is ${STATUS_LABELS[state.status]}, not Ready: it can be pulled once it is Ready or In progress again`,
+        );
       }
       // The pull starts the phase after `planning`; a type that ends on `planning` stays in it.
       next.phase = type.phases.at(type.phases.indexOf('planning') + 1) ?? state.phase;

@@ -66,7 +66,7 @@ To check that your harness really runs the hooks, switch to `enforce`, ask the a
 Before every tool call, these are checked. Unless a line says otherwise, `enforce` blocks them, `observe` warns, and both record a gap:
 
 - **Editing a non-doc file outside a tracked task** (on `main`, or on a branch whose issue has no task), **for a finished task, or before the plan is approved.** Exempt: everything under `docs/` and any `*.md` file, the debugging phase, and task types without a planning phase.
-- **Editing a non-doc file for a task that waits in Backlog or Ready** (rule `task-not-started`; a `flow` block is what puts tasks there). The message names the next command: `sdlc stage start` for Backlog, `sdlc task pull` for Ready. This holds in the debugging phase and for task types without a planning phase too. `docs/` and `*.md` files stay exempt.
+- **Editing a non-doc file for a task that waits in Backlog or Ready, or whose plan is approved and that has not been pulled** (rule `task-not-started`; a `flow` block is what puts tasks there). A task whose plan is approved and that has not been pulled waits for `sdlc task pull` in whatever status it has: Ready, but also Paused or In progress (a task whose plan approval stayed after a later publish, or whose plan was approved before `flow` was turned on). The message names the next command: `sdlc stage start` for Backlog, `sdlc task pull` for the others. This holds in the debugging phase and for task types without a planning phase too. A debugging phase that is under way, with no approved plan yet, stays open for edits. `docs/` and `*.md` files stay exempt.
 - **Editing the kit's own control files** (`enforce` only; `observe` does nothing here): `sdlc.config.yaml`, `.git`, `.sdlc/` (except custom roles), the harness settings and `.mcp.json`.
 - **A subagent without a role and model tier.**
 - **`gh pr merge --admin`**, and merges through `gh api` (REST merge, GraphQL `mergePullRequest` or `enablePullRequestAutoMerge`).
@@ -77,7 +77,7 @@ Before every tool call, these are checked. Unless a line says otherwise, `enforc
 - **Removing or overwriting the kit**: `sdlc uninstall` and `sdlc init --overwrite-modified`. Blocked in both modes; `uninstall --dry-run` is allowed.
 - **Running the hooks by hand.** Blocked in both modes.
 
-The pull is not a hook. With a `flow` block, `sdlc` itself refuses `stage start` into a phase after `planning` and `review handoff` for a task that is at `planning` or earlier and was not pulled, and it refuses `task pull` while a work-in-progress limit is reached. These refusals come from the commands, so they hold in `observe` as well as `enforce`, for every harness. Only the edit rule above is advice in `observe`.
+The pull is not a hook. With a `flow` block, `sdlc` itself refuses `stage start` into a phase after `planning` and `review handoff` for a task that is at `planning` or earlier and was not pulled (and `stage start` into any phase once its plan is approved: publish the plan again to change it), and it refuses `task pull` while a work-in-progress limit is reached. These refusals come from the commands, so they hold in `observe` as well as `enforce`, for every harness. Only the edit rule above is advice in `observe`.
 
 ## Secrets
 
