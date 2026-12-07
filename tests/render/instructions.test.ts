@@ -790,8 +790,13 @@ describe('the flow block', () => {
     // Each refusal is quoted as the command prints it, with what to do: stop and tell the owner.
     expect(text).toContain('Not pulled: In progress is full (3 of 3): #30, #33, #35.');
     expect(text).toContain('Not pulled: another pull took the last In progress slot (3 of 3); #41 is Ready again.');
-    expect(text).toMatch(/stays pulled although/);
-    expect(text).toMatch(/tell the owner/);
+    // What to do on each refusal is read inside the section: the rest of the skill has its own "tell the owner".
+    const section = text.slice(text.indexOf('\n## Backlog, Ready and pull\n'), text.indexOf('\n## 4. Evidence before review'));
+    const bullet = (start: string): string => section.split('\n').find(line => line.startsWith(`- \`${start}`)) ?? '';
+    expect(bullet('Not pulled: In progress is full')).toContain('Stop and tell the owner which column is full.');
+    expect(bullet('Not pulled: another pull took')).toContain('its pull stands. Stop and tell the owner.');
+    expect(bullet('Not pulled: another pull took')).toContain('If the message adds that the board was not updated, run `sdlc reconcile`.');
+    expect(bullet('#41 stays pulled although')).toContain('over its limit. Tell the owner.');
     // An edit is refused for a task that waits in Backlog or Ready.
     expect(text).toContain('task-not-started');
     // A pull is never replayed by sync.
