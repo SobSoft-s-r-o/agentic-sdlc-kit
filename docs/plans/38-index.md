@@ -43,6 +43,8 @@
 - Final review of the branch (`sdlc-final-reviewer`): no Critical, 7 Important, 8 Minor, all fixed in one wave `a1e0452`..`85c8d9a`. Main change: any `quality` block needs a non-empty `quality_gate`.
 - Design and plan updated with every decision made while building (`1870583` and the commit after the fix wave).
 
+- PR #39 opened and handed over (2026-12-06). CI green. The automated review on the PR found that `{changed}` in a here-document body was accepted; fixed in `b8e4af2`, `259da2e`.
+
 ## Decisions made while building (mine, for the owner to check)
 
 They are listed with their cost in the pull request and in the plan's last section. The ones that change behaviour the approved design described: `gate run` refuses untracked files that are not ignored; a run whose checks change the checkout fails; a `quality` block needs a `quality_gate`; `{changed}` must not be quoted in the config; the docs warn against `-- {changed}`.
@@ -54,8 +56,7 @@ They are listed with their cost in the pull request and in the plan's last secti
 
 ## Next
 
-- Verification: the full gate on the branch head, then the pull request (`Scope: final`, `Targets: npm`) and `sdlc review handoff 38 --pr <n>`.
-- Then wait: only the owner merges. After the merge the task waits as Awaiting deployment for an npm release.
+- Wait: only the owner merges PR #39. Answer review findings with new commits on the branch. After the merge the task waits as Awaiting deployment for an npm release.
 
 ## Noted in passing
 

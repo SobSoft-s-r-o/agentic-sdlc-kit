@@ -81,7 +81,7 @@ quality:
 - Globs know `**`, `*`, `?` and literal characters, on repository-relative paths with forward slashes, case-sensitive, dotfiles included. Any other glob syntax (`{a,b}`, `[abc]`, a leading `!`) is a config error, so a pattern never silently matches nothing. A pattern with an empty segment (`docs/`, `a//b`) is an error for the same reason. The matcher is written in the kit (my call: no new dependency).
 - A scope name is a slug and unique.
 - A command that is empty or only whitespace is a config error.
-- `{changed}` inside single or double quotes is a config error: the kit quotes each file name itself, and a second pair of quotes would turn a file name into shell code.
+- `{changed}` inside single or double quotes is a config error: the kit quotes each file name itself, and a second pair of quotes would turn a file name into shell code. The same holds right after a backslash and in the body of a here-document, where the shell does not read quotes. The check is a guard, not a proof: a command that reads its arguments as shell text again (`eval`, `ssh`, the text of `sh -c`) is the owner's to avoid.
 
 ### Selection
 
