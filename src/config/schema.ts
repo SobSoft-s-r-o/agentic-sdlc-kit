@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
-import { changedInQuotes } from '../core/gate.js';
+import { changedInHereDocument, changedInQuotes } from '../core/gate.js';
 import { compileGlob, GlobError } from '../core/glob.js';
 import { buildTypeRegistry, ConfigError } from '../core/taskTypes.js';
 import type {
@@ -285,19 +285,19 @@ const RawConfigSchema = z
       checkGlobs(cfg.quality.skip, ['quality', 'skip']);
       checkGlobs(cfg.quality.full_when, ['quality', 'full_when']);
 
-      // The kit quotes each file name it puts in for {changed}: a quote around the placeholder undoes that.
-      const checkQuotes = (commands: string[], path: Array<string | number>): void => {
+      // The kit quotes each file name it puts in for {changed}: a quote around the placeholder undoes that,
+      // and so does a here-document body, which the shell reads without quotes. One issue per command.
+      const checkChanged = (commands: string[], path: Array<string | number>): void => {
         commands.forEach((template, i) => {
-          if (changedInQuotes(template)) {
-            ctx.addIssue({
-              code: 'custom',
-              path: [...path, i],
-              message: '{changed} must not be inside quotes: the kit quotes each file name itself',
-            });
-          }
+          const message = changedInQuotes(template)
+            ? '{changed} must not be inside quotes: the kit quotes each file name itself'
+            : changedInHereDocument(template)
+              ? '{changed} must not be in a here-document: the shell does not read quotes there'
+              : undefined;
+          if (message !== undefined) ctx.addIssue({ code: 'custom', path: [...path, i], message });
         });
       };
-      checkQuotes(cfg.quality.always, ['quality', 'always']);
+      checkChanged(cfg.quality.always, ['quality', 'always']);
 
       const scopeNames = new Set<string>();
       cfg.quality.scopes.forEach((scope, i) => {
@@ -310,7 +310,7 @@ const RawConfigSchema = z
         }
         scopeNames.add(scope.name);
         checkGlobs(scope.paths, ['quality', 'scopes', i, 'paths']);
-        for (const level of GATE_LEVELS) checkQuotes(scope[level], ['quality', 'scopes', i, level]);
+        for (const level of GATE_LEVELS) checkChanged(scope[level],['quality', 'scopes', i, level]);
       });
 
       // Any change that is not skipped can need the full gate (a file in no scope, `full_when`, a scope

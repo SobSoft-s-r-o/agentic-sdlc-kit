@@ -847,6 +847,34 @@ quality:
     ]);
   });
 
+  describe('a here-document', () => {
+    const hereDocMessage = '{changed} must not be in a here-document: the shell does not read quotes there';
+
+    it.each([
+      ['a body', '"cat <<EOF\\n{changed}\\nEOF"'],
+      ['a body with a tab-stripping operator', '"cat <<-EOF\\n\\t{changed}\\nEOF"'],
+      ['a body with a quoted delimiter', `"cat <<'EOF'\\n{changed}\\nEOF"`],
+      ['a line after a started here-document', '"tool <<EOF && lint\\nx\\nEOF\\nlint {changed}"'],
+    ])('refuses {changed} in %s of an always command', (_label, command) => {
+      expect(issuesOf(withQuality(command))).toEqual([{ path: 'quality.always[0]', message: hereDocMessage }]);
+    });
+
+    it('refuses {changed} in the body of a unit command, at the command', () => {
+      const issues = issuesOf(withQuality(`'echo ok'`, `'npx run ok', "cat <<EOF\\n{changed}\\nEOF"`));
+      expect(issues).toEqual([{ path: 'quality.scopes[0].unit[1]', message: hereDocMessage }]);
+    });
+
+    it('reports a command that breaks both rules once, as a quotes problem', () => {
+      const issues = issuesOf(withQuality('"cat <<EOF\\n\\"{changed}\\"\\nEOF"'));
+      expect(issues).toEqual([{ path: 'quality.always[0]', message: quotedMessage }]);
+    });
+
+    it('accepts {changed} on the line of the operator, before the body', () => {
+      const cfg = loadConfigFromString(withQuality('"tool {changed} <<EOF\\nbody\\nEOF"'));
+      expect(cfg.quality?.always).toEqual(['tool {changed} <<EOF\nbody\nEOF']);
+    });
+  });
+
   it('does not look at quality_gate, where {changed} is not substituted', () => {
     const cfg = loadConfigFromString(withSections(`\nquality_gate: ['echo "{changed}"']\n`));
     expect(cfg.qualityGate).toEqual(['echo "{changed}"']);

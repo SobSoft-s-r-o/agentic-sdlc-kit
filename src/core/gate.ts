@@ -80,6 +80,43 @@ export function changedInQuotes(template: string): boolean {
   return false;
 }
 
+/**
+ * Whether a `{changed}` in the command template would land in the body of a here-document, where the shell
+ * reads no quotes at all, so the quoting the kit puts around each file name does nothing (a `$(...)` in a
+ * file name would run). One pass, with the quote and backslash reading of `changedInQuotes`: outside
+ * quotes, an unescaped `<<` that is not `<<<` (a here-string, whose word is quoted as usual) starts a
+ * here-document, and any `{changed}` after the first newline that follows it is refused. The terminator is
+ * not looked for, so a `{changed}` on a later line is refused even where the here-document has ended. A
+ * quoted delimiter (`<<'EOF'`) is refused as well: the names would arrive with literal quote characters.
+ */
+export function changedInHereDocument(template: string): boolean {
+  let quote: "'" | '"' | undefined;
+  let operatorSeen = false;
+  let inBody = false;
+  for (let i = 0; i < template.length; i += 1) {
+    if (inBody && template.startsWith(CHANGED_PLACEHOLDER, i)) return true;
+    const ch = template[i];
+    if (ch === '\n' && operatorSeen) inBody = true;
+    if (quote === "'") {
+      if (ch === "'") quote = undefined;
+    } else if (ch === '\\') {
+      i += 1;
+      if (inBody && template.startsWith(CHANGED_PLACEHOLDER, i)) return true;
+    } else if (ch === quote) {
+      quote = undefined;
+    } else if (quote === undefined && (ch === "'" || ch === '"')) {
+      quote = ch;
+    } else if (quote === undefined && ch === '<' && template[i + 1] === '<') {
+      if (template[i + 2] === '<') i += 2;
+      else {
+        operatorSeen = true;
+        i += 1;
+      }
+    }
+  }
+  return false;
+}
+
 /** The files for a reason: the first five, then `and N more`. */
 function listFiles(files: readonly string[]): string {
   if (files.length <= MAX_LISTED_FILES) return files.join(', ');

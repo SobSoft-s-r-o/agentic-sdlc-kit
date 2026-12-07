@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changedInQuotes, findGate, planGate, shellQuote, type GateInput } from '../../src/core/gate.js';
+import { changedInHereDocument, changedInQuotes, findGate, planGate, shellQuote, type GateInput } from '../../src/core/gate.js';
 import type { GateRecord, QualityConfig, TaskState } from '../../src/core/types.js';
 
 const BASE = 'b'.repeat(40);
@@ -478,5 +478,34 @@ describe('changedInQuotes', () => {
     ['echo "{base}" \'{head}\''],
   ])('accepts %s', template => {
     expect(changedInQuotes(template)).toBe(false);
+  });
+});
+
+describe('changedInHereDocument', () => {
+  it.each([
+    ['cat <<EOF\n{changed}\nEOF'],
+    ['cat <<-EOF\n\t{changed}\nEOF'],
+    ["cat <<'EOF'\n{changed}\nEOF"],
+    ['cat <<"EOF"\n{changed}\nEOF'],
+    ['tool <<EOF && lint\nx\nEOF\nlint {changed}'],
+    ['cat <<EOF\n\\{changed}\nEOF'],
+  ])('finds {changed} after the start of a here-document in %j', template => {
+    expect(changedInHereDocument(template)).toBe(true);
+  });
+
+  it.each([
+    ['lint {changed}'],
+    ['tool {changed} <<EOF\nbody\nEOF'],
+    ['cat <<< {changed}'],
+    ['echo "a << b"\nlint {changed}'],
+    ["echo 'a << b'\nlint {changed}"],
+    ['echo a \\<< b\nlint {changed}'],
+    ['cat <<EOF \\\n{changed}\nbody\nEOF'],
+    ['cat <<EOF\nbody\nEOF'],
+    ['tool <<EOF'],
+    ['npm test'],
+    ['echo "{base}" \'{head}\''],
+  ])('accepts %j', template => {
+    expect(changedInHereDocument(template)).toBe(false);
   });
 });
