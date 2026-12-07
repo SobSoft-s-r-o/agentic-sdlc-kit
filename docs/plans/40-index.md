@@ -20,12 +20,14 @@ Make Kanban's commitment point real. A task can be filed to a backlog without st
 
 ## Decisions
 
-- None yet. Open for the owner: when a task becomes Ready for types without a planning phase; how `task pull` picks the next task; what the WIP limit counts; what happens to a board provisioned before `Backlog` existed.
-- Mine, to carry into the design: the feature is opt-in through a new config block, so a config without it behaves exactly as before (the #38 pattern). This repository's `sdlc.config.yaml` is not changed in this task: `kit_ref` v0.5.1 would reject a new key.
+- Owner, 2026-12-07: without an issue, `task pull` takes the Ready task whose plan was approved first; a named issue overrides. No priority field.
+- Shown to the owner on 2026-12-07 as my proposals, not objected to: opt-in through a config block (`flow`); Ready only by the approval of the plan, types without `planning` work as today; the pull is a hard gate in the state machine; the agent that got the approval pulls at once and stops when refused; the In progress limit counts only work past planning; a full In review or Awaiting deployment column also stops pulls; a check after the write puts the later of two racing pulls back.
+- Mine, in the design, for the owner to check: the label `sdlc:backlog` so that the prompt hook's scan does not grow with the backlog; `reconcile` treats Backlog tasks like any open task; a task whose final PR merged holds no In progress slot; `task set-type` on a Ready task gives In progress; a phase cannot be restarted on a Ready task; `Backlog` is a wanted board option only with `flow`, and is mapped whenever the board has it; no override for a full column and no command to give a pulled task back.
+- This repository's `sdlc.config.yaml` is not changed in this task: `kit_ref` v0.5.1 would reject a new key.
 
 ## Files
 
-- Spec: not written yet (`docs/superpowers/specs/2026-12-07-backlog-ready-pull-design.md`).
+- Spec: `docs/superpowers/specs/2026-12-07-backlog-ready-pull-design.md`.
 
 ## Done
 
@@ -42,7 +44,10 @@ Make Kanban's commitment point real. A task can be filed to a backlog without st
   - `task pull` must not be queueable (a replayed pull would be wrong). `approve` is queueable and `reconcile` applies old approvals, so a late approval moves a task to Ready without any limit check, which is fine: Ready has no limit.
   - Tests that pin today's shape: the Status option list (`tests/github/board.test.ts:166`), the command coverage of the templates and the README, six golden instruction sets.
 
+- Design written (`636d353`). Builder check by `sdlc-architect`: no statement contradicted by the code; four questions, all settled in the design as my calls (what `reconcile` does for a Backlog task, the `/ran` wait and the limit, `set-type`, a restarted phase on a Ready task), and the scan filters labels in code, not through the search index.
+- Design published for approval (brainstorming, revision 1).
+
 ## Next
 
-- Put the open question (how `task pull` picks the next task) and my proposals to the owner.
-- Then: design doc, builder check, publish with `--needs-approval`.
+- Wait for the owner's approval of the design.
+- Then: planning (`superpowers:writing-plans`), publish the plan with `--needs-approval`.

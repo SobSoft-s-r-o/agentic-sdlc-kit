@@ -100,6 +100,7 @@ New event `task_pulled`, with an optional agent name. Rules, for a type with a c
 - **`stage_approved`** for the phase `planning`, on a task that was not pulled: status `ready`, waiting on `none`. Any other approval is as today.
 - **`task_pulled`**: needs status `ready`, or the transitional case below. Sets `pulledAt`, starts the phase that follows `planning` in the type, status `in_progress`, waiting on the agent, and the agent name when one is given.
 - **The gate.** `phase_started` into a phase after `planning`, from `planning` or an earlier phase, is refused on a task that was not pulled. So is `review_handoff` from `planning` or an earlier phase. The message names `sdlc task pull <issue>`.
+- **`phase_started` on a Ready task** is refused for every phase, `planning` included: a task leaves Ready by a pull or by a new revision of its plan, never by restarting a phase.
 - **`stage_published`** on a Ready task takes it out of Ready: with `--needs-approval` it is Paused and waits on the owner, as today; without it the task is In progress in its phase again. The new revision has dropped the approval, so a Ready task always has an approved plan.
 - **`checkpoint`** on a Backlog or Ready task records the steps and the agent text. A `--status` or `--waiting-on` there is refused. This holds for every type.
 - **`stage_published`, `review_handoff` and `evidence_added`** on a Backlog task are refused: start a phase first. This holds for every type.
@@ -110,6 +111,8 @@ New event `task_pulled`, with an optional agent name. Rules, for a type with a c
 
 **`flow` turned off again.** No type has a commitment point, so the gate is gone and `stage start` moves a Ready task on as it moves any task. Backlog tasks still start with `stage start`.
 
+**`sdlc task set-type`.** It writes the state without the state machine, so it gets its own rule: a Ready task whose type is changed goes back to In progress, waiting on the agent, because the change resets the phase and preparation starts again under the new type. A Backlog task stays in Backlog. A type change can still carry a task past the gate (to a type without a commitment point, on through its phases, and back). That is accepted: a weakening type change needs the owner's approval in enforce mode, and such a task is past `planning`, so the limit counts it.
+
 ### `sdlc task new --backlog`
 
 Creates the issue and the board item as today, with status `backlog`, the type's first phase, waiting on `none`, and the extra label `sdlc:backlog`. It also works with `--issue <n>` (adoption). It is refused without a `flow` block, because the board has no Backlog option then; the message says to add the block and run `sdlc board ensure`. It is not queued when GitHub is unreachable, like `task new`.
@@ -118,9 +121,9 @@ Creates the issue and the board item as today, with status `backlog`, the type's
 
 1. Refused without a `flow` block.
 2. Reads every open task with one scan.
-3. The task: the named issue, which must be Ready (or the transitional case above). Without an issue, the Ready task with the oldest plan approval; the lower issue number wins a tie. When nothing is Ready it prints `No task is Ready.` and exits 0.
+3. The task: the named issue, which must be Ready (or the transitional case above) and of a type with a commitment point. Without an issue, the Ready task of such a type with the oldest plan approval; the lower issue number wins a tie. When nothing is Ready it prints `No task is Ready.` and exits 0.
 4. Limits, each only when configured. The pull is refused when the count has reached the limit:
-   - **In progress**: tasks of a type with a commitment point whose status is `in_progress`, `blocked` or `paused` and whose phase is after `planning`. Preparation does not count. A blocked task counts: it still holds a slot.
+   - **In progress**: tasks of a type with a commitment point whose status is `in_progress`, `blocked` or `paused`, whose phase is after `planning`, and whose final PR has not merged (`finalMergedAt` is not set). Preparation does not count. A blocked task counts: it still holds a slot. A `production-data` task that waits for the owner's `/ran` after its merge does not: the agent has nothing left to do on it.
    - **In review**: tasks with status `in_review`, of any type.
    - **Awaiting deployment**: tasks with status `awaiting_deployment`.
    The refusal names each full column, its count and limit, and the tasks in it, and exits 1:
@@ -156,8 +159,9 @@ A Backlog task carries the label `sdlc:backlog`. The task state stays the truth;
 
 - Set when the task is created in Backlog; removed by the command that takes the task out of Backlog, in its sync step. `reconcile` repairs it from the state in both directions.
 - The prompt hook's scan for tasks that wait for a decision leaves labelled issues out. A Backlog task never waits for a decision, so the hook's cost does not grow with the backlog.
-- `task pull` and `sdlc status` read everything: they need the true counts and the list.
-- A sweep by `reconcile` does no per-task calls for a Backlog task (no PR search, no approval scan, no board sync). `sdlc reconcile --issue <n>` still syncs one, which is what a failed sync after `task new --backlog` tells the owner to run.
+- The scan leaves them out in code: the issue listing also returns each issue's labels, and labelled issues are dropped before their comments are read. It does not use a search qualifier, because the search index can lag and a task that has just paused for an approval must not be missed.
+- `task pull`, `sdlc status` and `reconcile` read everything: they need the true counts, the list, and the facts.
+- `reconcile` treats a Backlog task like any open task (an owner's `/cancel` comment, an issue closed by hand, a merged PR, the board sync), so the hint after a failed sync stays true. The sweep gets longer with the backlog, about three calls per task; it runs in the background and has no deadline to miss. The guide says so.
 
 A label that stays on a started task by mistake hides that task from the off-branch approval reminder until `reconcile` repairs it. On the task's own branch the hook reads the task directly and is not affected.
 
@@ -195,7 +199,8 @@ Work in progress
 
 - Names inside the code, and how `commitment` gets onto the resolved type without changing the shared built-in definitions.
 - The exact wording of messages not quoted above.
-- How the scan leaves labelled issues out (a search qualifier or a second label filter), and how `reconcile` reads labels for the repair.
+- The name of the scan option that leaves labelled issues out.
+- How the field cache learns the Backlog option id when `flow` is off and the board has the option.
 - Whether writing the earlier state back in step 6 reuses `writeState` directly or goes through an event; the result must be the state read in step 2.
 - Colour of the new board option and label.
 
@@ -206,7 +211,9 @@ Work in progress
 - `task pull`: the order with two Ready tasks, a named issue, nothing Ready, each limit refusing on its own, the transitional case, and the race (a concurrent pull appears between the write and the second scan: the later one is put back, the earlier one stays).
 - Without `flow`: the wanted Status options are the list pinned today (`tests/github/board.test.ts`), the six existing golden sets are unchanged, `task new --backlog` and `task pull` are refused, an approval of a plan gives In progress as today.
 - Board: `Backlog` is wanted with `flow`; a board that has it is mapped without `flow`.
-- Reconcile: a sweep makes no per-task call for a Backlog task; the label is repaired in both directions.
-- The prompt hook's scan does not read labelled issues.
+- Reconcile: the label is repaired in both directions; an owner's `/cancel` comment on a Backlog task is applied.
+- The prompt hook's scan does not read the comments of labelled issues.
+- The In progress count leaves out a task whose final PR has merged.
+- `task set-type` on a Ready task gives In progress; a restarted phase on a Ready task is refused.
 - The templates' command check and the README command check pass with `task pull` and `--backlog` registered.
 - The quality gate of this repository: `npm run typecheck`, `npm test`, `npm run build`.
