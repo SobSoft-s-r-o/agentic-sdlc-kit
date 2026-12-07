@@ -353,3 +353,7 @@ const readyFeature = (): TaskState =>
   - `CHANGELOG.md`, under Unreleased, Added: the `flow` block, `task new --backlog`, `task pull`, the limits in `sdlc status`; Changed: `sdlc status --json` has `byStatus.backlog`.
 - [ ] **Step 5: Run the whole gate.** `npm run typecheck && npm test && npm run build`. Expected: PASS.
 - [ ] **Step 6: Commit.** `docs: instructions, skills and guide for backlog, Ready and pull (#40)`
+
+## Corrections made during execution
+
+- **Task 2, `stage_published` on a Ready task** (found by the task review, ruled by the controller): Step 3 said a publish without `needsApproval` gives `in_progress` for any phase. Only a publish of `planning` does; a publish of another phase without `needsApproval` leaves the task Ready. With `needsApproval` every publish gives `paused`, as before. The first wording let a non-plan publish lift the edit guard without a pull. Commit `0ba45ca`; the spec's sentence is corrected to match.
