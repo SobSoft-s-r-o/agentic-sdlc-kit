@@ -296,8 +296,10 @@ describe('taskPull', () => {
     /**
      * Makes the second scan find #2 pulled at `pulledAt`: another agent's pull landed between this
      * pull's write and its second scan. Returns what the first scan read for #1 and the scan spy.
+     * `afterRace` runs once the other pull is written, before the second scan returns: the place to
+     * arm a failure for the write-back, which is the next write of #1.
      */
-    function racer(h: Harness, pulledAt: string) {
+    function racer(h: Harness, pulledAt: string, afterRace: () => void = () => {}) {
       const real = h.tracker.scanTasks.bind(h.tracker);
       const read: { first?: TaskState } = {};
       let calls = 0;
@@ -312,6 +314,7 @@ describe('taskPull', () => {
             waitingOn: 'agent',
             pulledAt,
           });
+          afterRace();
         }
         const scanned = await real(options);
         if (calls === 1) read.first = scanned.tracked.find(task => task.issue === 1)?.state;
@@ -354,6 +357,47 @@ describe('taskPull', () => {
       await expect(taskPull(h.ctx, { issue: 2 })).rejects.toThrow(
         'Not pulled: another pull took the last In progress slot (2 of 2); #2 is Ready again.',
       );
+    });
+
+    it('says the pull stands when the write-back fails: the task is still pulled and In progress is over its limit', async () => {
+      const h = setup(flowCfg({ inProgress: 1 }));
+      await readyTask(h);
+      await readyTask(h);
+      // The state comment of #1 is edited after the second scan read it, so the write-back is refused.
+      racer(h, EARLIER, () => h.tracker.concurrentWriteBeforeNextWriteState(1));
+
+      await expect(taskPull(h.ctx, { issue: 1 })).rejects.toThrow(
+        new Error(
+          '#1 stays pulled although another pull took the last In progress slot (1 of 1): it could not be put back to Ready ' +
+            '(writeState failed for #1: state of #1 changed since it was read; re-run). ' +
+            'In progress is over its limit; tell the owner.',
+        ),
+      );
+
+      const state = await stateOf(h.tracker, 1);
+      expect(state).toMatchObject({ status: 'in_progress', phase: 'implementation' });
+      expect(state.pulledAt).toBeDefined();
+      expect(h.tracker.fields.get(1)).toMatchObject({ status: 'In progress' });
+    });
+
+    it('says the board was not updated when the sync after the write-back fails: the task is Ready again', async () => {
+      const h = setup(flowCfg({ inProgress: 1 }));
+      await readyTask(h);
+      await readyTask(h);
+      const { read } = racer(h, EARLIER, () => h.tracker.failNext('syncFields'));
+
+      await expect(taskPull(h.ctx, { issue: 1 })).rejects.toThrow(
+        new Error(
+          'Not pulled: another pull took the last In progress slot (1 of 1); #1 is Ready again. ' +
+            'The board was not updated (syncFields failed for #1: FakeTracker.syncFields failed (injected by failNext) ' +
+            '(the state of #1 is saved; run "sdlc reconcile" to finish syncing)); run "sdlc reconcile".',
+        ),
+      );
+
+      expect(await stateOf(h.tracker, 1)).toEqual(read.first);
+      expect(await stateOf(h.tracker, 1)).toMatchObject({ status: 'ready', waitingOn: 'none' });
+      // The board still shows the pull: the failed step is the one that would have corrected it.
+      expect(h.tracker.fields.get(1)).toMatchObject({ status: 'In progress' });
     });
 
     it('keeps the pull when it was first', async () => {

@@ -10,6 +10,7 @@ import { ConfigError } from '../core/taskTypes.js';
 import { BACKLOG_LABEL, NoStateCommentError, type TrackedTask } from '../tracker/types.js';
 import { findComment } from './approve.js';
 import {
+  CommandError,
   commit,
   commitLoaded,
   describeState,
@@ -337,10 +338,25 @@ export async function taskPull(ctx: CommandContext, input: { issue?: number; age
   }
   const written = again.find(task => task.issue === chosen.issue);
   if (written === undefined || !pullLosers(again, types, limit).includes(chosen.issue)) return pulled;
-  await saveAndSync(ctx, chosen.issue, chosen.state, type, chosen.issueOpen, { expected: expectedOf(written) });
-  throw new Error(
-    `Not pulled: another pull took the last ${WIP_COLUMN_LABELS.inProgress} slot (${limit} of ${limit}); #${chosen.issue} is Ready again.`,
-  );
+  const lost = `another pull took the last ${WIP_COLUMN_LABELS.inProgress} slot (${limit} of ${limit})`;
+  try {
+    await saveAndSync(ctx, chosen.issue, chosen.state, type, chosen.issueOpen, { expected: expectedOf(written) });
+  } catch (error) {
+    if (!(error instanceof CommandError)) throw error;
+    // The write-back is the one step that says whether the pull stands; a later step only leaves the board behind.
+    if (error.step === 'writeState') {
+      throw new Error(
+        `#${chosen.issue} stays pulled although ${lost}: it could not be put back to Ready (${reasonOf(error)}). ` +
+          `${WIP_COLUMN_LABELS.inProgress} is over its limit; tell the owner.`,
+        { cause: error },
+      );
+    }
+    throw new Error(
+      `Not pulled: ${lost}; #${chosen.issue} is Ready again. The board was not updated (${reasonOf(error)}); run "sdlc reconcile".`,
+      { cause: error },
+    );
+  }
+  throw new Error(`Not pulled: ${lost}; #${chosen.issue} is Ready again.`);
 }
 
 /** `Pulled #12: In progress, Implementation`, or that nothing is Ready. */
