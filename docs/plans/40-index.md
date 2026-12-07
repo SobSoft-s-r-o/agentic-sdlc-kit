@@ -32,8 +32,17 @@ Make Kanban's commitment point real. A task can be filed to a backlog without st
 - Task #40 (feature), worktree `.worktrees/40-backlog-ready-and-pull-one-commitment`, brainstorming started.
 - Recon of the core read by me: `src/core/types.ts`, `projection.ts`, `stateMachine.ts`, `edits.ts`, `src/commands/task.ts`, `src/engine/status.ts`, `src/config/schema.ts`.
 
+- Recon by a scout (2026-12-07), the facts the design must respect:
+  - The board's Status options come from `STATUS_LABELS` (`src/github/board.ts:103`). A status added there without a condition breaks `syncFields`, `reconcile` and `doctor` on every existing board until `sdlc board ensure` runs. `Backlog` must be a desired option only when the feature is on. `ensureBoard` only appends options, so the new column lands after Done.
+  - Every approval goes through `approvalEvent` and `applyEvent` case `stage_approved` (`sdlc approve`, the prompt hook, `reconcile`). `applyEvent` gets no config. "Plan approval" means `event.phase === 'planning'`; `analysis`, `spike` and `artifact` have no planning phase.
+  - Nothing gates work on a task today: `stage start` works from any status, `worktree start` checks nothing, the edit guard reads only the phase and the plan approval. A pull that nothing enforces is only a note.
+  - The current task is the branch name (`task/<n>-`); there is no claim or lock across tasks. Two pulls of different issues do not collide on `writeState`, so a limit counted from a scan can be overshot.
+  - `scanTasks` is the only bulk read: one comments call per open issue. Every open task also costs about three calls in each `reconcile` run, and the prompt hook scans on every prompt off a task branch under a 6 s deadline. A large backlog makes all of that slower.
+  - An older kit crashes on a status it does not know (`findOption` on `undefined`) and refuses an unknown config key: turning the feature on needs the new kit everywhere, including the reconcile workflow.
+  - `task pull` must not be queueable (a replayed pull would be wrong). `approve` is queueable and `reconcile` applies old approvals, so a late approval moves a task to Ready without any limit check, which is fine: Ready has no limit.
+  - Tests that pin today's shape: the Status option list (`tests/github/board.test.ts:166`), the command coverage of the templates and the README, six golden instruction sets.
+
 ## Next
 
-- Recon of the board provisioning, the approval paths, the hooks, reconcile and worktrees (scout, running).
-- Put the approaches and the open questions to the owner.
+- Put the open question (how `task pull` picks the next task) and my proposals to the owner.
 - Then: design doc, builder check, publish with `--needs-approval`.
