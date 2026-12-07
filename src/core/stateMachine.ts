@@ -256,8 +256,8 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       if (event.needsApproval) {
         next.status = 'paused';
         next.waitingOn = 'owner';
-      } else if (state.status === 'ready') {
-        // New work on a Ready task takes it out of Ready: it must be approved again to get back.
+      } else if (state.status === 'ready' && event.phase === 'planning') {
+        // A new plan revision dropped the plan's approval, so the task is no longer Ready. Another phase leaves it Ready.
         next.status = 'in_progress';
         next.waitingOn = 'agent';
       }

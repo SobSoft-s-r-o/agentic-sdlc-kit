@@ -1659,6 +1659,18 @@ describe('the commitment point', () => {
     expect(next.stages.planning?.approval).toBeUndefined();
   });
 
+  it('leaves a Ready task Ready when another phase is published without approval', () => {
+    const next = applyEvent(
+      readyFeature(),
+      { kind: 'stage_published', phase: 'brainstorming', needsApproval: false },
+      withCommitment,
+      ts(30),
+    );
+    expect(next.status).toBe('ready');
+    expect(next.waitingOn).toBe('none');
+    expect(next.stages.planning?.approval).toBeDefined();
+  });
+
   it.each(['planning', 'implementation'] as const)('refuses to start %s on a Ready task', phase => {
     expect(() => applyEvent(readyFeature(), { kind: 'phase_started', phase }, withCommitment, ts(50))).toThrow(
       '#7 is Ready: pull it with "sdlc task pull 7", or publish its plan again',
