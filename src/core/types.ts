@@ -132,6 +132,7 @@ export type GapRule =
   | 'no-task'
   | 'plan-not-approved'
   | 'task-done'
+  | 'task-not-started'
   | 'protected-path'
   | 'subagent-role'
   | 'subagent-tier'
@@ -183,6 +184,8 @@ export interface TaskState {
   finalMergedAt?: string;
   /** When the task was last reopened; owner actions that end the task must be newer. */
   reopenedAt?: string;
+  /** When the task was pulled past the commitment point; cleared by `reopened`. Absent in state written before it existed. */
+  pulledAt?: string;
   deliveredBy?: string[];
   /** Weakening type changes and their approvals; absent in state written before it existed. */
   typeChanges?: TypeChange[];
@@ -212,6 +215,7 @@ export type TaskEvent =
   | { kind: 'confirmed_ran'; approval: Approval }
   | { kind: 'cancelled'; reason: string; approval: Approval }
   | { kind: 'reopened' }
+  | { kind: 'task_pulled'; agent?: string }
   | { kind: 'gap_recorded'; gaps: Gap[] }
   | { kind: 'gate_recorded'; record: Omit<GateRecord, 'at'> }
   | {
