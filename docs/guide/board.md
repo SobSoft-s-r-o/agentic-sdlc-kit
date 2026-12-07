@@ -116,7 +116,7 @@ Work in progress
   Awaiting deployment: 4 of 12
 ```
 
-The block lists only the columns that have a limit, and appears as soon as one limit is set, also when no task is tracked. A column at its limit reads `full`, and one over it reads `over the limit` (`4 of 3, over the limit`). The In progress group counts every task with that status, preparation included. Its limit counts only work past planning: a task that was pulled, or started before `flow` was turned on, that is In progress, Blocked or Paused and whose final PR is not merged. In review and Awaiting deployment count every task with that status. Without a limit the Ready group is still in pull order, but its heading stays `Ready (2)` and there is no block.
+The block lists only the columns that have a limit, and appears as soon as one limit is set, also when no task is tracked. A column at its limit reads `full`, and one over it reads `over the limit` (`4 of 3, over the limit`). The In progress group counts every task with that status, preparation included. Its limit counts only work past planning: a task that was pulled (it keeps its slot if its type is changed later), or that was already past planning when `flow` was turned on, that is In progress, Blocked or Paused and whose final PR is not merged. In review and Awaiting deployment count every task with that status. Without a limit the Ready group is still in pull order, but its heading stays `Ready (2)` and there is no block.
 
 `sdlc status --json` has `byStatus.backlog`, and with a limit a `wip` list: the column, its count, its limit and its tasks.
 

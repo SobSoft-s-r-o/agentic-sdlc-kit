@@ -27,17 +27,19 @@ export interface WipCount {
 }
 
 /**
- * Whether the task holds a slot of the In progress limit: its type has a commitment point, it is in
- * progress, blocked or paused, it was pulled or is already past the commitment point (work that began
- * before `flow` was turned on), and its final PR has not merged. A merged task that waits for the
- * owner leaves nothing for the agent to do, and preparation (a task before the commitment point that
- * was not pulled) is not counted. False when the type is unknown.
+ * Whether the task holds a slot of the In progress limit: it is in progress, blocked or paused, its
+ * final PR has not merged, and it was pulled (it keeps its slot whatever its type is now, so a type
+ * change cannot free it while the work goes on) or its type has a commitment point and it is already
+ * past it (work that began before `flow` was turned on). A merged task that waits for the owner
+ * leaves nothing for the agent to do, and preparation (a task before the commitment point that was
+ * not pulled) is not counted. False when the type is unknown.
  */
 export function holdsSlot(state: TaskState, type: TaskTypeDef | undefined): boolean {
-  if (type?.commitment !== true) return false;
+  if (type === undefined) return false;
   if (state.status !== 'in_progress' && state.status !== 'blocked' && state.status !== 'paused') return false;
   if (state.finalMergedAt !== undefined) return false;
-  return state.pulledAt !== undefined || !beforeCommitment(state, type);
+  if (state.pulledAt !== undefined) return true;
+  return type.commitment === true && !beforeCommitment(state, type);
 }
 
 /**

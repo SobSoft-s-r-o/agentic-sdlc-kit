@@ -125,6 +125,40 @@ describe('holdsSlot', () => {
   it('is false for a type it does not know', () => {
     expect(holdsSlot(pulled(30, 10), undefined)).toBe(false);
   });
+
+  describe('a task whose type was changed to one without a commitment point', () => {
+    const analysis = typeDef('analysis');
+    /** What `sdlc task set-type` leaves of a pulled task moved to `analysis`: the new type's first phase, `pulledAt` kept. */
+    const moved = (state: TaskState): TaskState => ({ ...state, type: 'analysis', phase: 'intake' });
+
+    it('keeps its slot when it was pulled, in progress, blocked or paused', () => {
+      const task = moved(pulled(30, 10));
+      expect(analysis.commitment).toBe(false);
+      expect(task.pulledAt).toBeDefined();
+      expect(holdsSlot(task, analysis)).toBe(true);
+      expect(holdsSlot({ ...task, status: 'blocked' }, analysis)).toBe(true);
+      expect(holdsSlot({ ...task, status: 'paused' }, analysis)).toBe(true);
+    });
+
+    it('gives the slot up under the same conditions as any holder: In review, awaiting deployment, done, Ready, merged', () => {
+      const task = moved(pulled(30, 10));
+      for (const status of ['in_review', 'awaiting_deployment', 'done', 'ready', 'backlog'] as const) {
+        expect(holdsSlot({ ...task, status }, analysis), status).toBe(false);
+      }
+      expect(holdsSlot({ ...task, finalMergedAt: ts(20) }, analysis)).toBe(false);
+    });
+
+    it('holds none when it was not pulled, whatever phase it was in', () => {
+      const started = { ...inFlight(36), type: 'analysis', phase: 'analysis' as const };
+      expect(started.pulledAt).toBeUndefined();
+      expect(holdsSlot(started, analysis)).toBe(false);
+      expect(holdsSlot({ ...started, phase: 'intake' }, analysis)).toBe(false);
+    });
+
+    it('holds none when its type is unknown, although it was pulled', () => {
+      expect(holdsSlot(moved(pulled(30, 10)), undefined)).toBe(false);
+    });
+  });
 });
 
 describe('wipCounts', () => {
@@ -155,6 +189,16 @@ describe('wipCounts', () => {
       { column: 'inReview', count: 2, limit: 2, issues: [5, 7] },
       { column: 'awaitingDeployment', count: 1, limit: 1, issues: [6] },
     ]);
+  });
+
+  it('counts a pulled task of a type without a commitment point in In progress, and not one that was not pulled', () => {
+    const analysis = typeDef('analysis');
+    const moved = { ...pulled(8, 10), type: 'analysis', phase: 'intake' as const };
+    const started = { ...inFlight(9), type: 'analysis', phase: 'analysis' as const };
+
+    const counts = wipCounts([item(started), item(moved)], types(analysis, typeDef('feature')), { wip: { inProgress: 1 } });
+
+    expect(counts[0]).toEqual({ column: 'inProgress', count: 1, limit: 1, issues: [8] });
   });
 
   it('leaves a task of an unknown type out of In progress, and a Ready or backlog task', () => {

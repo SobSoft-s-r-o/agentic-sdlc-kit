@@ -236,6 +236,18 @@ describe('taskPull', () => {
       await expect(taskPull(h.ctx, {})).rejects.toThrow('Not pulled: In progress is full (2 of 2): #1, #2.');
     });
 
+    it('count a pulled task whose type was changed to one without a commitment point: it keeps its slot', async () => {
+      const h = setup(flowCfg({ inProgress: 1 }));
+      seed(h, 1, { type: 'analysis', phase: 'intake' });
+      const ready = await readyTask(h);
+      const writes = h.tracker.writes;
+
+      await expect(taskPull(h.ctx, {})).rejects.toThrow(new Error('Not pulled: In progress is full (1 of 1): #1.'));
+
+      expect(await stateOf(h.tracker, ready)).toMatchObject({ status: 'ready' });
+      expect(h.tracker.writes).toBe(writes);
+    });
+
     it('do not count preparation: a task in planning that was not pulled holds no slot', async () => {
       const h = setup(flowCfg({ inProgress: 1 }));
       await publishedPlan(h);

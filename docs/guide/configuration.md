@@ -144,7 +144,7 @@ flow:
 - `flow` turns the feature on. `flow: {}` turns it on with no limit at all.
 - `wip` and each of its three keys are optional. A key you leave out is no limit for that column. A limit is a whole number of at least 1. A bare `flow:` or `wip:` with nothing after it is a config error, because YAML reads it as null: write `flow: {}`. Any other key under `flow` or `wip` is a config error too.
 - A task type has a commitment point when `flow` is set and the type has a `planning` phase. That is `feature`, `bugfix`, `tooling` and `production-data`, and a custom type with a `planning` phase. `analysis`, `spike` and `artifact` have no plan to approve and work as before.
-- `in_progress` limits the work past planning: tasks of a type with a commitment point that were pulled, or were started before `flow` was turned on, and that are In progress, Blocked or Paused until their final PR is merged. Design and plan do not count. `in_review` limits the tasks In review, and `awaiting_deployment` the tasks Awaiting deployment, of any type.
+- `in_progress` limits the work past planning: tasks that were pulled (a task keeps its slot if its type is changed later), or that were already past planning when `flow` was turned on (tasks of a type with a commitment point), and that are In progress, Blocked or Paused until their final PR is merged. Design and plan do not count. `in_review` limits the tasks In review, and `awaiting_deployment` the tasks Awaiting deployment, of any type.
 - A pull is refused while any column that has a limit has reached it. The message names the column, its count, its limit and its tasks. There is no override: to pull anyway, raise the limit.
 
 `sdlc status` shows each limit with its count (see [The board](board.md#sdlc-status)).
