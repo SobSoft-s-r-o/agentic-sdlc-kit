@@ -310,7 +310,7 @@ const RawConfigSchema = z
         }
         scopeNames.add(scope.name);
         checkGlobs(scope.paths, ['quality', 'scopes', i, 'paths']);
-        for (const level of GATE_LEVELS) checkChanged(scope[level],['quality', 'scopes', i, level]);
+        for (const level of GATE_LEVELS) checkChanged(scope[level], ['quality', 'scopes', i, level]);
       });
 
       // Any change that is not skipped can need the full gate (a file in no scope, `full_when`, a scope

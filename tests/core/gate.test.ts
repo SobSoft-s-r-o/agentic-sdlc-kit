@@ -497,6 +497,7 @@ describe('changedInHereDocument', () => {
     ['lint {changed}'],
     ['tool {changed} <<EOF\nbody\nEOF'],
     ['cat <<< {changed}'],
+    ['cat <<< x\nlint {changed}'],
     ['echo "a << b"\nlint {changed}'],
     ["echo 'a << b'\nlint {changed}"],
     ['echo a \\<< b\nlint {changed}'],
