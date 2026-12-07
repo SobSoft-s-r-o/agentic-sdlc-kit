@@ -8,6 +8,7 @@ import type { BoardFields } from '../../src/core/projection.js';
 import { ACTIONS_BOT, trustedLogins } from '../../src/core/trust.js';
 import type { TaskState } from '../../src/core/types.js';
 import {
+  backlogLabelIn,
   NoStateCommentError,
   StateChangedError,
   type DeploymentInfo,
@@ -214,7 +215,8 @@ export class FakeTracker implements Tracker {
   /**
    * Both lists from one call, as the real tracker reads them from one scan. With `closedSince`,
    * every open issue and the closed ones updated on or after that date (an issue with no
-   * `updatedAt` counts as updated just now).
+   * `updatedAt` counts as updated just now). With `skipBacklog`, the issues labelled
+   * `sdlc:backlog` (in any letter case) are left out of both lists.
    */
   async scanTasks(opts: ScanOptions = {}): Promise<TaskScan> {
     this.begin('scanTasks');
@@ -408,6 +410,7 @@ export class FakeTracker implements Tracker {
     if (Number.isNaN(since)) throw new Error(`FakeTracker: invalid closedSince "${opts.closedSince}"`);
     return this.issues
       .filter(issue => issue.open || issue.updatedAt === undefined || Date.parse(issue.updatedAt) >= since)
+      .filter(issue => !opts.skipBacklog || backlogLabelIn(issue.labels) === undefined)
       .sort((a, b) => a.number - b.number);
   }
 
@@ -504,6 +507,7 @@ export class FakeTracker implements Tracker {
       stateCommentId: stateComment.id,
       stateCommentUpdatedAt: stateComment.updatedAt,
       stateCommentBody: stateComment.body,
+      labels: [...issue.labels],
     };
   }
 }

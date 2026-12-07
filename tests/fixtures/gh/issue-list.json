@@ -3,30 +3,76 @@
     "number": 16,
     "title": "Spoofed state",
     "state": "OPEN",
-    "stateReason": ""
+    "stateReason": "",
+    "labels": [
+      {
+        "id": "LA_sdlc_task",
+        "name": "sdlc:task",
+        "description": "",
+        "color": "ededed"
+      }
+    ]
   },
   {
     "number": 15,
     "title": "Corrupt state comment",
     "state": "OPEN",
-    "stateReason": ""
+    "stateReason": "",
+    "labels": [
+      {
+        "id": "LA_sdlc_task",
+        "name": "sdlc:task",
+        "description": "",
+        "color": "ededed"
+      }
+    ]
   },
   {
     "number": 14,
     "title": "Labelled by hand",
     "state": "OPEN",
-    "stateReason": ""
+    "stateReason": "",
+    "labels": [
+      {
+        "id": "LA_sdlc_task",
+        "name": "sdlc:task",
+        "description": "",
+        "color": "ededed"
+      }
+    ]
   },
   {
     "number": 13,
     "title": "Fix rounding in invoice totals",
     "state": "CLOSED",
-    "stateReason": "COMPLETED"
+    "stateReason": "COMPLETED",
+    "labels": [
+      {
+        "id": "LA_sdlc_task",
+        "name": "sdlc:task",
+        "description": "",
+        "color": "ededed"
+      }
+    ]
   },
   {
     "number": 12,
     "title": "Add CSV export to the orders page",
     "state": "OPEN",
-    "stateReason": ""
+    "stateReason": "",
+    "labels": [
+      {
+        "id": "LA_sdlc_task",
+        "name": "sdlc:task",
+        "description": "",
+        "color": "ededed"
+      },
+      {
+        "id": "LA_type_feature",
+        "name": "type:feature",
+        "description": "",
+        "color": "ededed"
+      }
+    ]
   }
 ]

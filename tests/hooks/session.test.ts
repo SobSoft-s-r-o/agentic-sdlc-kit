@@ -45,6 +45,7 @@ const task = (overrides: Partial<TrackedTask> = {}): TrackedTask => ({
   stateCommentId: '1',
   stateCommentUpdatedAt: '2026-06-01T00:00:00.000Z',
   stateCommentBody: '<!-- sdlc:state -->',
+  labels: ['sdlc:task'],
   ...overrides,
 });
 

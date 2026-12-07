@@ -126,7 +126,8 @@ function runTracker(inner: Tracker, dryRun: boolean): Tracker {
     listReleases: limit => once(`releases:${limit}`, () => inner.listReleases(limit)),
     isAncestor: (ancestor, descendant) =>
       once(`ancestor:${ancestor}>${descendant}`, () => inner.isAncestor(ancestor, descendant)),
-    scanTasks: opts => once(`scan:${opts?.closedSince ?? 'all'}`, () => inner.scanTasks(opts)),
+    scanTasks: opts =>
+      once(`scan:${opts?.closedSince ?? 'all'}${opts?.skipBacklog ? ':skipBacklog' : ''}`, () => inner.scanTasks(opts)),
     listTrackedTasks: () => once('scan:all', () => inner.scanTasks()).then(scan => scan.tracked),
     listUntracked: () => once('scan:all', () => inner.scanTasks()).then(scan => scan.untracked),
     getTask: issue => inner.getTask(issue),
