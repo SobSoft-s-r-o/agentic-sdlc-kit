@@ -40,6 +40,7 @@ export interface StatusReport {
 }
 
 const STATUS_ORDER: readonly Status[] = [
+  'backlog',
   'ready',
   'in_progress',
   'blocked',

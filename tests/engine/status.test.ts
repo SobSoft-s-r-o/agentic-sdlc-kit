@@ -70,6 +70,27 @@ describe('statusReport', () => {
     expect(report.waitingOnOwner).toEqual([]);
   });
 
+  it('lists the backlog first and groups a task waiting in it', async () => {
+    const h = setup();
+    h.tracker.seedTask(task(1, 'feature', { status: 'backlog', phase: 'intake', waitingOn: 'none' }));
+    h.tracker.seedTask(task(2, 'feature', { status: 'in_progress', phase: 'implementation' }));
+
+    const report = await statusReport(h.ctx, { staleDays: 7 });
+
+    expect(Object.keys(report.byStatus)).toEqual([
+      'backlog',
+      'ready',
+      'in_progress',
+      'blocked',
+      'paused',
+      'in_review',
+      'awaiting_deployment',
+      'done',
+    ]);
+    expect(issues(report.byStatus.backlog)).toEqual([1]);
+    expect(issues(report.byStatus.in_progress)).toEqual([2]);
+  });
+
   it('summarises each task with its status, phase, type, pending targets and whole-day age', async () => {
     const h = setup();
     h.tracker.seedTask(awaiting(2, ago(10, 5), { targets: ['web', 'api'], pendingTargets: ['web', 'api'] }), {
@@ -211,6 +232,7 @@ describe('statusReport', () => {
     const report = await statusReport(h.ctx, { staleDays: 7 });
 
     expect(Object.values(report.byStatus).flat()).toEqual([]);
+    expect(report.byStatus.backlog).toEqual([]);
     expect(report).toMatchObject({
       waitingOnOwner: [],
       staleAwaitingDeployment: [],

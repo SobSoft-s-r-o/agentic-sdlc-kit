@@ -122,6 +122,20 @@ describe('sdlc status', () => {
     expect(process.exitCode).toBe(exitCode);
   });
 
+  it('prints a task waiting in the backlog under Backlog, and keeps the empty group out', async () => {
+    const h = setup();
+    h.tracker.seedTask(task(4, { status: 'backlog', phase: 'intake', waitingOn: 'none', updatedAt: ago(3) }), {
+      title: 'Maybe later',
+    });
+
+    await run(h);
+
+    const text = h.out[0] as string;
+    expect(text).toContain('Backlog (1)');
+    expect(text).toContain('#4 Maybe later');
+    expect(text).not.toContain('Ready (');
+  });
+
   it('prints a short line for an empty repository and leaves out every attention section', async () => {
     const h = setup();
 

@@ -12,6 +12,7 @@ export type Phase =
   | 'delivery';
 
 export type Status =
+  | 'backlog'
   | 'ready'
   | 'in_progress'
   | 'blocked'
@@ -38,6 +39,13 @@ export interface TaskTypeDef {
   endsOn: EndsOn;
   requiresBeforeReview: EvidenceKind[];
   targetsRequired: boolean;
+  /** The type has a commitment point: `flow` is configured and the type has a `planning` phase. Set by `typeRegistry` only. */
+  commitment?: boolean;
+}
+
+/** Work-in-progress limits; a missing key is no limit. */
+export interface FlowConfig {
+  wip: { inProgress?: number; inReview?: number; awaitingDeployment?: number };
 }
 
 /** How far a test run goes: unit tests, then integration tests, then end-to-end tests. */

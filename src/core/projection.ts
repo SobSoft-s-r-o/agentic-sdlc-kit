@@ -15,6 +15,7 @@ export interface BoardFields {
 }
 
 export const STATUS_LABELS: Record<Status, string> = {
+  backlog: 'Backlog',
   ready: 'Ready',
   in_progress: 'In progress',
   blocked: 'Blocked',

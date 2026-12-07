@@ -12,7 +12,7 @@ import {
   targetByName,
   typeRegistry,
 } from '../../src/config/schema.js';
-import { ConfigError } from '../../src/core/taskTypes.js';
+import { BUILTIN_TYPES, ConfigError } from '../../src/core/taskTypes.js';
 
 const PACKAGE_VERSION = (
   JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../package.json'), 'utf8')) as {
@@ -900,5 +900,114 @@ quality:
     expect(cfg.qualityGate).toEqual(['  npm test ']);
     expect(cfg.quality?.always).toEqual([' tsc  ']);
     expect(cfg.quality?.scopes[0]?.unit).toEqual([' vitest ']);
+  });
+});
+
+describe('flow section', () => {
+  it('reads the work-in-progress limits and maps them to camelCase', () => {
+    const cfg = loadConfigFromString(
+      withSections('\nflow:\n  wip:\n    in_progress: 3\n    in_review: 5\n    awaiting_deployment: 12\n'),
+    );
+    expect(cfg.flow).toEqual({ wip: { inProgress: 3, inReview: 5, awaitingDeployment: 12 } });
+  });
+
+  it('reads a limit that is set and leaves the others out', () => {
+    const cfg = loadConfigFromString(withSections('\nflow:\n  wip:\n    in_review: 2\n'));
+    expect(cfg.flow).toEqual({ wip: { inReview: 2 } });
+  });
+
+  it('accepts an empty block: flow is on, no limit is set', () => {
+    expect(loadConfigFromString(withSections('\nflow: {}\n')).flow).toEqual({ wip: {} });
+  });
+
+  it('has no flow without the block', () => {
+    const cfg = loadConfigFromString(withSections(''));
+    expect(cfg.flow).toBeUndefined();
+    expect('flow' in cfg).toBe(true);
+  });
+
+  it.each([
+    ['0', 0],
+    ['a negative number', -1],
+    ['a fraction', 1.5],
+    ['a string', '"3"'],
+    ['null', 'null'],
+  ])('refuses in_progress that is %s, naming the path', (_label, value) => {
+    const issues = issuesOf(withSections(`\nflow:\n  wip:\n    in_progress: ${value}\n`));
+    expect(issues.map(i => i.path)).toEqual(['flow.wip.in_progress']);
+  });
+
+  it.each(['in_review', 'awaiting_deployment'])('refuses %s of 0, naming the path', key => {
+    const issues = issuesOf(withSections(`\nflow:\n  wip:\n    ${key}: 0\n`));
+    expect(issues.map(i => i.path)).toEqual([`flow.wip.${key}`]);
+  });
+
+  it('refuses an unknown key under flow, naming it', () => {
+    const issues = issuesOf(withSections('\nflow:\n  limits: {}\n'));
+    expect(issues.map(i => i.path)).toEqual(['flow']);
+    expect(issues[0].message).toContain('limits');
+  });
+
+  it('refuses an unknown key under wip, naming it', () => {
+    const issues = issuesOf(withSections('\nflow:\n  wip:\n    ready: 4\n'));
+    expect(issues.map(i => i.path)).toEqual(['flow.wip']);
+    expect(issues[0].message).toContain('ready');
+  });
+});
+
+describe('typeRegistry and the commitment point', () => {
+  const ALL_TYPES = `
+task_types:
+  enabled: [feature, bugfix, tooling, analysis, production-data, artifact, spike]
+  custom:
+    - id: planned-work
+      label: Planned work
+      phases: [intake, planning, implementation, delivery]
+      ends_on: merge
+    - id: quick-work
+      label: Quick work
+      phases: [intake, implementation, delivery]
+      ends_on: merge
+targets:
+  - name: web
+    deploy: { via: script, command: "./deploy.sh" }
+`;
+  const allTypes = (flow: string): string => `${HEADER}${flow}${ALL_TYPES}`;
+
+  it('without flow hands out the very objects of BUILTIN_TYPES, with no commitment key', () => {
+    const reg = typeRegistry(loadConfigFromString(allTypes('')));
+    for (const builtin of BUILTIN_TYPES) {
+      expect(reg.get(builtin.id)).toBe(builtin);
+    }
+    for (const def of reg.values()) expect('commitment' in def).toBe(false);
+  });
+
+  it('with flow marks the types that have a planning phase', () => {
+    const reg = typeRegistry(loadConfigFromString(allTypes('flow: {}\n')));
+    for (const id of ['feature', 'bugfix', 'tooling', 'production-data', 'planned-work']) {
+      expect(reg.get(id)?.commitment, id).toBe(true);
+    }
+    for (const id of ['analysis', 'spike', 'artifact', 'quick-work']) {
+      expect(reg.get(id)?.commitment, id).toBe(false);
+    }
+  });
+
+  it('with flow keeps every other field of a type and returns copies', () => {
+    const reg = typeRegistry(loadConfigFromString(allTypes('flow: {}\n')));
+    const feature = reg.get('feature');
+    const builtin = BUILTIN_TYPES.find(t => t.id === 'feature');
+    expect(feature).not.toBe(builtin);
+    expect(feature).toEqual({ ...builtin, commitment: true });
+  });
+
+  it('never changes BUILTIN_TYPES', () => {
+    typeRegistry(loadConfigFromString(allTypes('flow: {}\n')));
+    expect(BUILTIN_TYPES.every(t => !('commitment' in t))).toBe(true);
+  });
+
+  it('keeps the order of the registry', () => {
+    const plain = [...typeRegistry(loadConfigFromString(allTypes(''))).keys()];
+    const flowing = [...typeRegistry(loadConfigFromString(allTypes('flow: {}\n'))).keys()];
+    expect(flowing).toEqual(plain);
   });
 });
