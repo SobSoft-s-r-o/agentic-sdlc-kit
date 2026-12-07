@@ -40,6 +40,51 @@ export interface TaskTypeDef {
   targetsRequired: boolean;
 }
 
+/** How far a test run goes: unit tests, then integration tests, then end-to-end tests. */
+export type GateLevel = 'unit' | 'integration' | 'e2e';
+
+/** The two points the quality gate runs at: while a task is built, and before a release. */
+export type GateName = 'task' | 'release';
+
+/** `scoped`: only the commands of the scopes that changed. `full`: the whole `quality_gate`. `skipped`: nothing to check. */
+export type GateMode = 'scoped' | 'full' | 'skipped';
+
+/** A part of the repository (`paths`) and the commands that test it, per level. */
+export interface QualityScope {
+  name: string;
+  paths: string[];
+  unit: string[];
+  integration: string[];
+  e2e: string[];
+}
+
+/** The `quality` block of `sdlc.config.yaml`: which tests the gate runs for which changed files. */
+export interface QualityConfig {
+  /** Commands that run once whenever a scoped gate runs. */
+  always: string[];
+  /** Globs: a changed file that matches runs the full `quality_gate`. */
+  fullWhen: string[];
+  /** Globs: changed files that match need no check. */
+  skip: string[];
+  /** Needs a non-empty `quality_gate` to fall back to. */
+  scopes: QualityScope[];
+  /** The levels each gate runs. */
+  gates: Record<GateName, GateLevel[]>;
+}
+
+/** One run of the quality gate on one commit, as kept in the task state. */
+export interface GateRecord {
+  gate: GateName;
+  /** Full commit id the checks ran on. */
+  head: string;
+  base: string;
+  mode: GateMode;
+  scopes: string[];
+  levels: GateLevel[];
+  passed: boolean;
+  at: string;
+}
+
 export interface Approval {
   /**
    * `prompt`: the prompt hook matched an owner command in a human prompt. `prompt-judged`: the agent
@@ -91,14 +136,15 @@ export type GapRule =
   | 'no-verify'
   | 'force-push'
   | 'worktree-prune'
-  | 'rm-rf';
+  | 'rm-rf'
+  | 'gate-not-passed';
 
 /** A rule an agent broke, or was stopped from breaking, as seen by a harness hook. */
 export interface Gap {
   at: string;
   rule: GapRule;
   text: string;
-  /** The harness that ran the hook (`claude`, `codex`, `gemini`). */
+  /** The harness that ran the hook (`claude`, `codex`, `gemini`), or `cli` for a gap an sdlc command records itself. */
   harness: string;
   /** True when enforce mode refused the action, false when observe mode only warned. */
   blocked: boolean;
@@ -134,6 +180,8 @@ export interface TaskState {
   typeChanges?: TypeChange[];
   /** Rule gaps recorded by the harness hooks, newest last, capped; absent in state written before it existed. */
   gaps?: Gap[];
+  /** Quality gate runs, one per gate and commit, newest last, capped; absent in state written before it existed. */
+  gates?: GateRecord[];
   updatedAt: string;
 }
 
@@ -157,6 +205,7 @@ export type TaskEvent =
   | { kind: 'cancelled'; reason: string; approval: Approval }
   | { kind: 'reopened' }
   | { kind: 'gap_recorded'; gaps: Gap[] }
+  | { kind: 'gate_recorded'; record: Omit<GateRecord, 'at'> }
   | {
       kind: 'checkpoint';
       currentStep?: string;

@@ -34,7 +34,7 @@ A fine-grained token has no scopes `gh` can list: the preflight then warns and y
 npx -y agentic-sdlc-kit@<version> config suggest
 ```
 
-This prints a `sdlc.config.yaml` detected from the repository (YAML on stdout, notes on stderr; `--write` creates the file only when it does not exist). It writes `version`, `harnesses`, `mode`, `kit_ref`, `github`, `owners`, `agents`, `merge_policy`, `quality_gate`, `task_types` and `targets`. The other keys keep their defaults until you add them: `content_language`, `models`, `stack`, `mcp`, `secrets` and `reconcile`. The suggested `kit_ref` is `v` plus the kit's version, with a comment: a release is only usable once it is published on npm (`v0.3.0` and later), so when the suggestion is older, or the release is not out yet, set it to `v0.3.0` or later, `main`, or the ref you installed from.
+This prints a `sdlc.config.yaml` detected from the repository (YAML on stdout, notes on stderr; `--write` creates the file only when it does not exist). It writes `version`, `harnesses`, `mode`, `kit_ref`, `github`, `owners`, `agents`, `merge_policy`, `quality_gate`, `task_types` and `targets`. The other keys keep their defaults until you add them: `content_language`, `quality`, `models`, `stack`, `mcp`, `secrets` and `reconcile`. The suggested `kit_ref` is `v` plus the kit's version, with a comment: a release is only usable once it is published on npm (`v0.3.0` and later), so when the suggestion is older, or the release is not out yet, set it to `v0.3.0` or later, `main`, or the ref you installed from.
 
 Now ask the questions below in order, one at a time. For each, state the detected default and the key it sets, and keep the owner's answer for Step 3.
 
@@ -68,6 +68,8 @@ Always ask, even when nothing was detected: does merged work reach users only af
 #### 6. Quality gate
 
 Commands the agent runs before handing over for review. Key `quality_gate`, a list such as `["npm test"]`; detected from the `test` script in `package.json`, empty when there is none.
+
+To run only the checks of the files a task changed, add a `quality` block that maps paths to test commands: `sdlc gate run` then runs the scoped gate, and `sdlc review handoff` needs a passed run for the PR's head commit. Add it only when the owner asks, because a config with only `quality_gate` behaves as before. Add the block only after `kit_ref` points at the release that adds `quality`: an older kit refuses the config, and every `sdlc` command and hook fails. The format is on [the configuration page](https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/blob/main/docs/guide/configuration.md#quality).
 
 #### 7. Merge policy
 

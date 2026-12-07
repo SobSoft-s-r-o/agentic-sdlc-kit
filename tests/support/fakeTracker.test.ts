@@ -522,9 +522,23 @@ describe('FakeTracker PRs and deployments', () => {
     );
     const prs = await tracker.listTaskPrs(1);
     expect(prs).toEqual([
-      { number: 10, url: 'u10', merged: true, mergeSha: 'abc', mergedAt: NOW, baseRef: 'main', body: 'Related to #1', labels: [] },
+      {
+        number: 10, url: 'u10', merged: true, mergeSha: 'abc', mergedAt: NOW, baseRef: 'main', headSha: '0'.repeat(40),
+        body: 'Related to #1', labels: [],
+      },
     ]);
     expect(await tracker.listTaskPrs(404)).toEqual([]);
+  });
+
+  it('reads the head commit of a PR that has one, and 40 zeros for one that has none', async () => {
+    const tracker = new FakeTracker();
+    tracker.prs.push(
+      { issue: 1, number: 10, url: 'u10', merged: false, baseRef: 'main', headSha: 'c'.repeat(40), body: 'Related to #1' },
+      { issue: 1, number: 11, url: 'u11', merged: false, baseRef: 'main', body: 'Related to #1' },
+    );
+    expect((await tracker.getPr(10))?.headSha).toBe('c'.repeat(40));
+    expect((await tracker.getPr(11))?.headSha).toBe('0'.repeat(40));
+    expect((await tracker.listTaskPrs(1)).map(pr => pr.headSha)).toEqual(['c'.repeat(40), '0'.repeat(40)]);
   });
 
   it('carries the labels of a PR, and setLabels changes them by the PR number (PRs share the issue label API)', async () => {

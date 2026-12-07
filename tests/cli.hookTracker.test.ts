@@ -33,6 +33,7 @@ const PR_ROW = {
   mergedAt: null,
   mergeCommit: null,
   baseRefName: 'main',
+  headRefOid: 'd'.repeat(40),
   body: 'Related to #12',
   labels: [],
 };

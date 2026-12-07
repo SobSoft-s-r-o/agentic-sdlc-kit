@@ -24,6 +24,21 @@ function isGap(value: unknown): boolean {
   );
 }
 
+function isGateRecord(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.gate === 'string' &&
+    typeof record.head === 'string' &&
+    typeof record.base === 'string' &&
+    typeof record.mode === 'string' &&
+    typeof record.at === 'string' &&
+    Array.isArray(record.scopes) &&
+    Array.isArray(record.levels) &&
+    typeof record.passed === 'boolean'
+  );
+}
+
 export class StateCommentError extends Error {
   constructor(message: string) {
     super(message);
@@ -44,7 +59,7 @@ export function renderStateComment(state: TaskState): string {
  * the marker (an ordinary comment); throws `StateCommentError` when it does but the state is
  * unusable: no JSON fence, malformed JSON, an unsupported schema, or a missing or mistyped
  * `issue`, `status`, `phase`, `type`, `updatedAt`, `targets`, `pendingTargets`, `prs`,
- * `evidence` or `stages`, or a mistyped optional `typeChanges` or `gaps` (the error names the field).
+ * `evidence` or `stages`, or a mistyped optional `typeChanges`, `gaps` or `gates` (the error names the field).
  */
 export function parseStateComment(body: string): TaskState | null {
   const start = body.trimStart();
@@ -94,6 +109,16 @@ export function parseStateComment(body: string): TaskState | null {
     if (!candidate.gaps.every(isGap)) {
       throw new StateCommentError(
         'state comment has invalid "gaps": every entry needs string at, rule, text and harness, and boolean blocked',
+      );
+    }
+  }
+  if (candidate.gates !== undefined) {
+    if (!Array.isArray(candidate.gates)) {
+      throw new StateCommentError('state comment has invalid "gates": expected an array');
+    }
+    if (!candidate.gates.every(isGateRecord)) {
+      throw new StateCommentError(
+        'state comment has invalid "gates": every entry needs string gate, head, base, mode and at, array scopes and levels, and boolean passed',
       );
     }
   }

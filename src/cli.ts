@@ -11,6 +11,7 @@ import type { CommandContext, ContextFactory } from './commands/context.js';
 import { registerDeployCommand } from './commands/deploy.js';
 import { registerDoctorCommand, type DoctorContext } from './commands/doctor.js';
 import { registerEvidenceCommand } from './commands/evidence.js';
+import { registerGateCommand, type GateContext } from './commands/gate.js';
 import {
   exitAfterFlush,
   GRAPHIFY_LOG_MAX_BYTES,
@@ -26,6 +27,7 @@ import { registerInitCommand } from './commands/init.js';
 import type { InstallContext, InstallContextFactory } from './commands/install.js';
 import { registerReconcileCommand } from './commands/reconcile.js';
 import { registerReviewCommand } from './commands/review.js';
+import { runShellCommand } from './commands/shell.js';
 import { registerStageCommand } from './commands/stage.js';
 import { registerStatusCommand } from './commands/status.js';
 import { registerSyncCommand, spawnReplay, type SyncContext } from './commands/sync.js';
@@ -64,6 +66,8 @@ export interface CliDeps {
   makeSyncContext?: () => SyncContext | Promise<SyncContext>;
   /** Builds the context of `worktree`; defaults to `makeContext` plus git, run in the main checkout. */
   makeWorktreeContext?: () => WorktreeContext | Promise<WorktreeContext>;
+  /** Builds the context of `gate`; defaults to `makeContext` plus git and a shell, run in the current checkout. */
+  makeGateContext?: () => GateContext | Promise<GateContext>;
   /** Builds the context of `init`, `upgrade` and `uninstall`; defaults to the git root, git and `gh`. */
   makeInstallContext?: InstallContextFactory;
   /** Builds the context of `doctor`, which needs no loadable config; defaults to the git root, git, `gh` and the real PATH. */
@@ -243,6 +247,16 @@ export function buildProgram(deps: CliDeps = {}): Command {
       return { ...base, repoRoot: mainRoot, cwd, git: createGitRunner(mainRoot, { timeoutMs: WORKTREE_GIT_TIMEOUT_MS }) };
     });
 
+  const makeGateContext =
+    deps.makeGateContext ??
+    (async (): Promise<GateContext> => {
+      // The checkout this runs in, not the main one: the gate tests the task's worktree, where its commands run too.
+      const roots = gitRoots(process.cwd());
+      if (roots === undefined) throw new Error("Not inside a git repository: run sdlc gate from the task's worktree");
+      const base = await makeContext();
+      return { ...base, git: createGitRunner(roots.root), runGate: command => runShellCommand(command, roots.root) };
+    });
+
   const makeInstallContext =
     deps.makeInstallContext ??
     ((): InstallContext => {
@@ -386,6 +400,7 @@ export function buildProgram(deps: CliDeps = {}): Command {
   registerStageCommand(program, makeContext);
   registerEvidenceCommand(program, makeContext);
   registerReviewCommand(program, makeContext);
+  registerGateCommand(program, makeGateContext);
   registerApproveCommand(program, makeContext);
   registerDeployCommand(program, makeContext);
   registerReconcileCommand(program, makeContext);

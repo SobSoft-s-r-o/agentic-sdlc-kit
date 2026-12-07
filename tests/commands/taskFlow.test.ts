@@ -10,6 +10,7 @@ import {
   parseChoice,
   parseIssueNumber,
   parseTargetList,
+  persist,
   type CommandContext,
 } from '../../src/commands/context.js';
 import { evidenceAdd, registerEvidenceCommand } from '../../src/commands/evidence.js';
@@ -29,7 +30,7 @@ import { renderStageSummary } from '../../src/core/summary.js';
 import { reconcile } from '../../src/engine/reconcile.js';
 import { applyEvent, newTask as newTaskState } from '../../src/core/stateMachine.js';
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
-import type { Approval, TaskState } from '../../src/core/types.js';
+import type { Approval, GateRecord, QualityConfig, TaskState } from '../../src/core/types.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 
 const cfg = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
@@ -1039,6 +1040,302 @@ describe('reviewHandoff', () => {
   });
 });
 
+describe('review handoff and the gate', () => {
+  const HEAD = 'c'.repeat(40);
+  const OLDER = 'd'.repeat(40);
+  const QUALITY: QualityConfig = {
+    always: [],
+    fullWhen: [],
+    skip: [],
+    scopes: [],
+    gates: { task: ['unit'], release: ['unit', 'integration'] },
+  };
+  const checked = (mode: 'observe' | 'enforce'): Config => ({ ...cfg, mode, quality: QUALITY });
+  const PASSED: Omit<GateRecord, 'at'> = {
+    gate: 'task',
+    head: HEAD,
+    base: 'b'.repeat(40),
+    mode: 'scoped',
+    scopes: ['core'],
+    levels: ['unit'],
+    passed: true,
+  };
+
+  /**
+   * A harness over a task in implementation with its plan approved. The task is built under the
+   * `observe` config (an unverified approval is refused in `enforce`); `enforcing(h)` is the same
+   * tracker with the `enforce` config, for the handoff.
+   */
+  async function inImplementation(config: Config = checked('observe')): Promise<{ h: Harness; issue: number }> {
+    const h = setup(config);
+    const issue = await newTask(h);
+    await stageStart(h.ctx, issue, 'brainstorming');
+    await stagePublish(h.ctx, issue, 'brainstorming', { file: await summaryFile(), needsApproval: true });
+    await approve(h.ctx, issue, { action: 'approve', unverified: true });
+    await stageStart(h.ctx, issue, 'planning');
+    await stagePublish(h.ctx, issue, 'planning', { file: await summaryFile('Plan: three steps.'), needsApproval: false });
+    await stageStart(h.ctx, issue, 'implementation');
+    return { h, issue };
+  }
+
+  /** The same harness (tracker, clock, output) running with the `enforce` config. */
+  const enforcing = (h: Harness, config: Config = checked('enforce')): CommandContext => ({ ...h.ctx, cfg: config });
+
+  /** Stores a gate run in the task state, as `sdlc gate run` does. */
+  async function recordGate(h: Harness, issue: number, record: Omit<GateRecord, 'at'>): Promise<void> {
+    const loaded = await loadTask(h.ctx, issue);
+    const next = applyEvent(loaded.task.state, { kind: 'gate_recorded', record }, loaded.type, h.ctx.now());
+    await persist(h.ctx, loaded, next);
+  }
+
+  /** The PR `number` of the task, whose head commit is `headSha`. */
+  const prAt = (h: Harness, issue: number, headSha: string, scope = 'final', number = 50): void =>
+    linkPr(h.tracker, issue, number, `Related to #${issue}\nScope: ${scope}\nTargets: web`, { headSha });
+
+  it('hands over with a passed gate for the PR head', async () => {
+    const { h, issue } = await inImplementation();
+    await recordGate(h, issue, PASSED);
+    prAt(h, issue, HEAD);
+
+    const state = await reviewHandoff(enforcing(h), issue, { pr: 50 });
+
+    expect(state.status).toBe('in_review');
+    expect(state.prs).toEqual([{ number: 50, scope: 'final' }]);
+    expect(state.gaps).toBeUndefined();
+    expect(await stateOf(h.tracker, issue)).toEqual(state);
+  });
+
+  it('a record whose head is in upper case counts for a PR head in lower case', async () => {
+    const { h, issue } = await inImplementation();
+    await recordGate(h, issue, { ...PASSED, head: HEAD.toUpperCase() });
+    prAt(h, issue, HEAD);
+
+    const state = await reviewHandoff(enforcing(h), issue, { pr: 50 });
+
+    expect(state.status).toBe('in_review');
+    expect(state.gaps).toBeUndefined();
+  });
+
+  it('a skipped record for the PR head hands over', async () => {
+    const { h, issue } = await inImplementation();
+    await recordGate(h, issue, { ...PASSED, mode: 'skipped', scopes: [], levels: [] });
+    prAt(h, issue, HEAD);
+
+    const state = await reviewHandoff(enforcing(h), issue, { pr: 50 });
+
+    expect(state.status).toBe('in_review');
+    expect(state.gaps).toBeUndefined();
+  });
+
+  describe('in enforce mode', () => {
+    /** The handoff is refused and nothing is written, posted or synced. */
+    async function refused(h: Harness, issue: number, message: string | RegExp): Promise<void> {
+      const before = await stateOf(h.tracker, issue);
+      const writes = h.tracker.writes;
+      const comments = h.tracker.comments.length;
+      await expect(reviewHandoff(enforcing(h), issue, { pr: 50 })).rejects.toThrow(message);
+      expect(await stateOf(h.tracker, issue)).toEqual(before);
+      expect(h.tracker.writes).toBe(writes);
+      expect(h.tracker.comments).toHaveLength(comments);
+    }
+
+    it('enforce refuses without a record and names the command', async () => {
+      const { h, issue } = await inImplementation();
+      prAt(h, issue, HEAD);
+
+      await refused(
+        h,
+        issue,
+        `PR #50 of #${issue}: no gate run is recorded for cccccccccccc; ` +
+          'the PR head must be the commit the gate passed on: push your commits or pull the PR\'s so the worktree is at the PR head, ' +
+          `run \`sdlc gate run --task ${issue}\` there, and hand over again`,
+      );
+      expect((await stateOf(h.tracker, issue)).status).toBe('in_progress');
+    });
+
+    it('enforce refuses a failed gate', async () => {
+      const { h, issue } = await inImplementation();
+      await recordGate(h, issue, { ...PASSED, passed: false });
+      prAt(h, issue, HEAD);
+
+      await refused(
+        h,
+        issue,
+        /PR #50 of #\d+: the gate failed on cccccccccccc; the PR head must be the commit the gate passed on: .*run `sdlc gate run --task \d+` there, and hand over again$/,
+      );
+    });
+
+    it('enforce refuses a record for an older commit and says which', async () => {
+      const { h, issue } = await inImplementation();
+      await recordGate(h, issue, { ...PASSED, head: OLDER });
+      prAt(h, issue, HEAD);
+
+      await refused(h, issue, /no gate run is recorded for cccccccccccc \(the last one ran on dddddddddddd\);/);
+    });
+
+    it('says which commit the last run was on only when it was not the PR head', async () => {
+      const { h, issue } = await inImplementation();
+      await recordGate(h, issue, { ...PASSED, head: OLDER });
+      await recordGate(h, issue, { ...PASSED, passed: false });
+      prAt(h, issue, HEAD);
+
+      // The newest run is the failed one on the PR head: no hint about the older commit.
+      const error = await reviewHandoff(enforcing(h), issue, { pr: 50 }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain('the gate failed on cccccccccccc; the PR head must be');
+      expect((error as Error).message).not.toContain('the last one ran');
+    });
+
+    it('does not count a run of the release gate', async () => {
+      const { h, issue } = await inImplementation();
+      await recordGate(h, issue, { ...PASSED, gate: 'release' });
+      prAt(h, issue, HEAD);
+
+      await refused(h, issue, /no gate run is recorded for cccccccccccc;/);
+    });
+
+    it('a partial PR is checked against its own head', async () => {
+      const { h, issue } = await inImplementation();
+      // The gate passed on another commit of the branch, not on the head of this partial PR.
+      await recordGate(h, issue, { ...PASSED, head: OLDER });
+      prAt(h, issue, HEAD, 'partial');
+
+      await refused(h, issue, /no gate run is recorded for cccccccccccc \(the last one ran on dddddddddddd\);/);
+
+      await recordGate(h, issue, PASSED);
+      const state = await reviewHandoff(enforcing(h), issue, { pr: 50 });
+      expect(state.prs).toEqual([{ number: 50, scope: 'partial' }]);
+      expect(state.status).toBe('in_review');
+    });
+  });
+
+  describe('a handoff that cannot be made', () => {
+    it('enforce reports that and not the missing gate', async () => {
+      const { h, issue } = await inImplementation();
+      linkPr(h.tracker, issue, 50, `Related to #${issue}\nScope: final`, { headSha: HEAD });
+      const before = await stateOf(h.tracker, issue);
+      const writes = h.tracker.writes;
+
+      const error = await reviewHandoff(enforcing(h), issue, { pr: 50 }).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(/requires at least one target/);
+      expect((error as Error).message).not.toContain('gate');
+      expect(h.tracker.writes).toBe(writes);
+      expect(await stateOf(h.tracker, issue)).toEqual(before);
+    });
+
+    it('enforce reports a finished task and not the missing gate', async () => {
+      const { h, issue } = await inImplementation();
+      prAt(h, issue, HEAD);
+      const { state } = await h.tracker.getTask(issue);
+      await h.tracker.writeState(issue, { ...state, status: 'done', phase: 'delivery', waitingOn: 'none', outcome: 'completed' });
+
+      await expect(reviewHandoff(enforcing(h), issue, { pr: 50 })).rejects.toThrow(
+        'cannot apply "review_handoff" to a done task',
+      );
+    });
+
+    it('observe reports it too, with no gap and no warning', async () => {
+      const { h, issue } = await inImplementation();
+      linkPr(h.tracker, issue, 50, `Related to #${issue}\nScope: final`, { headSha: HEAD });
+
+      await expect(reviewHandoff(h.ctx, issue, { pr: 50 })).rejects.toThrow(/requires at least one target/);
+
+      expect(h.err).toEqual([]);
+      expect((await stateOf(h.tracker, issue)).gaps).toBeUndefined();
+    });
+  });
+
+  describe('in observe mode', () => {
+    it('observe hands over, warns and records the gap', async () => {
+      const { h, issue } = await inImplementation();
+      prAt(h, issue, HEAD);
+      const writeState = vi.spyOn(h.tracker, 'writeState');
+
+      const state = await reviewHandoff(h.ctx, issue, { pr: 50 });
+
+      expect(state.status).toBe('in_review');
+      expect(h.err).toEqual([
+        'warning: PR #50: no gate run is recorded for cccccccccccc; handed over without a passed gate (observe mode)',
+      ]);
+      expect(state.gaps).toEqual([
+        {
+          at: expect.any(String),
+          rule: 'gate-not-passed',
+          text: 'PR #50: no gate run is recorded for cccccccccccc',
+          harness: 'cli',
+          blocked: false,
+        },
+      ]);
+      expect(writeState).toHaveBeenCalledTimes(1);
+      expect(await stateOf(h.tracker, issue)).toEqual(state);
+    });
+
+    it('a failed run followed by a passed one on the same commit hands over', async () => {
+      const { h, issue } = await inImplementation();
+      await recordGate(h, issue, { ...PASSED, passed: false });
+      await recordGate(h, issue, PASSED);
+      prAt(h, issue, HEAD);
+
+      const state = await reviewHandoff(h.ctx, issue, { pr: 50 });
+
+      expect(state.gates).toHaveLength(1);
+      expect(state.status).toBe('in_review');
+      expect(state.gaps).toBeUndefined();
+      expect(h.err).toEqual([]);
+    });
+
+    it('says in the gap which commit the last run was on', async () => {
+      const { h, issue } = await inImplementation();
+      await recordGate(h, issue, { ...PASSED, head: OLDER });
+      prAt(h, issue, HEAD);
+
+      const state = await reviewHandoff(h.ctx, issue, { pr: 50 });
+
+      const text = 'PR #50: no gate run is recorded for cccccccccccc (the last one ran on dddddddddddd)';
+      expect(state.gaps).toEqual([{ at: expect.any(String), rule: 'gate-not-passed', text, harness: 'cli', blocked: false }]);
+      expect(h.err).toEqual([`warning: ${text}; handed over without a passed gate (observe mode)`]);
+    });
+
+    it('does not warn when the state could not be written', async () => {
+      const { h, issue } = await inImplementation();
+      prAt(h, issue, HEAD);
+      h.tracker.failNext('writeState');
+
+      await expect(reviewHandoff(h.ctx, issue, { pr: 50 })).rejects.toThrow(/writeState failed for #\d+/);
+
+      expect(h.err).toEqual([]);
+      expect((await stateOf(h.tracker, issue)).status).toBe('in_progress');
+    });
+
+    it('writes nothing, and does not warn, when the handoff itself is not valid', async () => {
+      const { h, issue } = await inImplementation();
+      linkPr(h.tracker, issue, 50, `Related to #${issue}\nScope: final`, { headSha: HEAD });
+      const writeState = vi.spyOn(h.tracker, 'writeState');
+
+      await expect(reviewHandoff(h.ctx, issue, { pr: 50 })).rejects.toThrow(/requires at least one target/);
+
+      expect(writeState).not.toHaveBeenCalled();
+      expect(h.err).toEqual([]);
+      expect((await stateOf(h.tracker, issue)).gaps).toBeUndefined();
+    });
+  });
+
+  it('without a quality block nothing is checked', async () => {
+    const { h, issue } = await inImplementation(cfg);
+    prAt(h, issue, HEAD);
+    const writeState = vi.spyOn(h.tracker, 'writeState');
+
+    const state = await reviewHandoff(enforcing(h, enforceCfg), issue, { pr: 50 });
+
+    expect(state.status).toBe('in_review');
+    expect(state.gaps).toBeUndefined();
+    expect(h.err).toEqual([]);
+    expect(writeState).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('approve sources', () => {
   it('unverified approval refused in enforce mode', async () => {
     const h = setup(enforceCfg);
@@ -1314,6 +1611,7 @@ describe('approve sources', () => {
         url: 'https://github.test/pull/50',
         merged: false,
         baseRef: 'main',
+        headSha: '0'.repeat(40),
         body: 'Related to #1',
         labels: [],
         ...extra,

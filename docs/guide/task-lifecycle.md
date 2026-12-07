@@ -62,6 +62,8 @@ With the plan approved, the agent implements in the worktree. It writes the test
 
 ![commit, verification with the quality gate, review, pull request, review handoff](../images/task-lifecycle-03-handoff.png)
 
+With a `quality` block in the config, the agent runs `sdlc gate run --task <issue>` instead: it runs only the checks of the files the branch changed, records the result for the commit it tested, and `review handoff` then needs a passed run for the PR's head commit (see [`quality`](configuration.md#quality)).
+
 The PR body links the task without closing it, and states the scope and targets:
 
 ```text

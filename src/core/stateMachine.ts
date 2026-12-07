@@ -12,6 +12,9 @@ const ACCEPTANCE_ENDS: readonly EndsOn[] = ['owner_acceptance', 'merge_or_accept
 /** The state is one comment, so it keeps only this many recorded gaps (the newest). */
 export const MAX_GAPS = 20;
 
+/** The state is one comment, so it keeps only this many gate runs (the newest). */
+export const MAX_GATES = 10;
+
 export function newTask(input: { issue: number; type: TaskTypeDef; summary: string; now: string }): TaskState {
   return {
     schema: 1,
@@ -151,6 +154,7 @@ const BLOCKED_WHILE_AWAITING_DEPLOYMENT: ReadonlySet<TaskEvent['kind']> = new Se
   'stage_approved',
   'evidence_added',
   'review_handoff',
+  'gate_recorded',
 ]);
 
 function assertNever(event: never): never {
@@ -362,6 +366,16 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       next.gaps = mergeGaps(state.gaps ?? [], event.gaps);
       // A note is not work on the task: `updatedAt` stays, so a flush of old gaps never makes a stale task look fresh.
       return next;
+    }
+
+    case 'gate_recorded': {
+      const { record } = event;
+      const head = record.head.toLowerCase();
+      // The run on the same commit is replaced, not kept beside the new one; the newest goes last.
+      const others = (next.gates ?? []).filter(entry => entry.gate !== record.gate || entry.head.toLowerCase() !== head);
+      const entry = { ...record, scopes: [...record.scopes], levels: [...record.levels], at: now };
+      next.gates = [...others, entry].slice(-MAX_GATES);
+      break;
     }
 
     default:

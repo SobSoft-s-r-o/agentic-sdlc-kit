@@ -57,6 +57,9 @@ task_types: { enabled: [tooling] }
 stack: { superpowers: false, graphify: false }
 `;
 
+/** A `quality` block: the text that turns the scoped gate on for `full()` and `minimal()`. */
+const QUALITY = '\nquality:\n  scopes:\n    - name: core\n      paths: ["src/**"]\n      unit: [npm test]\n';
+
 const HARNESSES: Harness[] = ['claude', 'codex', 'gemini', 'agents-md'];
 const SKILLS = ['sdlc-task-tracking', 'sdlc-delivery', 'sdlc-orientation'] as const;
 const OWNER_COMMANDS = ['approve', 'accept', 'ran', 'cancel'] as const;
@@ -231,6 +234,13 @@ describe('renderData', () => {
   it('knows whether a type that ends on a deploy is enabled', () => {
     expect(renderData(full()).deployTypes).toBe(true);
     expect(renderData(minimal()).deployTypes).toBe(false);
+  });
+
+  it('sets gateCommand from the quality block', () => {
+    expect(renderData(full(QUALITY)).gateCommand).toBe(true);
+    expect(renderData(full()).gateCommand).toBe(false);
+    // An empty block opts in too: the handoff check needs the block, not scopes.
+    expect(renderData(full('quality: {}\n')).gateCommand).toBe(true);
   });
 
   it('lists the targets with their environment and how each deploys', () => {
@@ -646,6 +656,87 @@ describe('the managed block', () => {
   });
 });
 
+describe('the scoped quality gate', () => {
+  const skill = (name: (typeof SKILLS)[number], cfg: Config, harness: Harness = 'claude'): string =>
+    files(changesFor(cfg, harness)).find(c => c.path.endsWith(`${name}/SKILL.md`))!.content;
+
+  it('tells agents to run the gate command when quality is configured', () => {
+    const text = blockText(full(QUALITY));
+    expect(text).toMatch(/sdlc gate run --task <issue>/);
+    expect(text).toMatch(/A file in no scope runs the full gate/);
+    expect(text).not.toMatch(/Before handoff run the quality gate and fix every failure/);
+  });
+
+  it('says to run the gate after the last commit and again after every new commit', () => {
+    expect(blockText(full(QUALITY))).toContain(
+      "- Before handoff run `sdlc gate run --task <issue>` in the task's worktree after your last commit, and again after every new commit, and fix every failure. It runs only",
+    );
+  });
+
+  it('keeps the list of commands without quality', () => {
+    expect(blockText(full())).toMatch(/Before handoff run the quality gate and fix every failure/);
+    expect(blockText(full())).not.toMatch(/sdlc gate/);
+  });
+
+  it('still lists the full gate, after the gate command', () => {
+    const text = blockText(full(QUALITY));
+    const start = text.indexOf('A file in no scope runs the full gate:\n');
+    expect(start).toBeGreaterThan(text.indexOf('sdlc gate run --task <issue>'));
+    expect(text.slice(start)).toMatch(/^[^\n]*\n {2}- `npm test`\n {2}- `npm run lint`\n- Hand over with/);
+  });
+
+  it('tells the agent about the handoff check in enforce mode, and only with a quality block', () => {
+    const check = "A review handoff needs a passed gate for the PR's head commit.";
+    expect(blockText(full(QUALITY))).toContain(`refuses steps the rules do not allow. ${check} Fix the cause of a block`);
+    expect(blockText(full())).not.toContain(check);
+    expect(blockText(full())).toContain('refuses steps the rules do not allow. Fix the cause of a block');
+    // Observe mode has no refusal to name.
+    expect(blockText(minimal('quality_gate: [npm test]\nquality: {}\n'))).not.toContain(check);
+  });
+
+  it('tells the agent that observe mode warns of a handoff without a passed gate, and only with a quality block', () => {
+    const clause = 'instead of blocking, and a review handoff without a passed gate is warned about and recorded as a gap. Follow every rule here anyway.';
+    expect(blockText(minimal('quality_gate: [npm test]\nquality: {}\n'))).toContain(`record gaps on the task ${clause}`);
+    expect(blockText(minimal())).toContain('instead of blocking. Follow every rule here anyway.');
+    expect(blockText(minimal())).not.toContain('warned about');
+    expect(blockText(full(QUALITY))).not.toContain('warned about');
+  });
+
+  it('sdlc-delivery runs the gate command, commits first and runs it again after every commit', () => {
+    const text = skill('sdlc-delivery', full(QUALITY));
+    expect(text).toContain(
+      '1. Run `sdlc gate run --task <issue>` and fix every failure. Commit first: it refuses uncommitted changes and untracked files that are not ignored, and the record names the commit. Run it again after every new commit, since the handoff looks for a passed gate on the PR\'s head commit.',
+    );
+    expect(text).not.toContain('1. Run the quality gate and fix every failure:');
+    expect(skill('sdlc-delivery', full())).toContain('1. Run the quality gate and fix every failure:');
+    expect(skill('sdlc-delivery', full())).not.toContain('sdlc gate');
+  });
+
+  it('sdlc-orientation names the gate command and then the full gate', () => {
+    const text = skill('sdlc-orientation', full(QUALITY));
+    expect(text).toContain(
+      '- Quality gate: `sdlc gate run --task <issue>` before every review handoff (scoped to the changed files). The full gate:\n  - `npm test`\n  - `npm run lint`\n',
+    );
+    expect(text).not.toContain('Quality gate, run before every review handoff:');
+    expect(skill('sdlc-orientation', full())).toContain('- Quality gate, run before every review handoff:\n');
+    expect(skill('sdlc-orientation', full())).not.toContain('sdlc gate');
+  });
+
+  it('sdlc-task-tracking points to gate plan at the end of working a phase', () => {
+    const text = skill('sdlc-task-tracking', full(QUALITY));
+    const sentence =
+      'When you write a plan, `sdlc gate plan --files <path>...` shows which checks the files it names bring; list them in the plan.';
+    expect(text).toContain(sentence);
+    expect(text.indexOf(sentence)).toBeGreaterThan(text.indexOf('## 2. Work a phase'));
+    expect(text.indexOf(sentence)).toBeLessThan(text.indexOf('## 3. Owner decisions'));
+    expect(skill('sdlc-task-tracking', full())).not.toContain('sdlc gate');
+  });
+
+  it.each(HARNESSES)('%s: with a quality block (golden)', harness => {
+    expectGolden(`instructions/quality/${harness}`, changesFor(full(QUALITY), harness));
+  });
+});
+
 describe('the Secrets section', () => {
   it.each(HARNESSES)('%s: is present, names the keystore and forbids --no-verify', harness => {
     for (const cfg of [full(), minimal()]) {
@@ -908,5 +999,12 @@ describe('the commands the text shows exist', () => {
     }
     expect(problems).toEqual([]);
     expect(checked).toBeGreaterThan(30);
+  });
+
+  it.each(HARNESSES)('%s: the gate commands of a quality block are real commands with real options', harness => {
+    const cfg = full(QUALITY);
+    const found = changesFor(cfg, harness).flatMap(change => spans((change as { content: string }).content));
+    expect(found).toEqual(expect.arrayContaining(['sdlc gate run --task <issue>', 'sdlc gate plan --task <issue>', 'sdlc gate plan --files <path>...']));
+    expect(found.flatMap(check)).toEqual([]);
   });
 });

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- A scoped quality gate (#38). The new optional `quality` block in `sdlc.config.yaml` maps changed files to the tests they need, by scope and level. `sdlc gate plan` shows which checks a change brings and why, and `sdlc gate run` runs them, for a task or for a commit range; a run for a task is recorded on the task, for the commit it tested. With a `quality` block `sdlc review handoff` needs a passed gate run for the PR's head commit: `enforce` refuses the handoff, `observe` warns and records a `gate-not-passed` gap. The rendered instructions and skills tell agents to run `sdlc gate run`. A config without `quality` behaves as before, and its rendered files do not change. Add the block only after `kit_ref` points at the release that adds `quality`: an older kit refuses the config, and every `sdlc` command and hook fails.
+
 ## [0.5.2] - 2026-12-01
 
 A bug-fix release for `sdlc worktree finish`.

@@ -48,21 +48,34 @@ export type FakeComment = IssueComment & { issue: number; updatedAt: string };
 /**
  * A pull request linked to the task issue `issue` (the real tracker finds these by PR body).
  * `labels` is left out for a PR without labels; `setLabels` on the PR's number changes it.
+ * `headSha` is left out for a PR whose head commit does not matter to the test: it reads as 40 zeros.
  */
-export type FakePr = Omit<PrInfo, 'labels'> & { issue: number; labels?: string[] };
+export type FakePr = Omit<PrInfo, 'labels' | 'headSha'> & { issue: number; labels?: string[]; headSha?: string };
 /** `target` and `description` record what `createDeployment` was given. */
 export type FakeDeployment = DeploymentInfo & { target?: string; description?: string };
 
 const CLOCK_START = Date.UTC(2026, 0, 1);
 const MINUTE = 60_000;
 
-const toPrInfo = ({ number, url, merged, mergeSha, mergedAt, baseRef, body, bodyEditedAt, labels }: FakePr): PrInfo => ({
+const toPrInfo = ({
+  number,
+  url,
+  merged,
+  mergeSha,
+  mergedAt,
+  baseRef,
+  headSha,
+  body,
+  bodyEditedAt,
+  labels,
+}: FakePr): PrInfo => ({
   number,
   url,
   merged,
   ...(mergeSha !== undefined && { mergeSha }),
   ...(mergedAt !== undefined && { mergedAt }),
   baseRef,
+  headSha: headSha ?? '0'.repeat(40),
   body,
   ...(bodyEditedAt !== undefined && { bodyEditedAt }),
   labels: [...(labels ?? [])],

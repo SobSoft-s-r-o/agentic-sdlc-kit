@@ -44,6 +44,10 @@ sdlc stage publish <issue> <phase> --file <summary.md> [--needs-approval]
 - Checkpoint after every step; it updates the board and the state comment without adding noise to the issue.
 - `stage publish` posts the file as one human-readable comment and records a revision. Publishing a phase again makes a new revision and voids its earlier approval.
 - With `--needs-approval` the task is Paused and Waiting on owner. Stop there: do not start the next phase.
+{{#if gateCommand}}
+
+When you write a plan, `sdlc gate plan --files <path>...` shows which checks the files it names bring; list them in the plan.
+{{/if}}
 
 ## 3. Owner decisions
 

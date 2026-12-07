@@ -8,6 +8,7 @@
       "oid": "1111111111111111111111111111111111111111"
     },
     "baseRefName": "main",
+    "headRefOid": "9999999999999999999999999999999999999999",
     "body": "Related to #12\nScope: partial\nTargets: web",
     "labels": [
       {
@@ -25,6 +26,7 @@
     "mergedAt": null,
     "mergeCommit": null,
     "baseRefName": "main",
+    "headRefOid": "8888888888888888888888888888888888888888",
     "body": "Related to #12\nScope: final\nTargets: web, api",
     "labels": []
   },
@@ -37,6 +39,7 @@
       "oid": "3333333333333333333333333333333333333333"
     },
     "baseRefName": "main",
+    "headRefOid": "7777777777777777777777777777777777777777",
     "body": "Closes #12\n\nThis only mentions the issue with a closing keyword.",
     "labels": []
   },
@@ -47,6 +50,7 @@
     "mergedAt": null,
     "mergeCommit": null,
     "baseRefName": "main",
+    "headRefOid": "6666666666666666666666666666666666666666",
     "body": "Follow-up to the work in Related to #120.\nRelated to #120",
     "labels": []
   },
@@ -59,6 +63,7 @@
       "oid": "5555555555555555555555555555555555555555"
     },
     "baseRefName": "main",
+    "headRefOid": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
     "body": "Related to #12, #14\nScope: final",
     "labels": [
       {

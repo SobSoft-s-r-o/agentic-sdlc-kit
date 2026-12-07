@@ -1,8 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { changedInHereDocument, changedInQuotes } from '../core/gate.js';
+import { compileGlob, GlobError } from '../core/glob.js';
 import { buildTypeRegistry, ConfigError } from '../core/taskTypes.js';
-import type { EndsOn, EvidenceKind, Phase, TaskTypeDef } from '../core/types.js';
+import type {
+  EndsOn,
+  EvidenceKind,
+  GateLevel,
+  Phase,
+  QualityConfig,
+  TaskTypeDef,
+} from '../core/types.js';
 import { validateMcpIds } from '../render/mcp.js';
 import { packageVersion } from '../version.js';
 
@@ -32,6 +41,7 @@ const ENDS_ON = [
   'merge_or_acceptance',
 ] as const;
 const EVIDENCE_KINDS = ['backup', 'dry_run'] as const;
+export const GATE_LEVELS = ['unit', 'integration', 'e2e'] as const;
 const HARNESSES = ['claude', 'codex', 'gemini', 'agents-md'] as const;
 const DEPLOY_VIA = ['script', 'actions', 'manual', 'release'] as const;
 
@@ -68,6 +78,9 @@ export function setMcpIdValidator(validator: McpIdValidator): () => void {
 
 const nonEmpty = z.string().min(1);
 
+/** A gate command: a shell command line that is not empty after trimming. The text is kept as written. */
+const command = z.string().refine(text => text.trim().length > 0, { message: 'must not be empty or blank' });
+
 const CustomTypeSchema = z
   .strictObject({
     id: z.string().regex(SLUG, SLUG_MESSAGE),
@@ -103,6 +116,42 @@ const RawTargetSchema = z.strictObject({
 
 const ModelTiersSchema = z.strictObject({ deep: nonEmpty, standard: nonEmpty, fast: nonEmpty });
 
+const GateLevelsSchema = z
+  .array(z.enum(GATE_LEVELS satisfies Exhaustive<GateLevel, typeof GATE_LEVELS>))
+  .default(() => [...GATE_LEVELS]);
+
+const RawQualityScopeSchema = z.strictObject({
+  name: z.string().regex(SLUG, SLUG_MESSAGE),
+  paths: z.array(nonEmpty).min(1),
+  unit: z.array(command).default([]),
+  integration: z.array(command).default([]),
+  e2e: z.array(command).default([]),
+});
+
+const RawQualitySchema = z.strictObject({
+  always: z.array(command).default([]),
+  full_when: z.array(nonEmpty).default([]),
+  skip: z.array(nonEmpty).default([]),
+  scopes: z.array(RawQualityScopeSchema).default([]),
+  gates: z.strictObject({ task: GateLevelsSchema, release: GateLevelsSchema }).prefault({}),
+});
+
+function toQualityConfig(raw: z.output<typeof RawQualitySchema>): QualityConfig {
+  return {
+    always: raw.always,
+    fullWhen: raw.full_when,
+    skip: raw.skip,
+    scopes: raw.scopes.map(s => ({
+      name: s.name,
+      paths: s.paths,
+      unit: s.unit,
+      integration: s.integration,
+      e2e: s.e2e,
+    })),
+    gates: { task: raw.gates.task, release: raw.gates.release },
+  };
+}
+
 export type TargetConfig = {
   name: string;
   environment: string;
@@ -134,7 +183,9 @@ const RawConfigSchema = z
     agents: z.array(nonEmpty).default([]),
     content_language: nonEmpty.default('en'),
     merge_policy: z.enum(['owner_only', 'agent_on_request']).default('owner_only'),
-    quality_gate: z.array(nonEmpty).default([]),
+    quality_gate: z.array(command).default([]),
+    /** Opt-in scoped gate: which tests run for which changed files. Absent means the full `quality_gate`. */
+    quality: RawQualitySchema.optional(),
     task_types: z.strictObject({
       enabled: z.array(nonEmpty),
       custom: z.array(CustomTypeSchema).default([]),
@@ -216,6 +267,63 @@ const RawConfigSchema = z
       }
     });
 
+    if (cfg.quality) {
+      const checkGlobs = (patterns: string[], path: Array<string | number>): void => {
+        patterns.forEach((pattern, i) => {
+          try {
+            compileGlob(pattern);
+          } catch (err) {
+            if (!(err instanceof GlobError)) throw err;
+            ctx.addIssue({
+              code: 'custom',
+              path: [...path, i],
+              message: `unsupported glob "${pattern}": ${err.message}`,
+            });
+          }
+        });
+      };
+      checkGlobs(cfg.quality.skip, ['quality', 'skip']);
+      checkGlobs(cfg.quality.full_when, ['quality', 'full_when']);
+
+      // The kit quotes each file name it puts in for {changed}: a quote around the placeholder undoes that,
+      // and so does a here-document body, which the shell reads without quotes. One issue per command.
+      const checkChanged = (commands: string[], path: Array<string | number>): void => {
+        commands.forEach((template, i) => {
+          const message = changedInQuotes(template)
+            ? '{changed} must not be inside quotes: the kit quotes each file name itself'
+            : changedInHereDocument(template)
+              ? '{changed} must not be in a here-document: the shell does not read quotes there'
+              : undefined;
+          if (message !== undefined) ctx.addIssue({ code: 'custom', path: [...path, i], message });
+        });
+      };
+      checkChanged(cfg.quality.always, ['quality', 'always']);
+
+      const scopeNames = new Set<string>();
+      cfg.quality.scopes.forEach((scope, i) => {
+        if (scopeNames.has(scope.name)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['quality', 'scopes', i, 'name'],
+            message: `duplicate scope name "${scope.name}"`,
+          });
+        }
+        scopeNames.add(scope.name);
+        checkGlobs(scope.paths, ['quality', 'scopes', i, 'paths']);
+        for (const level of GATE_LEVELS) checkChanged(scope[level], ['quality', 'scopes', i, level]);
+      });
+
+      // Any change that is not skipped can need the full gate (a file in no scope, `full_when`, a scope
+      // with no command), so a block without one would leave a change with nothing to run.
+      if (cfg.quality_gate.length === 0) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['quality', 'scopes'],
+          message: 'quality needs a non-empty quality_gate to fall back to',
+        });
+      }
+    }
+
     let registry: Map<string, TaskTypeDef>;
     try {
       registry = buildTypeRegistry(cfg.task_types.enabled, cfg.task_types.custom);
@@ -272,6 +380,7 @@ export const ConfigSchema = RawConfigSchema.transform(raw => {
     contentLanguage: raw.content_language,
     mergePolicy: raw.merge_policy,
     qualityGate: raw.quality_gate,
+    quality: raw.quality ? toQualityConfig(raw.quality) : undefined,
     taskTypes: { enabled: raw.task_types.enabled, custom: raw.task_types.custom },
     targets,
     models: raw.models,
