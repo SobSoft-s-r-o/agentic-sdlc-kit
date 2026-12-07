@@ -52,7 +52,23 @@ Make Kanban's commitment point real. A task can be filed to a backlog without st
 - Plan written: `docs/superpowers/plans/2026-12-07-backlog-ready-pull.md`, six tasks (config, status and board option; state machine and edit guard; `task new --backlog` and the label; `task pull`; status and next-step lines; instructions and docs). Beyond the spec, as Decisions in the plan: any approval that leaves an approved plan makes a task Ready (Decision 3); a pulled task holds a slot also when its type ends at `planning` (Decision 4); a failed second scan leaves the pull standing with a warning (Decision 7).
 - Plan published for approval (planning, revision 1).
 
+- Owner approved the plan (2026-12-07). Implementation by subagents, one task at a time, each reviewed; the ledger is `.superpowers/sdd/2026-12-07-backlog-ready-pull/progress.md` (git-ignored).
+- Task 1, config, status and board option: `c7f97e5`. Review clean.
+- Task 2, state machine and edit guard: `fb02cc6`, fix `0ba45ca`. Ruling during the review: a publish on a Ready task leaves Ready only for `planning` (back to In progress) or when it needs approval (Paused); another phase without approval stays Ready. Spec and plan corrected in `875949b`.
+- Task 3, `task new --backlog` and the label `sdlc:backlog`: `ace1661`, `88758df`, `59f935f`, `9f4b9f4`. Review clean.
+- Task 4, `src/core/flow.ts` and `sdlc task pull`: `b32442e`, `2bed65e`, fix `3c64e40` (a failed write-back after a lost race now says whether the pull stands).
+- Task 5, `sdlc status` and the next-step lines: `d319888`, `b417e82`. In review.
+
+## Open for the final review
+
+Minor findings the task reviews left open are listed in the ledger, per task. The final review triages them; the ones for the docs go to Task 6 (a bare `flow:` is a config error; Backlog is appended after the existing board options; `reconcile` has the action `task_label`).
+
+## Not verified
+
+- Against a real GitHub board: every test uses the fake tracker or a fake `gh`.
+- This repository does not turn `flow` on (`kit_ref` v0.5.1), so #40 itself did not pass through Ready and a pull.
+
 ## Next
 
-- Wait for the owner's approval of the plan. It makes this task ready for implementation by subagents, one task at a time, each reviewed (`superpowers:subagent-driven-development`).
-- `npm ci` in the worktree before the first task.
+- Review of Task 5, then Task 6 (instructions, skills, guide, goldens).
+- Final review of the whole branch, one fix wave, the quality gate, PR (`Scope: final`, `Targets: npm`), `sdlc review handoff 40 --pr <n>`.
