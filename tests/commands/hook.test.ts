@@ -2188,7 +2188,7 @@ describe('runHook prompt: the waiting task off a task branch', () => {
     await run('claude', 'prompt', { stdin: claudePrompt(APPROVE) });
 
     expect(scan).toHaveBeenCalledTimes(1);
-    expect(scan).toHaveBeenCalledWith({ closedSince: '2026-06-01' });
+    expect(scan).toHaveBeenCalledWith({ closedSince: '2026-06-01', skipBacklog: true });
   });
 
   it('never picks a task for /cancel, which answers no waiting request', async () => {
@@ -2383,7 +2383,26 @@ describe('runHook prompt: the reminder of an owner decision', () => {
     await run('claude', 'prompt', { stdin: claudePrompt('ok') });
 
     expect(scan).toHaveBeenCalledTimes(1);
-    expect(scan).toHaveBeenCalledWith({ closedSince: '2026-06-01' });
+    expect(scan).toHaveBeenCalledWith({ closedSince: '2026-06-01', skipBacklog: true });
+  });
+
+  it('leaves the backlog out of the board read: the tracker is asked to skip it, and the reminder names the paused task', async () => {
+    tracker.seedTask(publishedPlan(11));
+    tracker.seedTask(
+      { ...feature(12, false, 'intake'), status: 'backlog', waitingOn: 'none' },
+      { labels: ['sdlc:task', 'type:feature', 'sdlc:backlog'] },
+    );
+    const scan = vi.spyOn(tracker, 'scanTasks');
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt('ok') });
+
+    expect(result.stderr).toEqual([]);
+    expect(contextLines(result.stdout)).toEqual([decisionReminder(PLANNING_11, 'p1')]);
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(scan).toHaveBeenCalledWith({ closedSince: '2026-06-01', skipBacklog: true });
+    // The tracker left the issue out before reading it: the hook never saw the task.
+    const scanned = await (scan.mock.results[0]?.value as ReturnType<typeof tracker.scanTasks>);
+    expect(scanned.tracked.map(task => task.issue)).toEqual([11]);
   });
 
   it('reminds of the task of the branch first, without a scan', async () => {

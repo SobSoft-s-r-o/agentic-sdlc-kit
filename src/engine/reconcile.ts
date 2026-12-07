@@ -26,7 +26,16 @@ import {
 } from '../core/summary.js';
 import { trustedLogins } from '../core/trust.js';
 import type { Approval, TaskEvent, TaskState, TaskTypeDef } from '../core/types.js';
-import type { IssueComment, PrInfo, ScanOptions, TaskScan, TrackedTask, Tracker } from '../tracker/types.js';
+import {
+  BACKLOG_LABEL,
+  backlogLabelIn,
+  type IssueComment,
+  type PrInfo,
+  type ScanOptions,
+  type TaskScan,
+  type TrackedTask,
+  type Tracker,
+} from '../tracker/types.js';
 import { DEPLOYMENT_LOOKBACK, firstContaining, mergeShasOf, satisfiedTargets } from './deployments.js';
 
 export interface ReconcileAction {
@@ -42,6 +51,8 @@ export interface ReconcileAction {
     | 'fields_synced'
     /** `sdlc:partial` added to or removed from a PR so that it matches its body's `Scope:`; the detail is `PR #<n>: +sdlc:partial` or `-sdlc:partial`. */
     | 'pr_label'
+    /** `sdlc:backlog` added to or removed from a task's issue so that it matches the task state; the detail is `+sdlc:backlog` or `-sdlc:backlog`. */
+    | 'task_label'
     | 'delivery_report'
     | 'cancel_report'
     | 'skipped_unknown_type'
@@ -164,6 +175,11 @@ function runTracker(inner: Tracker, dryRun: boolean): Tracker {
  * 3b. each PR linking the task gets the `sdlc:partial` label when its body says `Scope: partial`
  *    and loses it otherwise (`pr_label`; a PR that links several tasks is labelled once); a
  *    failed label write is an `error` and the other steps still run;
+ * 3c. (in a full run, after the events and the report, before the state is written) the task's issue
+ *    gets the `sdlc:backlog` label while the task is in Backlog and loses it otherwise
+ *    (`task_label`, detail `+sdlc:backlog` or `-sdlc:backlog`; the task state is the truth, the
+ *    label only lets a scan skip Backlog issues). A task in Backlog is otherwise treated like any
+ *    open task. A failed label write is an `error` and the other steps still run;
  * 4. a task awaiting deployment gets `targets_deployed` for the targets deployment evidence
  *    satisfies. When a cancellation or the deployments end the task in this run, the cancel or
  *    delivery report is posted before the state is written, unless a trusted author (tracker
@@ -279,6 +295,7 @@ async function reconcileTask(
   }
   const deliveredNow = await applyDeployments(t);
   const reportPosted = await postOutcomeReport(t, deliveredNow);
+  if (opts.only === 'all') await applyBacklogLabel(t);
   await project(t, reportPosted);
 }
 
@@ -460,6 +477,30 @@ async function applyPartialLabels(t: TaskRun, prs: readonly PrInfo[]): Promise<v
     } catch (error) {
       t.push('error', `PR #${pr.number}: ${reasonOf(error)}`);
     }
+  }
+}
+
+/**
+ * Step 3c: mirrors the task state to the `sdlc:backlog` label of its issue: added while the task is
+ * in Backlog (by the events of this run, if any), removed otherwise, whatever the status (a done task
+ * is repaired too). The label is found without regard to case and removed by the name the issue has.
+ * An issue in the right state costs no write. A failed write is an `error` for the task alone; the
+ * next run tries again.
+ */
+async function applyBacklogLabel(t: TaskRun): Promise<void> {
+  const { ctx, task } = t;
+  const present = backlogLabelIn(task.labels);
+  const wanted = t.state.status === 'backlog';
+  if (wanted === (present !== undefined)) return;
+  try {
+    if (!t.dryRun) {
+      await trackerStep('setLabels', task.issue, () =>
+        ctx.tracker.setLabels(task.issue, wanted ? [BACKLOG_LABEL] : [], wanted ? [] : [present ?? BACKLOG_LABEL]),
+      );
+    }
+    t.push('task_label', `${wanted ? '+' : '-'}${BACKLOG_LABEL}`);
+  } catch (error) {
+    t.push('error', reasonOf(error));
   }
 }
 

@@ -602,9 +602,11 @@ function waitingOf({ issue, state }: TrackedTask, types: TypeRegistry): WaitingD
  * The decisions the owner owes, by issue. A task branch names its task, and resolution stops there:
  * that task's decision, or none when it waits for nothing (or has no state comment); the board is
  * not read for it. Off a task branch, every task on the board that has one: one `scanTasks` (the
- * open tasks and the ones closed today). Either read runs under `SLOW_EVENT_DEADLINE_MS`, and never
- * past the deadline of the hook (`Deadline.within`): the prompt's longer deadline is for writing an
- * approval, not for finding the task. A read that fails or times out is the caller's to handle.
+ * open tasks and the ones closed today, leaving out the issues labelled `sdlc:backlog`: a task that
+ * waits in Backlog owes the owner no decision, and a long backlog must not slow every prompt).
+ * Either read runs under `SLOW_EVENT_DEADLINE_MS`, and never past the deadline of the hook
+ * (`Deadline.within`): the prompt's longer deadline is for writing an approval, not for finding the
+ * task. A read that fails or times out is the caller's to handle.
  */
 async function waitingDecisions(env: HookEnv): Promise<WaitingDecision[]> {
   const types = typeRegistry(env.cfg);
@@ -621,7 +623,7 @@ async function waitingDecisions(env: HookEnv): Promise<WaitingDecision[]> {
         throw error;
       }
     }
-    const { tracked } = await tracker.scanTasks({ closedSince: env.ctx.now().slice(0, 10) });
+    const { tracked } = await tracker.scanTasks({ closedSince: env.ctx.now().slice(0, 10), skipBacklog: true });
     return tracked
       .flatMap(task => waitingOf(task, types) ?? [])
       .sort((a, b) => a.issue - b.issue);
