@@ -2,18 +2,24 @@ import type { Command } from 'commander';
 import { newTask, TransitionError } from '../core/stateMachine.js';
 import { typeRegistry } from '../config/schema.js';
 import { normalizeCommentUrl, recordedRefs, validateOwnerComment } from '../core/approvals.js';
+import { pullLosers, readyQueue, WIP_COLUMN_LABELS, wipCounts } from '../core/flow.js';
+import { displayPhase, STATUS_LABELS } from '../core/projection.js';
 import type { Approval, EndsOn, TaskState, TypeChange, WaitingOn } from '../core/types.js';
 import { StateCommentError } from '../core/stateComment.js';
+import { ConfigError } from '../core/taskTypes.js';
 import { BACKLOG_LABEL, NoStateCommentError, type TrackedTask } from '../tracker/types.js';
 import { findComment } from './approve.js';
 import {
   commit,
+  commitLoaded,
   describeState,
+  expectedOf,
   fetchTask,
   parseCheckpointStatus,
   parseIssueNumber,
   parseWaitingOn,
   persist,
+  reasonOf,
   resolveType,
   runCommand,
   saveAndSync,
@@ -263,7 +269,87 @@ export function taskReopen(ctx: CommandContext, issue: number): Promise<TaskStat
   return commit(ctx, issue, { kind: 'reopened' });
 }
 
-/** Registers `sdlc task new|set-type|checkpoint|reopen`. */
+/** What `task pull` is refused with when the config has no `flow` block: no type has a commitment point then. */
+const PULL_NEEDS_FLOW = 'task pull needs a "flow" block in sdlc.config.yaml';
+
+/** The task that was pulled and its new state, or `null` when no task is Ready. */
+export type PullResult = { pulled: number; state: TaskState } | { pulled: null };
+
+/**
+ * Moves a Ready task into implementation: the commitment point. The task is the named issue, which
+ * must be Ready (or a task whose plan was approved before `flow` was configured), else the Ready
+ * task whose plan was approved first; `{ pulled: null }` when none is. Refused, with nothing written,
+ * while a column that has a work-in-progress limit has reached it. Needs a `flow` block.
+ *
+ * One scan of the open tasks decides. Two agents can pull at the same moment and both see a free
+ * slot, so with an In progress limit the tasks are read once more after the write: when more tasks
+ * hold a slot than the limit allows, the ones pulled last give theirs back, and if this task is one
+ * of them, it is written back exactly as the first scan read it (Ready again) and the pull is
+ * refused. A second scan that fails does not undo the pull: it stands, with a warning, because the
+ * limit was checked before the write. Never queued for `sdlc sync`: a pull replayed later would act
+ * on a board that has changed.
+ */
+export async function taskPull(ctx: CommandContext, input: { issue?: number; agent?: string }): Promise<PullResult> {
+  const { flow } = ctx.cfg;
+  if (flow === undefined) throw new Error(PULL_NEEDS_FLOW);
+  const types = typeRegistry(ctx.cfg);
+  // Every open task, and the ones closed today: a task closed longer ago holds no slot and is not Ready.
+  const closedSince = ctx.now().slice(0, 10);
+  const { tracked } = await trackerStep('scanTasks', undefined, () => ctx.tracker.scanTasks({ closedSince }));
+
+  const chosen =
+    input.issue === undefined ? readyQueue(tracked, types)[0] : tracked.find(task => task.issue === input.issue);
+  if (chosen === undefined) {
+    if (input.issue !== undefined) throw new Error(`#${input.issue} is not an open tracked task`);
+    return { pulled: null };
+  }
+  const type = types.get(chosen.state.type);
+  if (type === undefined) {
+    throw new ConfigError(
+      `Task #${chosen.issue} has task type "${chosen.state.type}", which is not enabled (enabled types: ${[...types.keys()].join(', ')})`,
+    );
+  }
+
+  const full = wipCounts(tracked, types, flow).filter(
+    column => column.limit !== undefined && column.count >= column.limit,
+  );
+  if (full.length > 0) {
+    const columns = full.map(
+      ({ column, count, limit, issues }) =>
+        `${WIP_COLUMN_LABELS[column]} is full (${count} of ${limit}): ${issues.map(issue => `#${issue}`).join(', ')}`,
+    );
+    throw new Error(`Not pulled: ${columns.join('; ')}.`);
+  }
+
+  const state = await commitLoaded(ctx, { task: chosen, type }, { kind: 'task_pulled', agent: input.agent });
+  const pulled: PullResult = { pulled: chosen.issue, state };
+
+  const limit = flow.wip.inProgress;
+  if (limit === undefined) return pulled;
+  let again: TrackedTask[];
+  try {
+    again = (await ctx.tracker.scanTasks({ closedSince })).tracked;
+  } catch (error) {
+    ctx.err?.(
+      `warning: the limit could not be checked after the pull: ${reasonOf(error)} (#${chosen.issue} stays pulled; In progress may be over its limit)`,
+    );
+    return pulled;
+  }
+  const written = again.find(task => task.issue === chosen.issue);
+  if (written === undefined || !pullLosers(again, types, limit).includes(chosen.issue)) return pulled;
+  await saveAndSync(ctx, chosen.issue, chosen.state, type, chosen.issueOpen, { expected: expectedOf(written) });
+  throw new Error(
+    `Not pulled: another pull took the last ${WIP_COLUMN_LABELS.inProgress} slot (${limit} of ${limit}); #${chosen.issue} is Ready again.`,
+  );
+}
+
+/** `Pulled #12: In progress, Implementation`, or that nothing is Ready. */
+const describePull = (result: PullResult): string =>
+  result.pulled === null
+    ? 'No task is Ready.'
+    : `Pulled #${result.pulled}: ${STATUS_LABELS[result.state.status]}, ${displayPhase(result.state.phase)}`;
+
+/** Registers `sdlc task new|set-type|checkpoint|reopen|pull`. */
 export function registerTaskCommand(program: Command, makeContext: ContextFactory): void {
   const task = program.command('task').description('Create and update tracked tasks');
 
@@ -358,5 +444,21 @@ export function registerTaskCommand(program: Command, makeContext: ContextFactor
     .option('--json', 'print machine-readable JSON')
     .action(async (issue: string, options: { json?: boolean }) => {
       await runCommand(makeContext, options, ctx => taskReopen(ctx, parseIssueNumber(issue)), describeState);
+    });
+
+  task
+    .command('pull')
+    .description('Pull the next Ready task into implementation, or the one named, unless a work-in-progress limit is reached')
+    .argument('[issue]', 'issue number; without it the Ready task whose plan was approved first')
+    .option('--agent <text>', 'agent that takes the task, e.g. claude/developer')
+    .option('--json', 'print machine-readable JSON')
+    .action(async (issue: string | undefined, options: { agent?: string; json?: boolean }) => {
+      await runCommand(
+        makeContext,
+        options,
+        ctx =>
+          taskPull(ctx, { issue: issue === undefined ? undefined : parseIssueNumber(issue), agent: options.agent }),
+        describePull,
+      );
     });
 }

@@ -89,7 +89,7 @@ After the project install above, run it as `npx --no-install sdlc <command>`: a 
 
 Tasks and the board:
 
-- `sdlc task new | set-type | checkpoint | reopen` - create a tracked task, change its type, record progress, or reopen a done task. `sdlc task new --backlog` files the task in the backlog instead (it needs a `flow` block in `sdlc.config.yaml`): nothing starts until a phase is started on it, and its issue carries the `sdlc:backlog` label while it waits.
+- `sdlc task new | set-type | checkpoint | reopen | pull` - create a tracked task, change its type, record progress, reopen a done task, or pull a Ready task into implementation. `sdlc task new --backlog` files the task in the backlog instead (it needs a `flow` block in `sdlc.config.yaml`): nothing starts until a phase is started on it, and its issue carries the `sdlc:backlog` label while it waits. `sdlc task pull [<issue>]` (also needs `flow`) takes the Ready task whose plan was approved first, or the one named, into implementation, and is refused with `Not pulled: ...` while a work-in-progress limit of `flow.wip` is reached; it is never queued for `sdlc sync`.
 - `sdlc stage start | publish` - start a phase, or post its result as an issue comment.
 - `sdlc evidence add` - record the evidence (a backup, a dry run) a task type requires before review.
 - `sdlc review handoff` - hand a task over for review with a linked pull request.
