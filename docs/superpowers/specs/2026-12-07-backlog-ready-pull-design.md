@@ -101,6 +101,7 @@ New event `task_pulled`, with an optional agent name. Rules, for a type with a c
 - **`task_pulled`**: needs status `ready`, or the transitional case below. Sets `pulledAt`, starts the phase that follows `planning` in the type, status `in_progress`, waiting on the agent, and the agent name when one is given.
 - **The gate.** `phase_started` into a phase after `planning`, from `planning` or an earlier phase, is refused on a task that was not pulled. So is `review_handoff` from `planning` or an earlier phase. The message names `sdlc task pull <issue>`.
 - **`phase_started` on a Ready task** is refused for every phase, `planning` included: a task leaves Ready by a pull or by a new revision of its plan, never by restarting a phase.
+- **A task that awaits the pull.** A task whose plan is approved, that was not pulled and is before the commitment point awaits the pull whatever its status says (Ready, or Paused after a publish with `--needs-approval`, or In progress after a checkpoint or a type change). `phase_started` is refused for it in every phase, the edit guard refuses edits, and `task_pulled` on it while it is Paused or Blocked says so. It moves on by the pull, by the owner's approval that makes it Ready again, or by a new revision of its plan. (Added after the final review on 2026-12-07: the rules hung on the status `ready`, and a publish of another phase with `--needs-approval` took a task out of that status with its plan approval intact, which lifted the edit guard without a pull.)
 - **`stage_published`** on a Ready task: with `--needs-approval` it is Paused and waits on the owner, as today. A new revision of the plan without it puts the task back In progress in its phase: the revision has dropped the approval, so a Ready task always has an approved plan. A publish of another phase without `--needs-approval` leaves the task Ready, as such a publish leaves any status alone today. (Corrected during implementation on 2026-12-07: the first wording took a Ready task out of Ready on any publish, which lifted the edit guard without a pull.)
 - **`checkpoint`** on a Backlog or Ready task records the steps and the agent text. A `--status` or `--waiting-on` there is refused. This holds for every type.
 - **`stage_published`, `review_handoff` and `evidence_added`** on a Backlog task are refused: start a phase first. This holds for every type.
@@ -111,7 +112,7 @@ New event `task_pulled`, with an optional agent name. Rules, for a type with a c
 
 **`flow` turned off again.** No type has a commitment point, so the gate is gone and `stage start` moves a Ready task on as it moves any task. Backlog tasks still start with `stage start`.
 
-**`sdlc task set-type`.** It writes the state without the state machine, so it gets its own rule: a Ready task whose type is changed goes back to In progress, waiting on the agent, because the change resets the phase and preparation starts again under the new type. A Backlog task stays in Backlog. A type change can still carry a task past the gate (to a type without a commitment point, on through its phases, and back). That is accepted: a weakening type change needs the owner's approval in enforce mode, and such a task is past `planning`, so the limit counts it.
+**`sdlc task set-type`.** It writes the state without the state machine, so it gets its own rule: a Ready task whose type is changed goes back to In progress, waiting on the agent, because the change resets the phase and preparation starts again under the new type. A Backlog task stays in Backlog. A pulled task keeps its slot when its type is changed, also to a type without a commitment point (final review, 2026-12-07: without this a type change freed the slot while the work went on). A type change can still carry a task past the gate: a task of a type without a commitment point that is moved into one with it keeps its phase, also a phase after `planning`, without a plan approval or a pull. The limit counts such a task, but only after the fact. The first wording called this accepted because "a weakening type change needs the owner's approval in enforce mode"; that is not true of these pairs (`weakensEnd` looks only at how the task ends). It is left as it was before this feature and is an open question for the owner.
 
 ### `sdlc task new --backlog`
 
@@ -123,12 +124,12 @@ Creates the issue and the board item as today, with status `backlog`, the type's
 2. Reads every open task with one scan.
 3. The task: the named issue, which must be Ready (or the transitional case above) and of a type with a commitment point. Without an issue, the Ready task of such a type with the oldest plan approval; the lower issue number wins a tie. When nothing is Ready it prints `No task is Ready.` and exits 0.
 4. Limits, each only when configured. The pull is refused when the count has reached the limit:
-   - **In progress**: tasks of a type with a commitment point whose status is `in_progress`, `blocked` or `paused`, whose phase is after `planning`, and whose final PR has not merged (`finalMergedAt` is not set). Preparation does not count. A blocked task counts: it still holds a slot. A `production-data` task that waits for the owner's `/ran` after its merge does not: the agent has nothing left to do on it.
+   - **In progress**: tasks of a type with a commitment point whose status is `in_progress`, `blocked` or `paused`, that were pulled or whose phase is after `planning`, and whose final PR has not merged (`finalMergedAt` is not set); a pulled task counts whatever its type is now. Preparation does not count. A blocked task counts: it still holds a slot. A `production-data` task that waits for the owner's `/ran` after its merge does not: the agent has nothing left to do on it.
    - **In review**: tasks with status `in_review`, of any type.
    - **Awaiting deployment**: tasks with status `awaiting_deployment`.
    The refusal names each full column, its count and limit, and the tasks in it, and exits 1:
    `Not pulled: In progress is full (3 of 3): #30, #33, #35.`
-5. Applies `task_pulled` and writes the state, with the usual optimistic check on the task's own comment.
+5. Applies `task_pulled` and writes the state, with the usual optimistic check on the task's own comment. When the state is written and the board sync after it fails, the pull stands: the command warns (`#41 is pulled, but the board was not updated`) and goes on to step 6.
 6. **Check after the write**, only when `wip.in_progress` is set: scans again. If In progress is now over its limit, the counted tasks are ordered by `pulledAt` (tasks without one first, then the issue number), and the tasks past the limit lose. If this task is one of them, the command writes back the state it read in step 2, so the task is Ready exactly as before, and refuses. Otherwise it keeps the pull. This closes the usual race of two agents pulling at once: the later one goes back. It is a best effort: a write that takes longer than the other agent's write and second scan together can still leave one task too many, and `sdlc status` shows a column over its limit.
 7. Prints `Pulled #41: In progress, Implementation`.
 
@@ -144,7 +145,7 @@ The session-start line of a task branch whose task is Ready names the pull as th
 
 ### Edit guard
 
-`editsAllowed` refuses edits for a task in Backlog or Ready, in every type, with a new gap rule `task-not-started`. The text names the next command: `sdlc stage start` for Backlog, `sdlc task pull` for Ready (or `sdlc stage start` when the type has no commitment point). As with the other edit rules, enforce mode blocks and observe mode warns and records a gap.
+`editsAllowed` refuses edits for a task in Backlog or Ready, in every type, and for a task that awaits the pull (plan approved, not pulled, before the commitment point) whatever its status, with a new gap rule `task-not-started`. The text names the next command: `sdlc stage start` for Backlog, `sdlc task pull` for Ready (or `sdlc stage start` when the type has no commitment point). As with the other edit rules, enforce mode blocks and observe mode warns and records a gap.
 
 ### Board
 
@@ -163,7 +164,7 @@ A Backlog task carries the label `sdlc:backlog`. The task state stays the truth;
 - `task pull`, `sdlc status` and `reconcile` read everything: they need the true counts, the list, and the facts.
 - `reconcile` treats a Backlog task like any open task (an owner's `/cancel` comment, an issue closed by hand, a merged PR, the board sync), so the hint after a failed sync stays true. The sweep gets longer with the backlog, about three calls per task; it runs in the background and has no deadline to miss. The guide says so.
 
-A label that stays on a started task by mistake hides that task from the off-branch approval reminder until `reconcile` repairs it. On the task's own branch the hook reads the task directly and is not affected.
+A label that stays on a started task by mistake, or that someone with triage rights sets by hand, hides that task from the off-branch approval reminder, and from the choice a bare `/approve` makes there, until `reconcile` repairs it. The label never grants or changes anything: the state comment decides. On the task's own branch the hook reads the task directly and is not affected.
 
 ### `sdlc status`
 

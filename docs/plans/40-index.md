@@ -57,11 +57,23 @@ Make Kanban's commitment point real. A task can be filed to a backlog without st
 - Task 2, state machine and edit guard: `fb02cc6`, fix `0ba45ca`. Ruling during the review: a publish on a Ready task leaves Ready only for `planning` (back to In progress) or when it needs approval (Paused); another phase without approval stays Ready. Spec and plan corrected in `875949b`.
 - Task 3, `task new --backlog` and the label `sdlc:backlog`: `ace1661`, `88758df`, `59f935f`, `9f4b9f4`. Review clean.
 - Task 4, `src/core/flow.ts` and `sdlc task pull`: `b32442e`, `2bed65e`, fix `3c64e40` (a failed write-back after a lost race now says whether the pull stands).
-- Task 5, `sdlc status` and the next-step lines: `d319888`, `b417e82`. In review.
+- Task 5, `sdlc status` and the next-step lines: `d319888`, `b417e82`. Review clean. Ruling: with `flow` set the Ready group is in pull order also without a limit (plan corrected in `ec445b9`).
+- Task 6, instructions, skill, guide, README, CHANGELOG, goldens `tests/golden/instructions/flow/`: `1fec616`, `872a389`, `9c147be`, fix `adf3204` (a test that pinned nothing).
+- Final review of the whole branch (`sdlc-final-reviewer`) and a security review (`sdlc-security-reviewer`), both on `411e35b..adf3204`. Two Important findings, one of them found by both:
+  - A Ready task could leave the status `ready` with its plan approval intact (`stage publish <other phase> --needs-approval`, `task set-type`, a checkpoint), and the edit guard then allowed edits without a pull.
+  - A board-sync failure after the pull's own state write skipped the check after the write and hid that the task was pulled.
+- Fix wave, re-reviewed clean (a fuzz of 20,000 random command sequences found no way to edits, a later phase or a review handoff without a pull, apart from the type change named below):
+  - `1523060`: `awaitsPull` (plan approved, not pulled, before the commitment point) blocks edits and phase starts whatever the status.
+  - `727cb51`: `task pull` warns and goes on to the check after a board-sync failure.
+  - `da64b99`: a pulled task keeps its slot when its type changes.
+  - `1ee1671`: skill and guide wording.
+- Design and plan corrected to match the fix wave.
 
-## Open for the final review
+## Open
 
-Minor findings the task reviews left open are listed in the ledger, per task. The final review triages them; the ones for the docs go to Task 6 (a bare `flow:` is a config error; Backlog is appended after the existing board options; `reconcile` has the action `task_label`).
+- **For the owner:** `task set-type` from a type without a commitment point (`spike`, `analysis`, `artifact`) into one with it keeps a phase after `planning`, so such a task reaches implementation without a plan approval or a pull. The limit counts it only after the fact. It was so before this feature (the plan approval was skipped the same way). The design first called it accepted on a premise that does not hold. A fix would reset the phase on such a change; not done here.
+- Left as they are, with reasons in the ledger: the label `sdlc:backlog` on a started task hides it from the prompt hook until `reconcile` repairs it; the hook's 10-minute "edits allowed" cache outlives a move into Ready. Both are in `docs/guide/control-and-safety.md`.
+- Minor, not fixed: the pull warning after a sync failure says `run "sdlc reconcile"` twice; `CHANGELOG.md` says edits are refused "in Backlog or Ready" and does not name the task that awaits the pull; a task that awaits the pull while In progress or Paused gets no pull hint and is not taken by a bare `sdlc task pull` (every refusal it meets names `sdlc task pull <n>`).
 
 ## Not verified
 
@@ -70,5 +82,5 @@ Minor findings the task reviews left open are listed in the ledger, per task. Th
 
 ## Next
 
-- Review of Task 5, then Task 6 (instructions, skills, guide, goldens).
-- Final review of the whole branch, one fix wave, the quality gate, PR (`Scope: final`, `Targets: npm`), `sdlc review handoff 40 --pr <n>`.
+- Quality gate, push, PR (`Scope: final`, `Targets: npm`), `sdlc review handoff 40 --pr <n>`, then wait for the owner.
+- After the merge: `sdlc worktree finish 40` from the main checkout; the release to npm is the owner's.
