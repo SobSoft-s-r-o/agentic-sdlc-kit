@@ -132,6 +132,8 @@ A pull is refused, with nothing written, while a column that has a limit is full
 - `#41 stays pulled although another pull took the last In progress slot (3 of 3): ...`, or a warning that says `(#41 stays pulled; In progress may be over its limit)`. The pull stands, but In progress is over its limit. Tell the owner.
 
 Edits are refused for a task that waits in Backlog or Ready (the rule `task-not-started`). The message names the next command: `sdlc stage start` for Backlog, `sdlc task pull` for Ready. In enforce mode the edit is blocked; in observe mode you are warned and a gap is recorded. A `task checkpoint` on such a task records the steps and the agent, but not `--status` or `--waiting-on`.
+
+`task pull` is never queued for `sdlc sync`: when GitHub is unreachable it fails, so run it again when GitHub is back.
 {{/if}}
 
 ## 4. Evidence before review

@@ -132,6 +132,8 @@ A pull is refused, with nothing written, while a column that has a limit is full
 
 Edits are refused for a task that waits in Backlog or Ready (the rule `task-not-started`). The message names the next command: `sdlc stage start` for Backlog, `sdlc task pull` for Ready. In enforce mode the edit is blocked; in observe mode you are warned and a gap is recorded. A `task checkpoint` on such a task records the steps and the agent, but not `--status` or `--waiting-on`.
 
+`task pull` is never queued for `sdlc sync`: when GitHub is unreachable it fails, so run it again when GitHub is back.
+
 ## 4. Evidence before review
 
 Some types need evidence before `review handoff` is accepted (production-data: a backup and a dry run):

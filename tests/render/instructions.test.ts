@@ -794,6 +794,8 @@ describe('the flow block', () => {
     expect(text).toMatch(/tell the owner/);
     // An edit is refused for a task that waits in Backlog or Ready.
     expect(text).toContain('task-not-started');
+    // A pull is never replayed by sync.
+    expect(text).toContain('`task pull` is never queued for `sdlc sync`');
     // The section sits between the owner decisions and the evidence.
     expect(text.indexOf('## Backlog, Ready and pull')).toBeGreaterThan(text.indexOf('## 3. Owner decisions'));
     expect(text.indexOf('## Backlog, Ready and pull')).toBeLessThan(text.indexOf('## 4. Evidence before review'));
