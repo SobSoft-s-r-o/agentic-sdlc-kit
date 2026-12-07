@@ -66,6 +66,7 @@ To check that your harness really runs the hooks, switch to `enforce`, ask the a
 Before every tool call, these are checked. Unless a line says otherwise, `enforce` blocks them, `observe` warns, and both record a gap:
 
 - **Editing a non-doc file outside a tracked task** (on `main`, or on a branch whose issue has no task), **for a finished task, or before the plan is approved.** Exempt: everything under `docs/` and any `*.md` file, the debugging phase, and task types without a planning phase.
+- **Editing a non-doc file for a task that waits in Backlog or Ready** (rule `task-not-started`; a `flow` block is what puts tasks there). The message names the next command: `sdlc stage start` for Backlog, `sdlc task pull` for Ready. This holds in the debugging phase and for task types without a planning phase too. `docs/` and `*.md` files stay exempt.
 - **Editing the kit's own control files** (`enforce` only; `observe` does nothing here): `sdlc.config.yaml`, `.git`, `.sdlc/` (except custom roles), the harness settings and `.mcp.json`.
 - **A subagent without a role and model tier.**
 - **`gh pr merge --admin`**, and merges through `gh api` (REST merge, GraphQL `mergePullRequest` or `enablePullRequestAutoMerge`).
@@ -75,6 +76,8 @@ Before every tool call, these are checked. Unless a line says otherwise, `enforc
 - **`sdlc config set`** (changing the mode).
 - **Removing or overwriting the kit**: `sdlc uninstall` and `sdlc init --overwrite-modified`. Blocked in both modes; `uninstall --dry-run` is allowed.
 - **Running the hooks by hand.** Blocked in both modes.
+
+The pull is not a hook. With a `flow` block, `sdlc` itself refuses `stage start` into a phase after `planning` and `review handoff` for a task that is at `planning` or earlier and was not pulled, and it refuses `task pull` while a work-in-progress limit is reached. These refusals come from the commands, so they hold in `observe` as well as `enforce`, for every harness. Only the edit rule above is advice in `observe`.
 
 ## Secrets
 
@@ -108,6 +111,7 @@ The tier maps to a model per harness under `models:` (Claude: `opus`, `sonnet`, 
 
 - **The hooks are a referee, not a sandbox.** They fail open on their own errors, and an agent with a shell could work around them. The hard guarantees come from GitHub's side: branch protection, merges being yours, push protection and the account split. See the [threat model](../threat-model.md).
 - **`observe` never blocks**, except the secret guard. If you expect blocks, switch to `enforce`.
+- **A pull takes a slot, not a lock.** Two sessions can still work on one task. The In progress limit is checked when a task is pulled: two agents that pull at the same moment are sorted out by a second read, and the later pull is put back. That is best effort. A slow write can leave one task too many, and when the second read fails the pull stands with a warning. `sdlc status` shows a column over its limit as `over the limit`.
 - **The task lookup before a tool call has a 3-second deadline.** On a slow network an edit can be let through with a warning.
 - **A harness must trust the project** before it runs project hooks. Nothing in the repository can do that for you.
 - **Branch protection** from `init` requires a pull request and blocks force pushes and branch deletion, but requires no reviews and exempts administrators, so you (or an admin token) can still push around it. It is set only when the branch has none, and repositories using rulesets keep their own rules.

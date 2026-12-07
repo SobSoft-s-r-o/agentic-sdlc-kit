@@ -10,6 +10,8 @@ The board is a normal GitHub Projects (v2) board, owned by your organization or 
 
 `init` adds five options to the built-in Status field: Ready, Blocked, Paused, In review and Awaiting deployment. Todo, In Progress and Done already exist. GitHub keeps the existing options first, so the columns appear in the order Todo, In Progress, Done, Ready, Blocked, Paused, In review, Awaiting deployment. You can reorder the columns in the view.
 
+With a `flow` block in the config, Backlog is a sixth option, added by `sdlc board ensure` (see [`flow`](configuration.md#flow)). On a board that already has the other options, `ensure` only appends, so the Backlog column comes last. Drag it to the left once. `sdlc` matches options by name, not position.
+
 | Status | Meaning | Typical cause |
 |---|---|---|
 | In progress | The agent is working on a phase | `stage start`, an approval |
@@ -18,7 +20,10 @@ The board is a normal GitHub Projects (v2) board, owned by your organization or 
 | In review | A PR is handed over to you | `review handoff` |
 | Awaiting deployment | Merged; a deploy target is still pending | the merge of a final PR, for types that end on a deploy |
 | Done | The task ended; the issue is closed | merge, deploy record, `/accept`, `/ran` or `/cancel` |
-| Ready | Ready to be picked up | an option for your own use; no `sdlc` command sets it |
+| Backlog | Filed, not started | `task new --backlog` |
+| Ready | The plan is approved; the task waits to be pulled | your approval of the plan |
+
+Backlog and Ready are set only when the config has a `flow` block. Your approval of a plan makes a task Ready only for a task type with a `planning` phase, and `task pull` takes it from Ready into implementation. Without `flow`, Ready is an option for your own use that no `sdlc` command sets, and no command files a task in Backlog.
 
 ## Fields
 
@@ -39,7 +44,7 @@ Open a card to see the issue, the state comment and the fields side by side:
 
 ![A card's side panel: the state JSON and the fields Phase, Task type, Waiting on, Summary](../images/board-05-item-fields.png)
 
-The "Backlog" pill in the panel header is GitHub's own issue field, not one the kit sets; the kit's status is the **Status** field.
+The "Backlog" pill in the panel header is GitHub's own issue field, not one the kit sets; the kit's status is the **Status** field. With a `flow` block the Status field has a Backlog option too.
 
 ## Views
 
@@ -69,6 +74,18 @@ The demo task from [Task lifecycle](task-lifecycle.md), card by card:
 | owner merges; `reconcile` | Awaiting deployment | Delivery | External |
 | `deploy record --target web --sha <commit>` | Done (issue closed) | Delivery | — |
 
+With a `flow` block the route changes at the plan. A task can start in Backlog, and your approval of the plan makes it Ready until it is pulled:
+
+| Command | Status | Phase | Waiting on |
+|---|---|---|---|
+| `task new --backlog` | Backlog | Intake | — |
+| `stage start 3 brainstorming` … `planning`, the design approved on the way | In progress | each phase | Agent |
+| `stage publish 3 planning --needs-approval` | Paused | Planning | Owner |
+| owner `/approve` of the plan, recorded | Ready | Planning | — |
+| `task pull 3` | In progress | Implementation | Agent |
+
+The rows after that, from `review handoff 3 --pr 5` on, are the same as above. The task leaves Backlog with the first `stage start`, and its issue loses the label `sdlc:backlog`. A pull is refused while a work-in-progress limit is reached, and the card stays in Ready.
+
 ![The design waits for approval: Paused](../images/board-02-paused.png)
 
 ![Merged, not yet deployed: Awaiting deployment](../images/board-04-awaiting-deployment.png)
@@ -80,5 +97,27 @@ The terminal view of the same board. It is read-only and creates nothing:
 ![sdlc status: tasks grouped by status, and what waits for sync](../images/board-01-status.png)
 
 It lists tasks by status, what waits on you, what is stale (awaiting deployment, or paused on the agent, for longer than `--stale-days`, default 7), issues that are not tracked, what `reconcile` would change, what waits for `sdlc sync`, and worktrees that no live task needs. Ask your agent "what is the status?" and it answers from this, without creating a task.
+
+With a `flow` block, Backlog comes first among the groups, and Ready lists the tasks in pull order: the task whose plan was approved first is at the top, and `sdlc task pull` takes from the top. When `flow` sets a limit, the Ready heading reads `Ready, in pull order (2)`, and a block follows the groups:
+
+```text
+Backlog (2)
+  #44 Export to CSV (feature, Intake, 3d)
+  #45 Login redirect loops (bugfix, Intake, 1d)
+Ready, in pull order (2)
+  #41 Add search (feature, Planning, 2d)
+  #43 Dark mode (feature, Planning, 0d)
+In progress (4)
+  ...
+
+Work in progress
+  In progress, past planning: 3 of 3, full
+  In review: 1 of 5
+  Awaiting deployment: 4 of 12
+```
+
+The block lists only the columns that have a limit, and appears as soon as one limit is set, also when no task is tracked. A column at its limit reads `full`, and one over it reads `over the limit` (`4 of 3, over the limit`). The In progress group counts every task with that status, preparation included. Its limit counts only work past planning: a task that was pulled, or started before `flow` was turned on, that is In progress, Blocked or Paused and whose final PR is not merged. In review and Awaiting deployment count every task with that status. Without a limit the Ready group is still in pull order, but its heading stays `Ready (2)` and there is no block.
+
+`sdlc status --json` has `byStatus.backlog`, and with a limit a `wip` list: the column, its count, its limit and its tasks.
 
 Next: [Control and safety](control-and-safety.md)
