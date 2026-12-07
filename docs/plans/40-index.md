@@ -28,6 +28,7 @@ Make Kanban's commitment point real. A task can be filed to a backlog without st
 ## Files
 
 - Spec: `docs/superpowers/specs/2026-12-07-backlog-ready-pull-design.md`.
+- Plan: `docs/superpowers/plans/2026-12-07-backlog-ready-pull.md`.
 
 ## Done
 
@@ -47,7 +48,11 @@ Make Kanban's commitment point real. A task can be filed to a backlog without st
 - Design written (`636d353`). Builder check by `sdlc-architect`: no statement contradicted by the code; four questions, all settled in the design as my calls (what `reconcile` does for a Backlog task, the `/ran` wait and the limit, `set-type`, a restarted phase on a Ready task), and the scan filters labels in code, not through the search index.
 - Design published for approval (brainstorming, revision 1).
 
+- Owner approved the design (2026-12-07). Planning started.
+- Plan written: `docs/superpowers/plans/2026-12-07-backlog-ready-pull.md`, six tasks (config, status and board option; state machine and edit guard; `task new --backlog` and the label; `task pull`; status and next-step lines; instructions and docs). Beyond the spec, as Decisions in the plan: any approval that leaves an approved plan makes a task Ready (Decision 3); a pulled task holds a slot also when its type ends at `planning` (Decision 4); a failed second scan leaves the pull standing with a warning (Decision 7).
+- Plan published for approval (planning, revision 1).
+
 ## Next
 
-- Wait for the owner's approval of the design.
-- Then: planning (`superpowers:writing-plans`), publish the plan with `--needs-approval`.
+- Wait for the owner's approval of the plan. It makes this task ready for implementation by subagents, one task at a time, each reviewed (`superpowers:subagent-driven-development`).
+- `npm ci` in the worktree before the first task.
