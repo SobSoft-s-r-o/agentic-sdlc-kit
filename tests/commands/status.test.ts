@@ -6,10 +6,10 @@ import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CommandContext } from '../../src/commands/context.js';
 import { describeStatus, registerStatusCommand } from '../../src/commands/status.js';
-import { loadConfig, typeRegistry } from '../../src/config/schema.js';
+import { loadConfig, typeRegistry, type Config } from '../../src/config/schema.js';
 import { newTask } from '../../src/core/stateMachine.js';
-import type { TaskState } from '../../src/core/types.js';
-import { statusReport, type StatusReport } from '../../src/engine/status.js';
+import type { Status, TaskState } from '../../src/core/types.js';
+import { statusReport, type StatusReport, type TaskSummary } from '../../src/engine/status.js';
 import { GAPS_FILE, OUTBOX_FILE } from '../../src/hooks/localLog.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 import { createTestRepo } from '../support/gitRepo.js';
@@ -28,12 +28,12 @@ afterEach(() => {
   process.exitCode = exitCode;
 });
 
-function setup() {
+function setup(config: Config = cfg) {
   const tracker = new FakeTracker();
-  tracker.owners = [...cfg.owners];
+  tracker.owners = [...config.owners];
   const out: unknown[] = [];
   const err: string[] = [];
-  const ctx: CommandContext = { tracker, cfg, now: () => NOW, out: data => out.push(data), err: text => err.push(text) };
+  const ctx: CommandContext = { tracker, cfg: config, now: () => NOW, out: data => out.push(data), err: text => err.push(text) };
   return { tracker, ctx, out, err };
 }
 
@@ -336,6 +336,146 @@ describe('describeStatus', () => {
 
     expect(text).toContain('Paused on the agent for more than 7 days (1)');
     expect(text).toContain('#4 Stuck');
+  });
+});
+
+describe('describeStatus: the backlog, the Ready queue and the limits', () => {
+  const summary = (issue: number, status: Status, overrides: Partial<TaskSummary> = {}): TaskSummary => ({
+    issue,
+    title: `Task ${issue}`,
+    status,
+    phase: 'planning',
+    type: 'feature',
+    pendingTargets: [],
+    updatedAt: ago(1),
+    ageDays: 1,
+    ...overrides,
+  });
+  /** An empty report with `byStatus` filled in for the statuses given, and `wip` when it is. */
+  const built = async (
+    groups: Partial<Record<Status, TaskSummary[]>>,
+    extra: Partial<StatusReport> = {},
+  ): Promise<StatusReport> => {
+    const empty = await statusReport(setup().ctx, { staleDays: 7 });
+    return { ...empty, byStatus: { ...empty.byStatus, ...groups }, ...extra };
+  };
+  const WIP: NonNullable<StatusReport['wip']> = [
+    { column: 'inProgress', count: 3, limit: 3, issues: [1, 2, 3] },
+    { column: 'inReview', count: 1, limit: 5, issues: [4] },
+    { column: 'awaitingDeployment', count: 4, limit: 12, issues: [5, 6, 7, 8] },
+  ];
+  const groups = {
+    backlog: [summary(10, 'backlog', { phase: 'intake' })],
+    ready: [summary(11, 'ready'), summary(12, 'ready')],
+    in_progress: [summary(13, 'in_progress', { phase: 'implementation' })],
+  };
+
+  it('lists the sections in the order Backlog, Ready, In progress', async () => {
+    const text = describeStatus(await built(groups), 7);
+
+    const at = (heading: string): number => text.indexOf(heading);
+    expect(at('Backlog (1)')).toBeGreaterThanOrEqual(0);
+    expect(at('Backlog (1)')).toBeLessThan(at('Ready (2)'));
+    expect(at('Ready (2)')).toBeLessThan(at('In progress (1)'));
+  });
+
+  it('names the Ready heading "in pull order" when the report carries the limits, and not otherwise', async () => {
+    const limited = describeStatus(await built(groups, { wip: WIP }), 7);
+    const plain = describeStatus(await built(groups), 7);
+
+    expect(limited).toContain('Ready, in pull order (2)');
+    expect(limited).not.toContain('Ready (2)');
+    expect(plain).toContain('Ready (2)');
+    expect(plain).not.toContain('pull order');
+  });
+
+  it('prints the Work in progress block after the status groups and before Waiting on the owner', async () => {
+    const text = describeStatus(
+      await built({ ...groups, paused: [summary(14, 'paused', { phase: 'brainstorming' })] }, {
+        wip: WIP,
+        waitingOnOwner: [summary(14, 'paused', { phase: 'brainstorming' })],
+      }),
+      7,
+    );
+
+    expect(text).toContain(
+      [
+        'Work in progress',
+        '  In progress, past planning: 3 of 3, full',
+        '  In review: 1 of 5',
+        '  Awaiting deployment: 4 of 12',
+      ].join('\n'),
+    );
+    const at = (heading: string): number => text.indexOf(heading);
+    expect(at('Paused (1)')).toBeLessThan(at('Work in progress'));
+    expect(at('Work in progress')).toBeLessThan(at('Waiting on the owner (1)'));
+    // A block of its own, set apart from the groups and the section after it by a blank line.
+    expect(text).toContain('\n\nWork in progress\n');
+    expect(text).toContain('Awaiting deployment: 4 of 12\n\nWaiting on the owner (1)');
+  });
+
+  it('says a column over its limit is over the limit', async () => {
+    const text = describeStatus(
+      await built(groups, { wip: [{ column: 'inProgress', count: 4, limit: 3, issues: [1, 2, 3, 4] }] }),
+      7,
+    );
+
+    expect(text).toContain('Work in progress\n  In progress, past planning: 4 of 3, over the limit');
+  });
+
+  it('lists only the columns the report holds', async () => {
+    const text = describeStatus(await built(groups, { wip: [WIP[1]!] }), 7);
+
+    expect(text).toContain('Work in progress\n  In review: 1 of 5');
+    expect(text).not.toContain('past planning');
+    expect(text).not.toContain('Awaiting deployment: ');
+  });
+
+  it('prints no block without the limits in the report', async () => {
+    expect(describeStatus(await built(groups), 7)).not.toContain('Work in progress');
+  });
+
+  describe('of a real report', () => {
+    const flow: Config = { ...cfg, flow: { wip: { inProgress: 2, inReview: 5 } } };
+    const stateIn = (issue: number, overrides: Partial<TaskState>): TaskState => task(issue, overrides);
+
+    it('prints the queue in pull order and the limits, and carries wip in the JSON', async () => {
+      const h = setup(flow);
+      const approval = (at: string) => ({ source: 'comment' as const, ref: `https://example.test/${at}`, by: 'shop-owner', at });
+      const ready = (issue: number, approvedAgo: number): TaskState =>
+        stateIn(issue, {
+          status: 'ready',
+          phase: 'planning',
+          waitingOn: 'none',
+          stages: { planning: { revision: 1, publishedAt: ago(approvedAgo + 1), approval: approval(ago(approvedAgo)) } },
+        });
+      h.tracker.seedTask(ready(21, 2), { title: 'Newer plan' });
+      h.tracker.seedTask(ready(22, 9), { title: 'Older plan' });
+      h.tracker.seedTask(stateIn(23, { status: 'in_progress', phase: 'implementation', pulledAt: ago(1) }), { title: 'Underway' });
+
+      await run(h);
+      const text = h.out[0] as string;
+
+      expect(text).toContain('Ready, in pull order (2)');
+      expect(text.indexOf('#22 Older plan')).toBeLessThan(text.indexOf('#21 Newer plan'));
+      expect(text).toContain('Work in progress\n  In progress, past planning: 1 of 2\n  In review: 0 of 5');
+      expect(text).not.toContain('Awaiting deployment: ');
+
+      await run(h, '--json');
+      expect((JSON.parse(h.out[1] as string) as StatusReport).wip).toEqual([
+        { column: 'inProgress', count: 1, limit: 2, issues: [23] },
+        { column: 'inReview', count: 0, limit: 5, issues: [] },
+      ]);
+    });
+
+    it('prints what it printed before without the flow block', async () => {
+      const h = setup();
+      h.tracker.seedTask(stateIn(23, { status: 'in_progress', phase: 'implementation', pulledAt: ago(1) }), { title: 'Underway' });
+
+      await run(h);
+
+      expect(h.out[0]).toBe('In progress (1)\n  #23 Underway (feature, Implementation, 30d)');
+    });
   });
 });
 
