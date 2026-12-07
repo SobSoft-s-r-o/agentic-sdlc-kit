@@ -433,6 +433,97 @@ describe('taskPull', () => {
       expect(h.err[0]).toContain('FakeTracker.scanTasks failed');
     });
 
+    describe('when the board sync after the pull\'s own write fails', () => {
+      const warning = (issue: number): string =>
+        `warning: #${issue} is pulled, but the board was not updated (syncFields failed for #${issue}: ` +
+        'FakeTracker.syncFields failed (injected by failNext) ' +
+        `(the state of #${issue} is saved; run "sdlc reconcile" to finish syncing)); run "sdlc reconcile"`;
+
+      it('keeps the pull, warns, and checks the limit as after a clean write', async () => {
+        const h = setup(flowCfg({ inProgress: 1 }));
+        const issue = await readyTask(h);
+        const scan = vi.spyOn(h.tracker, 'scanTasks');
+        h.tracker.failNext('syncFields');
+
+        const result = await taskPull(h.ctx, {});
+
+        const state = await stateOf(h.tracker, issue);
+        expect(state).toMatchObject({ status: 'in_progress', phase: 'implementation', waitingOn: 'agent' });
+        expect(state.pulledAt).toBeDefined();
+        expect(result).toEqual({ pulled: issue, state });
+        expect(scan).toHaveBeenCalledTimes(2);
+        expect(h.err).toEqual([warning(issue)]);
+        // The board still shows Ready: the failed step is the one that would have moved the card.
+        expect(h.tracker.fields.get(issue)).toMatchObject({ status: 'Ready' });
+      });
+
+      it('still puts the task back to Ready when another pull took the last slot first', async () => {
+        const h = setup(flowCfg({ inProgress: 1 }));
+        await readyTask(h);
+        await readyTask(h);
+        const { read, scan } = racer(h, EARLIER);
+        h.tracker.failNext('syncFields');
+
+        await expect(taskPull(h.ctx, { issue: 1 })).rejects.toThrow(
+          'Not pulled: another pull took the last In progress slot (1 of 1); #1 is Ready again.',
+        );
+
+        expect(scan).toHaveBeenCalledTimes(2);
+        expect(await stateOf(h.tracker, 1)).toEqual(read.first);
+        expect(await stateOf(h.tracker, 1)).toMatchObject({ status: 'ready', waitingOn: 'none' });
+        expect(await stateOf(h.tracker, 2)).toMatchObject({ status: 'in_progress', pulledAt: EARLIER });
+        expect(h.err).toEqual([warning(1)]);
+      });
+
+      it('keeps the pull and warns without a second scan when In progress has no limit', async () => {
+        const h = setup(flowCfg({ inReview: 5 }));
+        const issue = await readyTask(h);
+        const scan = vi.spyOn(h.tracker, 'scanTasks');
+        h.tracker.failNext('syncFields');
+
+        const result = await taskPull(h.ctx, {});
+
+        expect(result).toMatchObject({ pulled: issue });
+        expect(await stateOf(h.tracker, issue)).toMatchObject({ status: 'in_progress', phase: 'implementation' });
+        expect(scan).toHaveBeenCalledTimes(1);
+        expect(h.err).toEqual([warning(issue)]);
+      });
+    });
+
+    describe('when the pull\'s own state write fails', () => {
+      it('still throws, names the other pull as the likely cause, and scans nothing again', async () => {
+        const h = setup(flowCfg({ inProgress: 1 }));
+        const issue = await readyTask(h);
+        const scan = vi.spyOn(h.tracker, 'scanTasks');
+        h.tracker.concurrentWriteBeforeNextWriteState(issue);
+
+        await expect(taskPull(h.ctx, {})).rejects.toMatchObject({
+          name: 'CommandError',
+          step: 'writeState',
+          message:
+            'writeState failed for #1: state of #1 changed since it was read; re-run ' +
+            '(another pull may have taken #1; run the command again)',
+        });
+
+        expect(scan).toHaveBeenCalledTimes(1);
+        expect(h.err).toEqual([]);
+        expect(await stateOf(h.tracker, issue)).toMatchObject({ status: 'ready', waitingOn: 'none' });
+      });
+
+      it('throws for any failure of the write, with no warning and no second scan', async () => {
+        const h = setup(flowCfg({ inProgress: 1 }));
+        const issue = await readyTask(h);
+        const scan = vi.spyOn(h.tracker, 'scanTasks');
+        h.tracker.failNext('writeState');
+
+        await expect(taskPull(h.ctx, {})).rejects.toThrow(/^writeState failed for #1: FakeTracker\.writeState failed/);
+
+        expect(scan).toHaveBeenCalledTimes(1);
+        expect(h.err).toEqual([]);
+        expect(await stateOf(h.tracker, issue)).toMatchObject({ status: 'ready' });
+      });
+    });
+
     it('does not scan a second time when In progress has no limit', async () => {
       const h = setup(flowCfg({ inReview: 5 }));
       await readyTask(h);

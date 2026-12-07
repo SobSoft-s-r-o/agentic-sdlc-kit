@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { newTask, TransitionError } from '../core/stateMachine.js';
+import { applyEvent, newTask, TransitionError } from '../core/stateMachine.js';
 import { typeRegistry } from '../config/schema.js';
 import { normalizeCommentUrl, recordedRefs, validateOwnerComment } from '../core/approvals.js';
 import { pullLosers, readyQueue, WIP_COLUMN_LABELS, wipCounts } from '../core/flow.js';
@@ -12,7 +12,6 @@ import { findComment } from './approve.js';
 import {
   CommandError,
   commit,
-  commitLoaded,
   describeState,
   expectedOf,
   fetchTask,
@@ -287,8 +286,10 @@ export type PullResult = { pulled: number; state: TaskState } | { pulled: null }
  * hold a slot than the limit allows, the ones pulled last give theirs back, and if this task is one
  * of them, it is written back exactly as the first scan read it (Ready again) and the pull is
  * refused. A second scan that fails does not undo the pull: it stands, with a warning, because the
- * limit was checked before the write. Never queued for `sdlc sync`: a pull replayed later would act
- * on a board that has changed.
+ * limit was checked before the write. Neither does a board step that fails after the pull's own
+ * state write: the pull stands, with a warning to run `sdlc reconcile`, and the check above still
+ * runs. Only a failed state write ends the command with an error (no pull happened). Never queued
+ * for `sdlc sync`: a pull replayed later would act on a board that has changed.
  */
 export async function taskPull(ctx: CommandContext, input: { issue?: number; agent?: string }): Promise<PullResult> {
   const { flow } = ctx.cfg;
@@ -322,7 +323,16 @@ export async function taskPull(ctx: CommandContext, input: { issue?: number; age
     throw new Error(`Not pulled: ${columns.join('; ')}.`);
   }
 
-  const state = await commitLoaded(ctx, { task: chosen, type }, { kind: 'task_pulled', agent: input.agent });
+  const state = applyEvent(chosen.state, { kind: 'task_pulled', agent: input.agent }, type, ctx.now());
+  try {
+    await persist(ctx, { task: chosen, type }, state, {
+      writeHint: `another pull may have taken #${chosen.issue}; run the command again`,
+    });
+  } catch (error) {
+    // Once the state comment is written the pull stands: a later step (board fields, the issue, a label) only leaves the board behind.
+    if (!(error instanceof CommandError) || error.step === 'writeState') throw error;
+    ctx.err?.(`warning: #${chosen.issue} is pulled, but the board was not updated (${reasonOf(error)}); run "sdlc reconcile"`);
+  }
   const pulled: PullResult = { pulled: chosen.issue, state };
 
   const limit = flow.wip.inProgress;
