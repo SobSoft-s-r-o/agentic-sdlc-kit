@@ -186,7 +186,7 @@ Work in progress
 
 `In progress (4)` counts every task with that status, preparation included; the limit counts only work past planning, and the block says so. A column over its limit reads `4 of 3, over the limit`.
 
-`--json` gains `byStatus.backlog` (always present, empty without the feature: an additive change) and, with `flow` set, a `wip` object with the count, the limit and the issues of each limited column.
+`--json` gains `byStatus.backlog` (always present, empty without the feature: an additive change) and, when `flow` sets a limit, a `wip` list with the count, the limit and the issues of each limited column.
 
 ### Instructions, skills, docs
 
