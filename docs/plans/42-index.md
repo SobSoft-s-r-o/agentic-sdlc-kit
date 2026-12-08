@@ -25,6 +25,8 @@ Worktree: `.worktrees/42-definition-of-ready-a-plan-is-checked`, branch `task/42
 
 ## Done
 - Brainstorming questions settled; design written; builder check folded in.
+- Design approved by the owner (2026-12-08). Planning started.
+- Plan written: `docs/superpowers/plans/2026-12-08-definition-of-ready.md` (5 tasks), published for approval.
 
 ## Next
-- Brainstorming published with `--needs-approval`; wait for the owner's approval, then writing-plans.
+- Wait for the owner's approval of the plan, then subagent-driven implementation, Task 1.
