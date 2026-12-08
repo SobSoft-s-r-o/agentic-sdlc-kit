@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { checkReadyBlock, DEFAULT_MAX_TOUCH, type ReadyCheck } from '../../src/core/ready.js';
 import type { ReadyRecord } from '../../src/core/types.js';
 
@@ -170,9 +170,21 @@ describe('checkReadyBlock: finding the block', () => {
     expect(check(text)).toEqual({ ok: true, record: EXPECTED });
   });
 
-  it('does not close a fence on a shorter line or on a line with text after it', () => {
-    const shorter = `\`\`\`\`markdown\n\`\`\`\n\`\`\` text\n\`\`\`sdlc-ready\n${yamlOf()}\n\`\`\`\n`;
-    expect(problemsOf(shorter)).toEqual([expect.stringContaining('no sdlc-ready block')]);
+  it('does not close a fence on a shorter line', () => {
+    // The ``` line cannot close the ```` fence, so the block after it is quoted. A scanner that let it close would find the block.
+    const quoted = `\`\`\`\`markdown\n\`\`\`\n\`\`\`sdlc-ready\n${yamlOf()}\n\`\`\`\n\`\`\`\`\n`;
+    expect(problemsOf(quoted)).toEqual([expect.stringContaining('no sdlc-ready block')]);
+  });
+
+  it('does not close a fence on a line with text after the fence characters', () => {
+    // The "``` text" line cannot close the outer fence, so the block after it is quoted. A scanner that let it close would find the block.
+    const quoted = `\`\`\`markdown\n\`\`\` text\n\`\`\`sdlc-ready\n${yamlOf()}\n\`\`\`\n`;
+    expect(problemsOf(quoted)).toEqual([expect.stringContaining('no sdlc-ready block')]);
+  });
+
+  it('finds the real block after an outer fence that had a line with text after the fence characters', () => {
+    const outer = `\`\`\`markdown\n\`\`\` text\n\`\`\`\n\n`;
+    expect(check(`${outer}${plan()}`)).toEqual({ ok: true, record: EXPECTED });
   });
 
   it('closes a fence on a line of at least as many characters, with spaces after them', () => {
@@ -215,6 +227,46 @@ describe('checkReadyBlock: YAML and keys', () => {
     expect(problems).toHaveLength(1);
     expect(problems[0]).toMatch(/yaml/i);
     expect(problems[0]).not.toContain('\n');
+  });
+
+  it('refuses an unknown tag as a problem, and prints nothing', () => {
+    const emit = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const problems = problemsOf(plan({ risk: ' !foo medium' }));
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toMatch(/yaml/i);
+      expect(problems[0]).toContain('!foo');
+      expect(problems[0]).not.toContain('\n');
+      expect(emit).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      emit.mockRestore();
+      write.mockRestore();
+    }
+  });
+
+  it('lists a warning of the YAML library together with the faults of the fields', () => {
+    const problems = problemsOf(plan({ risk: ' !foo medium', size: ' XL' }));
+    expect(problems).toHaveLength(2);
+    expect(problems[0]).toContain('!foo');
+    expect(problems[1]).toMatch(/^size/);
+  });
+
+  it('hints at quoting when an entry that starts with * is read as an alias', () => {
+    const problems = problemsOf(plan({ touch: '\n  - src/a.ts\n  - **/x.ts' }));
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/yaml/i);
+    expect(problems[0]).toContain('(quote an entry that starts with *)');
+    expect(problems[0]).not.toContain('\n');
+  });
+
+  it('takes a quoted entry that starts with *', () => {
+    expect(check(plan({ touch: list(['**/x.ts']) }))).toMatchObject({ ok: true, record: { touch: ['**/x.ts'] } });
+  });
+
+  it('does not hint at quoting for another YAML error', () => {
+    expect(problemsOf(plan({ tests: ' [unit' })).join('\n')).not.toContain('quote an entry');
   });
 
   it('refuses an empty block', () => {
@@ -304,6 +356,14 @@ describe('checkReadyBlock: touch', () => {
     const problems = problemsOf(plan({ touch: list(['src/ok.ts', entry]) }));
     expect(problems).toHaveLength(1);
     expect(problems[0]).toMatch(/^touch\[1\]/);
+  });
+
+  it.each(['C:/x', 'c:/dir/file.ts', 'Z:/'])('refuses the drive path %s as absolute', entry => {
+    expect(problemsOf(plan({ touch: list(['src/ok.ts', entry]) }))).toEqual([expect.stringMatching(/^touch\[1\]/)]);
+  });
+
+  it.each(['a:b', 'docs/a:b.md', 'ab:/x', 'C:x'])('accepts %s, which is not a drive path', entry => {
+    expect(check(plan({ touch: list([entry]) }))).toMatchObject({ ok: true, record: { touch: [entry] } });
   });
 
   it('refuses a duplicate, naming the second place', () => {
@@ -482,5 +542,19 @@ describe('checkReadyBlock: several faults', () => {
       expect(joined).toContain(part);
     }
     expect(result.problems.every(p => !p.includes('\n'))).toBe(true);
+  });
+
+  it.each([
+    ['a line feed', 'a\\nb'],
+    ['a carriage return', 'a\\rb'],
+    ['a CRLF', 'a\\r\\nb'],
+  ])('keeps a problem on one line when an entry contains %s', (_label, escaped) => {
+    const result = check(plan({ targets: ` ["${escaped}", "${escaped}"]`, touch: ` ["${escaped}", "${escaped}"]` }));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems.length).toBeGreaterThanOrEqual(3);
+    for (const problem of result.problems) expect(problem).not.toMatch(/[\r\n]/);
+    expect(result.problems.some(p => p.includes('is not a configured target'))).toBe(true);
+    expect(result.problems.some(p => p.includes('duplicate entry'))).toBe(true);
   });
 });

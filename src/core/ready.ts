@@ -1,4 +1,4 @@
-import { parse as parseYaml } from 'yaml';
+import { parseDocument, YAMLError } from 'yaml';
 import { z } from 'zod';
 import type { GateLevel, ReadyRecord } from './types.js';
 
@@ -56,14 +56,17 @@ function findBlocks(markdown: string): string[] {
   return blocks;
 }
 
+/** Type-level guard: resolves to `never` unless `V` lists every member of the union `T`. Same as in the config schema. */
+type Exhaustive<T extends string, V extends readonly T[]> = Exclude<T, V[number]> extends never ? V : never;
+
 /** The same levels as `GATE_LEVELS` in the config schema, which `core` does not import. */
-const TEST_LEVELS = ['unit', 'integration', 'e2e'] as const satisfies readonly GateLevel[];
+const TEST_LEVELS = ['unit', 'integration', 'e2e'] as const;
 
 /** Why a touch entry is not a repository-relative path or glob, or `undefined` when it is one. */
 function touchFault(entry: string): string | undefined {
   if (entry === '') return 'must not be empty';
   if (entry === '/') return 'must not be only a slash';
-  if (entry.startsWith('/') || /^[A-Za-z]:/.test(entry)) return 'must be relative to the repository root, not absolute';
+  if (entry.startsWith('/') || /^[A-Za-z]:\//.test(entry)) return 'must be relative to the repository root, not absolute';
   if (entry.startsWith('./')) return 'must not start with ./';
   if (entry.includes('\\')) return 'must not contain a backslash';
   if (entry.split('/').includes('..')) return 'must not have a .. segment';
@@ -115,7 +118,7 @@ function readySchema(rules: ReadyRules) {
         refuseDuplicates(entries, 'entry', ctx);
       }),
     tests: z
-      .array(z.enum(TEST_LEVELS))
+      .array(z.enum(TEST_LEVELS satisfies Exhaustive<GateLevel, typeof TEST_LEVELS>))
       .min(1, 'must name at least 1 test level')
       .superRefine((levels, ctx) => refuseDuplicates(levels, 'level', ctx)),
     targets: z
@@ -155,7 +158,7 @@ function describePath(path: readonly PropertyKey[]): string {
 
 /** One line for an issue; the line never has a line break. */
 function describeIssue(issue: z.core.$ZodIssue): string {
-  const message = issue.message.replace(/\s*\n\s*/g, ' ');
+  const message = issue.message.replace(/\s*[\r\n]+\s*/g, ' ');
   if (issue.code === 'custom' && issue.params?.bare === true) return message;
   return `${describePath(issue.path) || 'block'}: ${message}`;
 }
@@ -165,11 +168,17 @@ const asksForSplit = (issue: z.core.$ZodIssue): boolean => issue.code === 'custo
 
 const refused = (problems: string[], split = false): ReadyCheck => ({ ok: false, problems, split });
 
-/** The first line of a YAML error: the rest is a copy of the offending source lines. */
+/** Whether an error is an alias (`*name`) with no anchor: what an unquoted entry that starts with `*` becomes. */
+const isUnresolvedAlias = (error: unknown): boolean =>
+  (error instanceof YAMLError && error.code === 'BAD_ALIAS') ||
+  (error instanceof ReferenceError && error.message.startsWith('Unresolved alias'));
+
+/** One line for an error or warning of the yaml library: the rest of its message is a copy of the offending source lines. */
 function yamlProblem(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
   const first = text.split('\n')[0]!.replace(/:\s*$/, '');
-  return `the sdlc-ready block is not valid YAML: ${first} (lines count from the first line of the block)`;
+  const hint = isUnresolvedAlias(error) ? ' (quote an entry that starts with *)' : '';
+  return `the sdlc-ready block is not valid YAML: ${first} (lines count from the first line of the block)${hint}`;
 }
 
 /**
@@ -185,17 +194,22 @@ export function checkReadyBlock(markdown: string, rules: ReadyRules): ReadyCheck
     return refused([`more than one sdlc-ready block found (${blocks.length}): the plan must have exactly one`]);
   }
 
+  // `parseDocument` (not `parse`) so that nothing is printed: warnings, like an unknown tag, are problems too.
+  const doc = parseDocument(blocks[0]!, { uniqueKeys: true });
+  const yamlProblems = [...doc.errors, ...doc.warnings].map(yamlProblem);
+  if (doc.errors.length > 0) return refused(yamlProblems);
+
   let raw: unknown;
   try {
-    raw = parseYaml(blocks[0]!, { uniqueKeys: true });
+    raw = doc.toJS();
   } catch (error) {
-    return refused([yamlProblem(error)]);
+    return refused([...yamlProblems, yamlProblem(error)]);
   }
 
   const parsed = readySchema(rules).safeParse(raw);
-  if (!parsed.success) {
-    const { issues } = parsed.error;
-    return refused(issues.map(describeIssue), issues.some(asksForSplit));
+  if (!parsed.success || yamlProblems.length > 0) {
+    const issues = parsed.success ? [] : parsed.error.issues;
+    return refused([...yamlProblems, ...issues.map(describeIssue)], issues.some(asksForSplit));
   }
   return { ok: true, record: parsed.data };
 }
