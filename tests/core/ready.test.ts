@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { compileGlob, GlobError } from '../../src/core/glob.js';
 import { checkReadyBlock, DEFAULT_MAX_TOUCH, type ReadyCheck } from '../../src/core/ready.js';
 import type { ReadyRecord } from '../../src/core/types.js';
 
@@ -73,7 +74,7 @@ describe('checkReadyBlock: the valid block', () => {
     const result = check(
       plan({
         acceptance: list(['  padded criterion  ']),
-        touch: list([' src/a.ts ']),
+        touch: list([' src/a.ts']),
         targets: ' [" npm "]',
         size: ' S',
       }),
@@ -362,8 +363,14 @@ describe('checkReadyBlock: touch', () => {
     expect(problemsOf(plan({ touch: list(['src/ok.ts', entry]) }))).toEqual([expect.stringMatching(/^touch\[1\]/)]);
   });
 
-  it.each(['a:b', 'docs/a:b.md', 'ab:/x', 'C:x'])('accepts %s, which is not a drive path', entry => {
+  it.each(['docs/a:b.md', 'src/x:y/z.ts'])('accepts %s, a colon after the first segment', entry => {
     expect(check(plan({ touch: list([entry]) }))).toMatchObject({ ok: true, record: { touch: [entry] } });
+  });
+
+  it.each(['a:b', 'ab:/x', 'C:x'])('refuses %s, a colon in the first segment', entry => {
+    expect(problemsOf(plan({ touch: list(['src/ok.ts', entry]) }))).toEqual([
+      'touch[1]: must not have a ":" in the first segment',
+    ]);
   });
 
   it('refuses a duplicate, naming the second place', () => {
@@ -374,7 +381,7 @@ describe('checkReadyBlock: touch', () => {
   });
 
   it('sees a duplicate after trimming', () => {
-    expect(problemsOf(plan({ touch: list(['src/a.ts', ' src/a.ts ']) }))).toEqual([expect.stringMatching(/^touch\[1\]/)]);
+    expect(problemsOf(plan({ touch: list(['src/a.ts', ' src/a.ts']) }))).toEqual([expect.stringMatching(/^touch\[1\]/)]);
   });
 
   it('allows an entry of 300 characters, and names that only contain dots', () => {
@@ -556,5 +563,212 @@ describe('checkReadyBlock: several faults', () => {
     for (const problem of result.problems) expect(problem).not.toMatch(/[\r\n]/);
     expect(result.problems.some(p => p.includes('is not a configured target'))).toBe(true);
     expect(result.problems.some(p => p.includes('duplicate entry'))).toBe(true);
+  });
+});
+
+/** A YAML double-quoted string with `a`, the code unit `hex` as a YAML escape, and `b`. */
+const escaped = (hex: string): string => `"a\\u${hex}b"`;
+
+describe('checkReadyBlock: control and invisible characters', () => {
+  const INVISIBLE = 'must not contain control or invisible characters';
+  const CHARS: [string, string][] = [
+    ['a NUL', '0000'],
+    ['a bell', '0007'],
+    ['a tab', '0009'],
+    ['a line feed', '000A'],
+    ['a carriage return', '000D'],
+    ['a DEL', '007F'],
+    ['a C1 control', '0085'],
+    ['a zero-width space', '200B'],
+    ['a right-to-left override', '202E'],
+    ['a byte order mark', 'FEFF'],
+    ['a line separator', '2028'],
+    ['a paragraph separator', '2029'],
+    ['a lone surrogate', 'D800'],
+  ];
+
+  it.each(CHARS)('refuses %s in an acceptance item', (_label, hex) => {
+    expect(problemsOf(plan({ acceptance: ` ["fine", ${escaped(hex)}]` }))).toEqual([`acceptance[1]: ${INVISIBLE}`]);
+  });
+
+  it.each(CHARS)('refuses %s in a touch entry', (_label, hex) => {
+    expect(problemsOf(plan({ touch: ` ["src/ok.ts", ${escaped(hex)}]` }))).toEqual([`touch[1]: ${INVISIBLE}`]);
+  });
+
+  it.each(CHARS)('refuses %s in a target', (_label, hex) => {
+    const problems = problemsOf(plan({ targets: ` [${escaped(hex)}]` }), { ...RULES, targets: ['npm', `a${String.fromCharCode(parseInt(hex, 16))}b`] });
+    expect(problems).toEqual([`targets[0]: ${INVISIBLE}`]);
+  });
+
+  it('refuses a line feed that trimming would remove', () => {
+    expect(problemsOf(plan({ touch: ' ["src/ok.ts", "\\nsrc/a.ts"]' }))).toEqual([`touch[1]: ${INVISIBLE}`]);
+    expect(problemsOf(plan({ acceptance: ' ["done\\n"]' }))).toEqual([`acceptance[0]: ${INVISIBLE}`]);
+  });
+
+  it('takes ordinary non-ASCII text', () => {
+    expect(check(plan({ acceptance: list(['vyhľadávanie funguje — aj s emoji 🔍']) }))).toMatchObject({ ok: true });
+  });
+});
+
+describe('checkReadyBlock: the size of the block', () => {
+  /** The valid block followed by YAML comments up to `chars` characters in all (or `lines` comment lines). */
+  const padded = (body: string): string => `\`\`\`sdlc-ready\n${body}\n\`\`\`\n`;
+  const withChars = (chars: number): string => {
+    const base = `${yamlOf()}\n#`;
+    return `${base}${'x'.repeat(chars - base.length)}`;
+  };
+  const withLines = (lines: number): string => {
+    const base = yamlOf();
+    const count = base.split('\n').length;
+    return `${base}${'\n#'.repeat(lines - count)}`;
+  };
+
+  it('takes a block of 16384 characters and of 300 lines', () => {
+    expect(withChars(16384)).toHaveLength(16384);
+    expect(check(padded(withChars(16384)))).toEqual({ ok: true, record: EXPECTED });
+    expect(withLines(300).split('\n')).toHaveLength(300);
+    expect(check(padded(withLines(300)))).toEqual({ ok: true, record: EXPECTED });
+  });
+
+  it('refuses a block of 16385 characters before parsing it, and asks for a split', () => {
+    expect(check(padded(withChars(16385)))).toEqual({
+      ok: false,
+      problems: ['the sdlc-ready block is too long (16385 characters, at most 16384)'],
+      split: true,
+    });
+  });
+
+  it('refuses a block of 301 lines, and asks for a split', () => {
+    expect(check(padded(withLines(301)))).toEqual({
+      ok: false,
+      problems: ['the sdlc-ready block is too long (301 lines, at most 300)'],
+      split: true,
+    });
+  });
+
+  it('does not parse a block that is too long', () => {
+    const broken = `tests: [unit\n${'#\n'.repeat(400)}`;
+    expect(problemsOf(padded(broken))).toEqual(['the sdlc-ready block is too long (402 lines, at most 300)']);
+  });
+});
+
+describe('checkReadyBlock: the size of the record', () => {
+  it('refuses a valid block whose record is over 16000 characters as JSON, and asks for a split', () => {
+    // A double quote is one character in a single-quoted YAML string and two in JSON.
+    const item = `'a${'"'.repeat(499)}'`;
+    const acceptance = Array.from({ length: 17 }, () => `\n  - ${item}`).join('');
+    const result = check(plan({ acceptance }));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.split).toBe(true);
+    expect(result.problems).toHaveLength(1);
+    expect(result.problems[0]).toMatch(/^the Ready block is too large to store \(\d+ characters, at most 16000\)$/);
+  });
+
+  it('takes a record just under the limit', () => {
+    const item = `'a${'"'.repeat(499)}'`;
+    const acceptance = Array.from({ length: 15 }, () => `\n  - ${item}`).join('');
+    expect(check(plan({ acceptance }))).toMatchObject({ ok: true });
+  });
+});
+
+describe('checkReadyBlock: touch entries the kit refuses as globs', () => {
+  const refusedAt1 = (entry: string): string[] => problemsOf(plan({ touch: list(['src/ok.ts', entry]) }));
+
+  it.each(['*', '**', '**/*', '**/**', '.', '*/*', '*/**', '**/*/**'])('refuses %s, which matches every file', entry => {
+    expect(refusedAt1(entry)).toEqual([`touch[1]: "${entry}" matches every file; name a directory or file`]);
+  });
+
+  /** The message compileGlob gives for a pattern it refuses. */
+  const globMessage = (pattern: string): string => {
+    try {
+      compileGlob(pattern);
+    } catch (error) {
+      if (error instanceof GlobError) return error.message;
+    }
+    throw new Error(`compileGlob took ${pattern}`);
+  };
+
+  it.each(['!src/a.ts', 'src/{a,b}.ts', 'src/[ab].ts', 'src//a.ts', 'src/', 'src/**/', 'src/a**.ts'])(
+    'refuses %s with the message of the glob matcher',
+    entry => {
+      expect(refusedAt1(entry)).toEqual([`touch[1]: ${globMessage(entry)}`]);
+    },
+  );
+
+  it('names a "." segment', () => {
+    expect(refusedAt1('src/./a.ts')).toEqual(['touch[1]: must not have a "." segment']);
+  });
+
+  it.each(['src/a.', 'src/.', 'docs/x..'])('refuses %s, which ends in a dot', entry => {
+    expect(refusedAt1(entry)).toEqual(['touch[1]: must not end in "." or a space']);
+  });
+
+  it('refuses an entry that ends in a space before it is trimmed', () => {
+    expect(refusedAt1('src/a.ts ')).toEqual(['touch[1]: must not end in "." or a space']);
+  });
+
+  it('refuses more than two "**" segments', () => {
+    expect(refusedAt1('a/**/b/**/c/**')).toEqual(['touch[1]: at most two "**" segments']);
+  });
+
+  it('takes two "**" segments, a single *, ? and a dot inside a name', () => {
+    const touch = ['a/**/b/**', 'src/*.ts', 'src/file?.ts', 'src/.hidden/a.ts', '.github/workflows/ci.yml'];
+    expect(check(plan({ touch: list(touch) }))).toMatchObject({ ok: true, record: { touch } });
+  });
+});
+
+describe('checkReadyBlock: what the problems echo back', () => {
+  it('cuts an echoed value to 80 characters, with an ellipsis', () => {
+    const long = 'x'.repeat(200);
+    const [problem] = problemsOf(plan({ targets: list([long]) }));
+    expect(problem).toBe(`targets[0]: "${'x'.repeat(79)}…" is not a configured target (configured: npm)`);
+  });
+
+  it('cuts an echoed touch entry in a matcher message', () => {
+    const entry = `${'d'.repeat(150)}/`;
+    const [problem] = problemsOf(plan({ touch: list([entry]) }));
+    expect(problem).toMatch(/^touch\[0\]: /);
+    for (const quoted of problem!.match(/"[^"]*"/g) ?? []) expect([...quoted].length).toBeLessThanOrEqual(82);
+  });
+
+  it('echoes no control or invisible character of a value', () => {
+    const problems = problemsOf(plan({ targets: ' ["p\\u0007r\\u202Eo\\nd", "p\\u0007r\\u202Eo\\nd"]' }));
+    expect(problems.some(p => p.includes('is not a configured target'))).toBe(true);
+    expect(problems.some(p => p.includes('duplicate target'))).toBe(true);
+    for (const problem of problems) expect(problem).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u202e]/);
+  });
+
+  it('echoes an unknown key one line and cut', () => {
+    const key = `"o\\u0007w\\nn${'e'.repeat(120)}r"`;
+    const problems = problemsOf(`\`\`\`sdlc-ready\n${yamlOf()}\n${key}: x\n\`\`\`\n`);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('o w n');
+    expect(problems[0]).toContain('…');
+    expect(problems[0]).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+    expect(problems[0]!.length).toBeLessThan(120);
+  });
+
+  it('lists at most 20 problems, then how many more there are', () => {
+    const acceptance = list(Array.from({ length: 25 }, () => ' '));
+    const problems = problemsOf(plan({ acceptance }));
+    expect(problems).toHaveLength(21);
+    expect(problems[19]).toMatch(/^acceptance\[19\]/);
+    expect(problems[20]).toBe('… and 5 more');
+  });
+
+  it('lists exactly 20 problems as they are', () => {
+    const problems = problemsOf(plan({ acceptance: list(Array.from({ length: 20 }, () => ' ')) }));
+    expect(problems).toHaveLength(20);
+    expect(problems.at(-1)).toMatch(/^acceptance\[19\]/);
+  });
+});
+
+describe('checkReadyBlock: test levels', () => {
+  it('reports a duplicate level together with an invalid one', () => {
+    expect(problemsOf(plan({ tests: ' [unit, smoke, unit]' }))).toEqual([
+      'tests[1]: "smoke" is not a test level (unit, integration, e2e)',
+      'tests[2]: duplicate level "unit"',
+    ]);
   });
 });

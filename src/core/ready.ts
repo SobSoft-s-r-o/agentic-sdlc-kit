@@ -1,5 +1,7 @@
 import { parseDocument, YAMLError } from 'yaml';
 import { z } from 'zod';
+import { compileGlob, GlobError } from './glob.js';
+import { oneLine } from './text.js';
 import type { GateLevel, ReadyRecord } from './types.js';
 
 /** The most entries a plan's touch list may have when `flow.ready.max_touch` is not set. */
@@ -17,6 +19,34 @@ export interface ReadyRules {
  * the size is `L`, or the touch list is over the limit.
  */
 export type ReadyCheck = { ok: true; record: ReadyRecord } | { ok: false; problems: string[]; split: boolean };
+
+/** The longest block body that is parsed at all, in characters and in lines. A longer one asks for a split. */
+export const MAX_BLOCK_CHARS = 16_384;
+export const MAX_BLOCK_LINES = 300;
+/** The longest checked record, as JSON, that is stored in the task state. A longer one asks for a split. */
+export const MAX_RECORD_CHARS = 16_000;
+/** The most problems listed; the rest are counted. */
+const MAX_PROBLEMS = 20;
+/** The longest value a problem echoes back, ellipsis included. */
+const MAX_ECHO = 80;
+
+/** A control or format character (zero-width, bidi), a line or paragraph separator, or a lone surrogate. */
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
+const INVISIBLE_MESSAGE = 'must not contain control or invisible characters';
+
+/** At most `max` code points of `text`, the last one an ellipsis when it was cut. */
+function cut(text: string, max: number): string {
+  const chars = Array.from(text);
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : text;
+}
+
+/**
+ * A value of the author's, quoted for a problem: on one line, without control or invisible characters,
+ * and at most 80 characters, so the error cannot pose as lines of ours or hide what it says.
+ */
+function echo(value: string): string {
+  return `"${cut(oneLine(value).replace(/[\p{Cf}\p{Cs}]/gu, ''), MAX_ECHO)}"`;
+}
 
 /** The fence label of the block. */
 const INFO_STRING = 'sdlc-ready';
@@ -61,24 +91,59 @@ type Exhaustive<T extends string, V extends readonly T[]> = Exclude<T, V[number]
 
 /** The same levels as `GATE_LEVELS` in the config schema, which `core` does not import. */
 const TEST_LEVELS = ['unit', 'integration', 'e2e'] as const;
+const LEVELS: readonly GateLevel[] = TEST_LEVELS satisfies Exhaustive<GateLevel, typeof TEST_LEVELS>;
 
-/** Why a touch entry is not a repository-relative path or glob, or `undefined` when it is one. */
-function touchFault(entry: string): string | undefined {
+/** Whether a touch entry names every file of the repository: `.`, or only `*` and `**` segments. */
+const matchesEverything = (entry: string): boolean =>
+  entry === '.' || entry.split('/').every(segment => segment === '*' || segment === '**');
+
+/** A message of the glob matcher with every quoted value in it echoed safely. */
+const globProblem = (message: string): string => message.replace(/"([^"]*)"/g, (_quoted, inner: string) => echo(inner));
+
+/**
+ * Why a touch entry, as written (`raw`, before trimming), is not a repository-relative path or glob that
+ * the kit's own matcher accepts, or `undefined` when it is one. The first fault found is the one given.
+ */
+function touchFault(raw: string): string | undefined {
+  if (INVISIBLE.test(raw)) return INVISIBLE_MESSAGE;
+  const entry = raw.trim();
   if (entry === '') return 'must not be empty';
+  if (entry.length > 300) return 'must be at most 300 characters';
   if (entry === '/') return 'must not be only a slash';
   if (entry.startsWith('/') || /^[A-Za-z]:\//.test(entry)) return 'must be relative to the repository root, not absolute';
   if (entry.startsWith('./')) return 'must not start with ./';
   if (entry.includes('\\')) return 'must not contain a backslash';
-  if (entry.split('/').includes('..')) return 'must not have a .. segment';
+  const segments = entry.split('/');
+  if (segments.includes('..')) return 'must not have a .. segment';
+  if (matchesEverything(entry)) return `${echo(entry)} matches every file; name a directory or file`;
+  // Before and after trimming: a name that ends in a dot or a space is not one Windows can check out.
+  if (/[. ]$/.test(raw) || entry.endsWith('.')) return 'must not end in "." or a space';
+  try {
+    compileGlob(entry);
+  } catch (error) {
+    if (error instanceof GlobError) return globProblem(error.message);
+    throw error;
+  }
+  if (segments.includes('')) return 'must not have an empty segment';
+  if (segments.includes('.')) return 'must not have a "." segment';
+  if (segments[0]!.includes(':')) return 'must not have a ":" in the first segment';
+  if (segments.filter(segment => segment === '**').length > 2) return 'at most two "**" segments';
   return undefined;
 }
+
+/** A string as written, refused when it has a control or invisible character, then trimmed. */
+const visibleString = () =>
+  z
+    .string()
+    .refine(text => !INVISIBLE.test(text), INVISIBLE_MESSAGE)
+    .trim();
 
 /** Adds an issue at the place of every string that an earlier item of the list repeats. */
 function refuseDuplicates(items: readonly unknown[], noun: string, ctx: z.RefinementCtx): void {
   const seen = new Set<string>();
   items.forEach((item, index) => {
     if (typeof item !== 'string') return;
-    if (seen.has(item)) ctx.addIssue({ code: 'custom', path: [index], message: `duplicate ${noun} "${item}"` });
+    if (seen.has(item)) ctx.addIssue({ code: 'custom', path: [index], message: `duplicate ${noun} ${echo(item)}` });
     seen.add(item);
   });
 }
@@ -92,19 +157,19 @@ function readySchema(rules: ReadyRules) {
   const configured = rules.targets.length > 0 ? rules.targets.join(', ') : 'none';
   return z.strictObject({
     acceptance: z
-      .array(z.string().trim().min(1, 'must not be empty').max(500, 'must be at most 500 characters'))
+      .array(visibleString().min(1, 'must not be empty').max(500, 'must be at most 500 characters'))
       .min(1, 'must have at least 1 item')
       .max(30, 'must have at most 30 items'),
     touch: z
       .array(
         z
           .string()
-          .trim()
-          .max(300, 'must be at most 300 characters')
-          .superRefine((entry, ctx) => {
-            const fault = touchFault(entry);
+          // Checked as written, before the trim: a trailing space or a line feed must not be trimmed away unseen.
+          .superRefine((raw, ctx) => {
+            const fault = touchFault(raw);
             if (fault !== undefined) ctx.addIssue({ code: 'custom', message: fault });
-          }),
+          })
+          .trim(),
       )
       .min(1, 'must have at least 1 entry')
       .superRefine((entries, ctx) => {
@@ -117,20 +182,24 @@ function readySchema(rules: ReadyRules) {
         }
         refuseDuplicates(entries, 'entry', ctx);
       }),
+    // Strings with a check of their own, not an enum: a duplicate is then reported together with an unknown level.
     tests: z
-      .array(z.enum(TEST_LEVELS satisfies Exhaustive<GateLevel, typeof TEST_LEVELS>))
+      .array(
+        z
+          .string()
+          .refine((level): level is GateLevel => (LEVELS as readonly string[]).includes(level), {
+            error: issue => `${echo(String(issue.input))} is not a test level (${LEVELS.join(', ')})`,
+          }),
+      )
       .min(1, 'must name at least 1 test level')
       .superRefine((levels, ctx) => refuseDuplicates(levels, 'level', ctx)),
     targets: z
       .array(
-        z
-          .string()
-          .trim()
-          .superRefine((name, ctx) => {
-            if (!rules.targets.includes(name)) {
-              ctx.addIssue({ code: 'custom', message: `"${name}" is not a configured target (configured: ${configured})` });
-            }
-          }),
+        visibleString().superRefine((name, ctx) => {
+          if (!rules.targets.includes(name)) {
+            ctx.addIssue({ code: 'custom', message: `${echo(name)} is not a configured target (configured: ${configured})` });
+          }
+        }),
       )
       .superRefine((names, ctx) => {
         if (names.length === 0 && rules.targetsRequired) {
@@ -156,9 +225,20 @@ function describePath(path: readonly PropertyKey[]): string {
   }, '');
 }
 
-/** One line for an issue; the line never has a line break. */
+/** The keys an unknown-keys issue lists at most; the rest are counted. */
+const MAX_KEYS = 5;
+
+/** The message of an issue, with every value of the author's in it echoed safely. */
+function issueMessage(issue: z.core.$ZodIssue): string {
+  if (issue.code !== 'unrecognized_keys') return issue.message;
+  const keys = issue.keys.slice(0, MAX_KEYS).map(echo).join(', ');
+  const more = issue.keys.length > MAX_KEYS ? ` and ${issue.keys.length - MAX_KEYS} more` : '';
+  return `Unrecognized key${issue.keys.length === 1 ? '' : 's'}: ${keys}${more}`;
+}
+
+/** One line for an issue; the line never has a line break or a control character. */
 function describeIssue(issue: z.core.$ZodIssue): string {
-  const message = issue.message.replace(/\s*[\r\n]+\s*/g, ' ');
+  const message = oneLine(issueMessage(issue));
   if (issue.code === 'custom' && issue.params?.bare === true) return message;
   return `${describePath(issue.path) || 'block'}: ${message}`;
 }
@@ -166,7 +246,18 @@ function describeIssue(issue: z.core.$ZodIssue): string {
 /** Whether an issue asks for the task to be split. */
 const asksForSplit = (issue: z.core.$ZodIssue): boolean => issue.code === 'custom' && issue.params?.split === true;
 
-const refused = (problems: string[], split = false): ReadyCheck => ({ ok: false, problems, split });
+/** A refusal; past 20 problems the rest are counted in one more line. */
+const refused = (problems: string[], split = false): ReadyCheck => ({
+  ok: false,
+  problems:
+    problems.length > MAX_PROBLEMS
+      ? [...problems.slice(0, MAX_PROBLEMS), `… and ${problems.length - MAX_PROBLEMS} more`]
+      : problems,
+  split,
+});
+
+/** The longest message of the yaml library a problem quotes: it can name a tag or an anchor of the author's. */
+const MAX_YAML_MESSAGE = 200;
 
 /** Whether an error is an alias (`*name`) with no anchor: what an unquoted entry that starts with `*` becomes. */
 const isUnresolvedAlias = (error: unknown): boolean =>
@@ -176,7 +267,7 @@ const isUnresolvedAlias = (error: unknown): boolean =>
 /** One line for an error or warning of the yaml library: the rest of its message is a copy of the offending source lines. */
 function yamlProblem(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
-  const first = text.split('\n')[0]!.replace(/:\s*$/, '');
+  const first = cut(oneLine(text.split('\n')[0]!.replace(/:\s*$/, '')), MAX_YAML_MESSAGE);
   const hint = isUnresolvedAlias(error) ? ' (quote an entry that starts with *)' : '';
   return `the sdlc-ready block is not valid YAML: ${first} (lines count from the first line of the block)${hint}`;
 }
@@ -194,8 +285,18 @@ export function checkReadyBlock(markdown: string, rules: ReadyRules): ReadyCheck
     return refused([`more than one sdlc-ready block found (${blocks.length}): the plan must have exactly one`]);
   }
 
+  // The size is capped before parsing, so a huge block never reaches the YAML parser.
+  const body = blocks[0]!;
+  const lines = body.split('\n').length;
+  if (body.length > MAX_BLOCK_CHARS) {
+    return refused([`the sdlc-ready block is too long (${body.length} characters, at most ${MAX_BLOCK_CHARS})`], true);
+  }
+  if (lines > MAX_BLOCK_LINES) {
+    return refused([`the sdlc-ready block is too long (${lines} lines, at most ${MAX_BLOCK_LINES})`], true);
+  }
+
   // `parseDocument` (not `parse`) so that nothing is printed: warnings, like an unknown tag, are problems too.
-  const doc = parseDocument(blocks[0]!, { uniqueKeys: true });
+  const doc = parseDocument(body, { uniqueKeys: true });
   const yamlProblems = [...doc.errors, ...doc.warnings].map(yamlProblem);
   if (doc.errors.length > 0) return refused(yamlProblems);
 
@@ -210,6 +311,11 @@ export function checkReadyBlock(markdown: string, rules: ReadyRules): ReadyCheck
   if (!parsed.success || yamlProblems.length > 0) {
     const issues = parsed.success ? [] : parsed.error.issues;
     return refused([...yamlProblems, ...issues.map(describeIssue)], issues.some(asksForSplit));
+  }
+  // The record is stored in the task state, which lives in one issue comment of limited size.
+  const stored = JSON.stringify(parsed.data).length;
+  if (stored > MAX_RECORD_CHARS) {
+    return refused([`the Ready block is too large to store (${stored} characters, at most ${MAX_RECORD_CHARS})`], true);
   }
   return { ok: true, record: parsed.data };
 }
