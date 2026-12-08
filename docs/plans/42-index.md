@@ -28,7 +28,7 @@ Worktree: `.worktrees/42-definition-of-ready-a-plan-is-checked`, branch `task/42
 - `flow.ready.max_touch` has a maximum of 50, to keep the state comment under GitHub's limit.
 - A bare pull with only unchecked Ready tasks prints its own message, and `task pull --json` gains `uncheckedReady`.
 - `carriesReady`, `lacksReadyBlock` and `noReadyBlockHint` live in `src/core/stateMachine.ts`. Every hint that would say "pull" says "publish the plan again" when the block is missing.
-- From the security review, these go to step 3: a plan republished after the pull replaces the record; risk is self-declared; the record is not re-validated on read; `compileGlob` backtracking; the case of touch paths. Step 3 must accept a record only when the plan's approval is newer than its publish, and must compute risk itself.
+- From the security review, these go to step 3: a plan republished after the pull replaces the record; risk is self-declared; the record is not re-validated on read; `compileGlob` backtracking (many `**`, and any run of `*` in a segment); the case of touch paths. Step 3 must accept a record only when the plan's approval is newer than its publish, and must compute risk itself.
 - An offline publish is queued before the check, so the agent learns of a bad block only at `sdlc sync`. Left as it is.
 
 ## Files touched
@@ -52,6 +52,8 @@ Worktree: `.worktrees/42-definition-of-ready-a-plan-is-checked`, branch `task/42
 - Task 4, status and the pull hints: `644051b`, `dc95c04`.
 - Task 5, docs: `8fd9f56`, `3763097`. The spec and plan corrections are in `55898f8` and `eecacd8`.
 - Every task was reviewed and approved. The whole-branch review and the security review ran; their fix wave is on top of `3763097`.
+- Fix wave: `b1fd817`, `e386034`, `3ed0487`, `7adef96`, `357a8b8`, `51aa996`. Its re-review found the kit section could be swallowed by an unclosed `<!--`. Fixed in `c72aa72`: the section now comes first, and a plan with `<!--` or a forged heading is refused. I verified it myself.
+- Gate on `c72aa72`: typecheck ok; 82 files and 5454 tests passed; build ok. Only the `flow` goldens changed.
 
 ## Next
 - Re-review the fix wave, then run the quality gate. After that, open the PR (`Related to #42`, `Scope: final`, `Targets: npm`), hand it over with `sdlc review handoff 42 --pr <n>`, and wait for the owner.

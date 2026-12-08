@@ -150,10 +150,10 @@ The state schema stays `1`, because the field is optional. An older `sdlc` reads
   - no touch entry that matches every file;
   - each touch entry must compile with the kit's glob matcher, has no empty or `.` segment, no `:` in its first segment, and at most two `**`.
 - **Errors** echo values on one line, cut to 80 characters, and list at most 20 problems.
-- **The plan comment** ends with a "Checked Ready block" section that the kit renders from the stored record. The owner therefore sees what was stored even when the author's markdown hides a block.
+- **The plan comment** starts, right under its heading, with a "Checked Ready block" section that the kit renders from the stored record. A plan that contains `<!--` or the heading `#### Checked Ready block` is refused, so the author's markdown can neither hide nor forge that section.
 - **Deferred to step 3:**
   - a plan republished after the pull replaces the record, so step 3 accepts a record only when the plan's approval is newer than its publish;
   - risk is self-declared, so step 3 computes it from the diff;
   - the record is not re-validated when it is read;
-  - `compileGlob` backtracks on many `**`;
+  - `compileGlob` backtracks on many `**`, and on any run of `*` in one segment;
   - touch paths are case-sensitive.
