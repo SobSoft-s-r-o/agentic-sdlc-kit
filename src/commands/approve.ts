@@ -421,7 +421,7 @@ export async function approve(ctx: CommandContext, issue: number, input: Approve
 
 /** The state line; a task the approval left Ready gets a second line that says how to pull it. */
 const describeApproval = (state: TaskState): string =>
-  state.status === 'ready' ? `${describeState(state)}\n${readyHint(state.issue)}` : describeState(state);
+  state.status === 'ready' ? `${describeState(state)}\n${readyHint(state)}` : describeState(state);
 
 /**
  * The prompt for `--from-prompt <key>`: the key and all of stdin, as UTF-8. The other sources are

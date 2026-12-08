@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { applyEvent, beforeCommitment, newTask, TransitionError } from '../core/stateMachine.js';
+import { applyEvent, beforeCommitment, lacksReadyBlock, newTask, TransitionError } from '../core/stateMachine.js';
 import { typeRegistry } from '../config/schema.js';
 import { normalizeCommentUrl, recordedRefs, validateOwnerComment } from '../core/approvals.js';
 import { pullLosers, readyQueue, WIP_COLUMN_LABELS, wipCounts } from '../core/flow.js';
@@ -349,12 +349,7 @@ export async function taskPull(ctx: CommandContext, input: { issue?: number; age
     if (input.issue !== undefined) throw new Error(`#${input.issue} is not an open tracked task`);
     // Ready, but no commitment: the queue leaves these out, so the agent is told why nothing was pulled.
     const uncheckedReady = tracked
-      .filter(
-        task =>
-          task.state.status === 'ready' &&
-          types.get(task.state.type)?.commitment === true &&
-          task.state.stages.planning?.ready === undefined,
-      )
+      .filter(task => lacksReadyBlock(task.state, types.get(task.state.type)))
       .map(task => task.issue)
       .sort((a, b) => a - b);
     return { pulled: null, ...(uncheckedReady.length > 0 && { uncheckedReady }) };

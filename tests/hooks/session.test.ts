@@ -22,6 +22,7 @@ import {
   type WaitingDecision,
 } from '../../src/hooks/session.js';
 import type { TrackedTask } from '../../src/tracker/types.js';
+import { READY } from '../support/ready.js';
 
 const base = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
 const cfg = (mode: Config['mode'], overrides: Partial<Config> = {}): Config => ({ ...base, mode, ...overrides });
@@ -94,8 +95,26 @@ describe('sessionContext', () => {
 
   describe('a Ready task', () => {
     const flow = cfg('enforce', { flow: { wip: {}, ready: { maxTouch: 20 } } });
-    const ready = task({ state: { ...state, status: 'ready', waitingOn: 'none' } });
+    const checked = { revision: 1, publishedAt: '2026-06-01T00:00:00.000Z', ready: READY };
+    const ready = task({ state: { ...state, status: 'ready', waitingOn: 'none', stages: { planning: checked } } });
     const hint = '#5 is Ready: pull it with `sdlc task pull 5`.';
+    /** Ready, but approved before the block existed. */
+    const unchecked = task({
+      state: { ...state, status: 'ready', waitingOn: 'none', stages: { planning: { revision: 1, publishedAt: checked.publishedAt } } },
+    });
+    const publishAgain =
+      '#5\'s plan has no checked Ready block: publish it again with "sdlc stage publish 5 planning --file <f> --needs-approval" and get the owner\'s approval.';
+
+    it('says to publish the plan again, not to pull it, when the plan has no checked block', () => {
+      expect(sessionContext({ cfg: flow, branch: 'task/5-x', task: unchecked, pending: 0, queued: idle })).toEqual([
+        `sdlc: mode enforce. Task #5 "Add search": ${describeCheckout(unchecked.state)}. Next step: Write the plan.`,
+        publishAgain,
+      ]);
+    });
+
+    it('adds nothing on a config without flow, whether or not the plan has its block', () => {
+      expect(sessionContext({ cfg: cfg('enforce'), branch: 'task/5-x', task: unchecked, pending: 0, queued: idle })).toHaveLength(1);
+    });
 
     it('adds the line that says how to pull it, on a config with flow', () => {
       expect(sessionContext({ cfg: flow, branch: 'task/5-x', task: ready, pending: 0, queued: idle })).toEqual([

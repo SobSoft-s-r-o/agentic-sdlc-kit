@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Config } from '../config/schema.js';
 import { describeCheckout, oneLine } from '../commands/githook.js';
 import { isOwner } from '../core/approvals.js';
+import { noReadyBlockHint } from '../core/stateMachine.js';
 import type { Phase } from '../core/types.js';
 import type { ReconcileResult } from '../engine/reconcile.js';
 import type { TrackedTask } from '../tracker/types.js';
@@ -49,8 +50,13 @@ export function sessionContext(input: SessionContextInput): string[] {
     `${mode} Task #${task.issue} "${oneLine(task.title)}": ${describeCheckout(state)}. Next step: ${oneLine(state.nextStep) || '—'}.`,
   ];
   // With `flow` a Ready task waits for the agent to pull it: `sdlc task pull` is the way into implementation.
+  // One whose plan has no checked Ready block cannot be pulled: its plan is published again first.
   if (cfg.flow !== undefined && state.status === 'ready') {
-    lines.push(`#${task.issue} is Ready: pull it with \`sdlc task pull ${task.issue}\`.`);
+    lines.push(
+      state.stages.planning?.ready === undefined
+        ? `${noReadyBlockHint(task.issue)}.`
+        : `#${task.issue} is Ready: pull it with \`sdlc task pull ${task.issue}\`.`,
+    );
   }
   if (pending > 0) lines.push(`Pending reconcile for #${task.issue}: ${pending} action(s); run \`sdlc reconcile\`.`);
   if (queued.outbox > 0 || queued.gaps > 0) {

@@ -1,4 +1,4 @@
-import { beforeCommitment } from './stateMachine.js';
+import { beforeCommitment, lacksReadyBlock } from './stateMachine.js';
 import type { FlowConfig, TaskState, TaskTypeDef } from './types.js';
 
 type Types = ReadonlyMap<string, TaskTypeDef>;
@@ -84,12 +84,11 @@ const timeOf = (iso: string | undefined, missing: number): number => {
 export function readyQueue<T extends Item>(tasks: readonly T[], types: Types): T[] {
   const approvedAt = (task: T): number => timeOf(task.state.stages.planning?.approval?.at, Number.POSITIVE_INFINITY);
   return tasks
-    .filter(
-      task =>
-        task.state.status === 'ready' &&
-        types.get(task.state.type)?.commitment === true &&
-        task.state.stages.planning?.ready !== undefined,
-    )
+    .filter(task => {
+      const type = types.get(task.state.type);
+      // The Ready tasks of a type with a commitment point, except those that lack the block.
+      return task.state.status === 'ready' && type?.commitment === true && !lacksReadyBlock(task.state, type);
+    })
     .sort((a, b) => byTime(approvedAt(a), approvedAt(b)) || a.issue - b.issue);
 }
 

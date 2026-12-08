@@ -2952,6 +2952,22 @@ describe('commander wiring', () => {
       expect(h.out).toEqual(['#1: Ready, Planning, waiting on \u2014\n#1 is Ready: pull it with "sdlc task pull 1"']);
     });
 
+    it('tells the agent to publish the plan again, not to pull, when the plan the approval made Ready has no checked block', async () => {
+      // Published without `flow`, so with no block; `flow` is configured before the approval.
+      const h = setup();
+      const root = program(h);
+      await planPublished(h, root);
+      h.ctx.cfg = flowCfg;
+
+      await run(root, 'approve', '1', 'approve', '--unverified');
+
+      expect(h.err).toEqual([]);
+      expect(h.out).toEqual([
+        '#1: Ready, Planning, waiting on \u2014\n' +
+          '#1\'s plan has no checked Ready block: publish it again with "sdlc stage publish 1 planning --file <f> --needs-approval" and get the owner\'s approval',
+      ]);
+    });
+
     it('prints the one line of today without flow', async () => {
       const h = setup();
       const root = program(h);

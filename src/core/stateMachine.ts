@@ -76,6 +76,23 @@ export function awaitsPull(state: Pick<TaskState, 'phase' | 'pulledAt' | 'stages
 }
 
 /**
+ * Whether the task is Ready but its plan has no checked Ready block: a task of a type with a commitment
+ * point whose plan was approved before `flow` was configured, or before the block existed. Such a plan is
+ * no commitment: the pull queue leaves the task out, and a pull refuses it until the plan is published again.
+ * False for a type that is not known.
+ */
+export function lacksReadyBlock(state: TaskState, type: TaskTypeDef | undefined): boolean {
+  return state.status === 'ready' && type?.commitment === true && state.stages.planning?.ready === undefined;
+}
+
+/**
+ * What to do with a plan that has no checked Ready block: the one guidance every hint gives where it would
+ * otherwise say to pull the task, as a pull of it is refused.
+ */
+export const noReadyBlockHint = (issue: number): string =>
+  `#${issue}'s plan has no checked Ready block: publish it again with "sdlc stage publish ${issue} planning --file <f> --needs-approval" and get the owner's approval`;
+
+/**
  * Refuses a task of a type with a commitment point that is still before it and was never pulled:
  * its next step into implementation (a later phase, a review handoff) waits for `sdlc task pull`.
  */
@@ -256,7 +273,9 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       }
       if (type.commitment === true && state.status === 'ready') {
         throw new TransitionError(
-          `#${state.issue} is Ready: pull it with "sdlc task pull ${state.issue}", or publish its plan again`,
+          lacksReadyBlock(state, type)
+            ? noReadyBlockHint(state.issue)
+            : `#${state.issue} is Ready: pull it with "sdlc task pull ${state.issue}", or publish its plan again`,
         );
       }
       // Whatever the status says (Paused, Blocked, In progress), an approved plan that was not pulled waits for the pull.

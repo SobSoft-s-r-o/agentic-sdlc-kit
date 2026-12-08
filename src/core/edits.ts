@@ -1,4 +1,4 @@
-import { awaitsPull } from './stateMachine.js';
+import { awaitsPull, lacksReadyBlock, noReadyBlockHint } from './stateMachine.js';
 import type { TaskState, TaskTypeDef } from './types.js';
 
 export type EditVerdict =
@@ -36,15 +36,10 @@ export function editsAllowed(state: TaskState, type: TaskTypeDef): EditVerdict {
 
   // A pull is refused for a plan with no checked Ready block (one approved before `flow`, or before the block
   // existed), so a task that waits for one is told to publish its plan again instead.
-  const noBlock = type.commitment === true && state.stages.planning?.ready === undefined;
-  const publishAgain = {
-    allowed: false,
-    rule: 'task-not-started',
-    text: `#${state.issue}'s plan has no checked Ready block: publish it again with "sdlc stage publish ${state.issue} planning --file <f> --needs-approval" and get the owner's approval`,
-  } as const;
+  const publishAgain = { allowed: false, rule: 'task-not-started', text: noReadyBlockHint(state.issue) } as const;
 
   if (state.status === 'ready') {
-    if (noBlock) return publishAgain;
+    if (lacksReadyBlock(state, type)) return publishAgain;
     const next = type.commitment
       ? `pull it with \`sdlc task pull ${state.issue}\``
       : `start its next phase with \`sdlc stage start ${state.issue} <phase>\``;
@@ -55,8 +50,9 @@ export function editsAllowed(state: TaskState, type: TaskTypeDef): EditVerdict {
     };
   }
 
+  // Not Ready (Paused, Blocked or In progress): a task that awaits the pull has a commitment point, so its block is all that is left to check.
   if (awaitsPull(state, type)) {
-    if (noBlock) return publishAgain;
+    if (state.stages.planning?.ready === undefined) return publishAgain;
     return {
       allowed: false,
       rule: 'task-not-started',
