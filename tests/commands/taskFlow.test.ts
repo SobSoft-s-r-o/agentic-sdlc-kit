@@ -1062,7 +1062,7 @@ describe('taskSetType', () => {
     expect(editsAllowed(await stateOf(h.tracker, issue), bugfix)).toEqual({
       allowed: false,
       rule: 'task-not-started',
-      text: `#${issue} has an approved plan and has not been pulled; pull it with \`sdlc task pull ${issue}\` before changing files for it`,
+      text: `#${issue}'s plan has no checked Ready block: publish it again with "sdlc stage publish ${issue} planning --file <f> --needs-approval" and get the owner's approval`,
     });
 
     // The approval alone is no commitment: the plan has to be published again, which checks its block.

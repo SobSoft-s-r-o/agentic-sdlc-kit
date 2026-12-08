@@ -27,6 +27,11 @@ const days = (count: number): string => `${count} day${count === 1 ? '' : 's'}`;
 
 function taskLine(task: TaskSummary): string {
   const details = [task.type, displayPhase(task.phase), `${task.ageDays}d`];
+  // What a pull would commit to: the size and risk of the plan, or the news that the plan has no checked block.
+  if (task.status === 'ready') {
+    if (task.size !== undefined && task.risk !== undefined) details.push(`size ${task.size}`, `risk ${task.risk}`);
+    else details.push('plan not checked: publish it again');
+  }
   if (task.pendingTargets.length > 0) details.push(`pending: ${[...task.pendingTargets].sort().join(', ')}`);
   return `  #${task.issue} ${task.title} (${details.join(', ')})`;
 }

@@ -228,6 +228,63 @@ describe('statusReport', () => {
     ]);
   });
 
+  describe('the size and risk of the checked Ready block', () => {
+    const withBlock = (issue: number, overrides: Partial<TaskState> = {}): TaskState =>
+      task(issue, 'feature', {
+        status: 'ready',
+        phase: 'planning',
+        waitingOn: 'none',
+        stages: {
+          planning: { revision: 1, publishedAt: ago(2), ready: { ...READY, size: 'M', risk: 'high' } },
+        },
+        ...overrides,
+      });
+
+    it('carries size and risk when the planning stage stores a block', async () => {
+      const h = setup();
+      h.tracker.seedTask(withBlock(1));
+
+      const [summary] = (await statusReport(h.ctx, { staleDays: 7 })).byStatus.ready;
+
+      expect(summary).toMatchObject({ issue: 1, size: 'M', risk: 'high' });
+    });
+
+    it('carries neither key when the task has no block', async () => {
+      const h = setup();
+      h.tracker.seedTask(withBlock(1, { stages: { planning: { revision: 1, publishedAt: ago(2) } } }));
+      h.tracker.seedTask(task(2, 'feature', { status: 'in_progress', phase: 'implementation' }));
+
+      const report = await statusReport(h.ctx, { staleDays: 7 });
+
+      for (const summary of [...report.byStatus.ready, ...report.byStatus.in_progress]) {
+        expect('size' in summary, `#${summary.issue} size`).toBe(false);
+        expect('risk' in summary, `#${summary.issue} risk`).toBe(false);
+      }
+    });
+
+    it('carries them whatever the status: a pulled task keeps the block its plan was checked with', async () => {
+      const h = setup();
+      h.tracker.seedTask(withBlock(1, { status: 'in_progress', phase: 'implementation', waitingOn: 'agent', pulledAt: ago(1) }));
+      h.tracker.seedTask(withBlock(2, { status: 'in_review', phase: 'review', waitingOn: 'external', pulledAt: ago(1) }));
+
+      const report = await statusReport(h.ctx, { staleDays: 7 });
+
+      expect(report.byStatus.in_progress[0]).toMatchObject({ issue: 1, size: 'M', risk: 'high' });
+      expect(report.byStatus.in_review[0]).toMatchObject({ issue: 2, size: 'M', risk: 'high' });
+    });
+
+    it('carries them in the Ready group under the flow config too, and in the attention lists', async () => {
+      const h = setup({ ...cfg, flow: { wip: {}, ready: { maxTouch: 20 } } });
+      h.tracker.seedTask(withBlock(1, { stages: { planning: { revision: 1, publishedAt: ago(2), ready: READY } } }));
+      h.tracker.seedTask(withBlock(2, { status: 'paused', phase: 'planning', waitingOn: 'owner' }));
+
+      const report = await statusReport(h.ctx, { staleDays: 7 });
+
+      expect(report.byStatus.ready[0]).toMatchObject({ issue: 1, size: 'S', risk: 'low' });
+      expect(report.waitingOnOwner[0]).toMatchObject({ issue: 2, size: 'M', risk: 'high' });
+    });
+  });
+
   it('honours the staleDays it is given', async () => {
     const h = setup();
     h.tracker.seedTask(awaiting(1, ago(3)));

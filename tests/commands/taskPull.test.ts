@@ -256,9 +256,29 @@ describe('taskPull', () => {
 
       expect(await stateOf(h.tracker, checked)).toMatchObject({ status: 'in_progress', phase: 'implementation' });
       expect(await stateOf(h.tracker, 1)).toMatchObject({ status: 'ready', phase: 'planning' });
-      // Nothing else is Ready that has a block: the next bare pull finds no task, and leaves the unchecked one alone.
-      expect(await taskPull(h.ctx, {})).toEqual({ pulled: null });
+      // Nothing else is Ready that has a block: the next bare pull finds no task, names the unchecked one, and leaves it alone.
+      expect(await taskPull(h.ctx, {})).toEqual({ pulled: null, uncheckedReady: [1] });
       expect((await stateOf(h.tracker, 1)).pulledAt).toBeUndefined();
+    });
+
+    it('names every Ready task without a checked block, by issue number, when none can be pulled, and writes nothing', async () => {
+      const h = setup();
+      seedUncheckedReady(h, 3, EARLIER);
+      seed(h, 2);
+      seedUncheckedReady(h, 1, BEFORE);
+      const writes = h.tracker.writes;
+
+      expect(await taskPull(h.ctx, {})).toEqual({ pulled: null, uncheckedReady: [1, 3] });
+
+      expect(h.tracker.writes).toBe(writes);
+    });
+
+    it('leaves the answer without that key when no Ready task lacks a block, so a task that is not Ready does not count', async () => {
+      const h = setup();
+      seed(h, 1);
+      seed(h, 2, inReview);
+
+      expect(await taskPull(h.ctx, {})).toEqual({ pulled: null });
     });
 
     it('that is Ready with an approval but no checked block is refused when named, and nothing is written', async () => {
@@ -720,6 +740,46 @@ describe('sdlc task pull', () => {
     const printed = JSON.parse(String(h.out[0]));
     expect(printed).toMatchObject({ pulled: issue, state: { issue, status: 'in_progress', phase: 'implementation' } });
     expect(printed).toEqual(JSON.parse(JSON.stringify({ pulled: issue, state: await stateOf(h.tracker, issue) })));
+  });
+
+  it('says no Ready task has a checked plan, and exits 0, when only Ready tasks without a block are left', async () => {
+    const h = setup();
+    seedUncheckedReady(h, 1, BEFORE);
+
+    await run(program(h));
+
+    expect(h.out).toEqual(['No Ready task has a checked plan: publish its plan again (see sdlc status).']);
+    expect(h.err).toEqual([]);
+    expect(process.exitCode).toBe(exitCode);
+  });
+
+  it('keeps "No task is Ready." when a task is in progress or in review but none is Ready', async () => {
+    const h = setup();
+    seed(h, 1);
+    seed(h, 2, inReview);
+
+    await run(program(h));
+
+    expect(h.out).toEqual(['No task is Ready.']);
+  });
+
+  it('prefers the pull to the message: a checked Ready task is pulled although another one has no block', async () => {
+    const h = setup();
+    seedUncheckedReady(h, 1, BEFORE);
+    await readyTask(h);
+
+    await run(program(h));
+
+    expect(h.out).toEqual(['Pulled #2: In progress, Implementation']);
+  });
+
+  it('prints the tasks without a checked block with --json when only those are Ready', async () => {
+    const h = setup();
+    seedUncheckedReady(h, 1, BEFORE);
+
+    await run(program(h), '--json');
+
+    expect(JSON.parse(String(h.out[0]))).toEqual({ pulled: null, uncheckedReady: [1] });
   });
 
   it('prints {"pulled": null} with --json when nothing is Ready', async () => {
