@@ -1809,17 +1809,54 @@ describe('the commitment point', () => {
   });
 
   it('refuses implementation without a pull, for an approved plan: it waits for the pull', () => {
-    expect(() =>
-      applyEvent(transitional(), { kind: 'phase_started', phase: 'implementation' }, withCommitment, ts(50)),
-    ).toThrow(
+    const waiting = applyEvent(
+      drive(withCommitment, fresh('feature'), [{ kind: 'phase_started', phase: 'planning' }, 5], [publishPlan, 10], [approvePlan(20), 20]),
+      { kind: 'stage_published', phase: 'brainstorming', needsApproval: true },
+      withCommitment,
+      ts(30),
+    );
+    expect(waiting.stages.planning?.ready).toBeDefined();
+    expect(() => applyEvent(waiting, { kind: 'phase_started', phase: 'implementation' }, withCommitment, ts(50))).toThrow(
       '#7 has an approved plan and has not been pulled: a phase cannot be started before "sdlc task pull 7"; publish its plan again to change the plan',
     );
   });
 
-  it('refuses a review handoff without a pull', () => {
+  const publishAgainHint =
+    '#7\'s plan has no checked Ready block: publish it again with "sdlc stage publish 7 planning --file <f> --needs-approval" and get the owner\'s approval';
+
+  it('says to publish the plan again when a phase is started on an approved plan that has no checked block', () => {
+    const state = transitional();
+    expect(state.stages.planning?.ready).toBeUndefined();
+    expect(() => applyEvent(state, { kind: 'phase_started', phase: 'implementation' }, withCommitment, ts(50))).toThrow(
+      publishAgainHint,
+    );
+  });
+
+  it('refuses a review handoff without a pull, saying to publish a plan without a checked block again', () => {
     expect(() =>
       applyEvent(transitional(), { kind: 'review_handoff', pr: 11, scope: 'final', targets: ['web'] }, withCommitment, ts(50)),
-    ).toThrow(/has not been pulled/);
+    ).toThrow(publishAgainHint);
+  });
+
+  it('keeps the pull text of a review handoff for an approved plan with its block', () => {
+    const waiting = drive(
+      withCommitment,
+      fresh('feature'),
+      [{ kind: 'phase_started', phase: 'planning' }, 5],
+      [publishPlan, 10],
+      [approvePlan(20), 20],
+    );
+    expect(waiting.stages.planning?.ready).toBeDefined();
+    expect(() =>
+      applyEvent(waiting, { kind: 'review_handoff', pr: 11, scope: 'final', targets: ['web'] }, withCommitment, ts(50)),
+    ).toThrow('#7 has not been pulled: an approved plan makes it Ready, then run "sdlc task pull 7"');
+  });
+
+  it('keeps the pull text of a review handoff before the plan is approved', () => {
+    const brainstorming = drive(withCommitment, fresh('feature'), [{ kind: 'phase_started', phase: 'brainstorming' }, 5]);
+    expect(() =>
+      applyEvent(brainstorming, { kind: 'review_handoff', pr: 11, scope: 'final', targets: ['web'] }, withCommitment, ts(50)),
+    ).toThrow('#7 has not been pulled: an approved plan makes it Ready, then run "sdlc task pull 7"');
   });
 
   it('does not gate a task that is already past planning', () => {
@@ -1921,9 +1958,10 @@ describe('the commitment point', () => {
       );
     });
 
-    it('refuses to start a phase on an In progress task whose plan was approved before `flow` was turned on', () => {
+    it('refuses to start a phase on an In progress task whose plan was approved before `flow` was turned on, saying to publish it again', () => {
+      // Its plan has no checked block, so a pull would be refused: the plan is published again instead.
       expect(() => applyEvent(transitional(), { kind: 'phase_started', phase: 'planning' }, withCommitment, ts(50))).toThrow(
-        waitsText(7),
+        noReadyBlockHint(7),
       );
     });
 

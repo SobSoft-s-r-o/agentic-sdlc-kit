@@ -93,13 +93,23 @@ export const noReadyBlockHint = (issue: number): string =>
   `#${issue}'s plan has no checked Ready block: publish it again with "sdlc stage publish ${issue} planning --file <f> --needs-approval" and get the owner's approval`;
 
 /**
+ * Whether a task waits for the pull but its plan has no checked Ready block, so a pull of it is refused:
+ * the hints that would say to pull it say to publish the plan again instead. Unlike `lacksReadyBlock`
+ * it holds whatever the status says (Paused, In progress), as `awaitsPull` does.
+ */
+const awaitsPullWithoutBlock = (state: TaskState, type: TaskTypeDef): boolean =>
+  awaitsPull(state, type) && state.stages.planning?.ready === undefined;
+
+/**
  * Refuses a task of a type with a commitment point that is still before it and was never pulled:
  * its next step into implementation (a later phase, a review handoff) waits for `sdlc task pull`.
  */
 function assertPulled(state: TaskState, type: TaskTypeDef): void {
   if (type.commitment === true && state.pulledAt === undefined && beforeCommitment(state, type)) {
     throw new TransitionError(
-      `#${state.issue} has not been pulled: an approved plan makes it Ready, then run "sdlc task pull ${state.issue}"`,
+      awaitsPullWithoutBlock(state, type)
+        ? noReadyBlockHint(state.issue)
+        : `#${state.issue} has not been pulled: an approved plan makes it Ready, then run "sdlc task pull ${state.issue}"`,
     );
   }
 }
@@ -281,7 +291,9 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       // Whatever the status says (Paused, Blocked, In progress), an approved plan that was not pulled waits for the pull.
       if (awaitsPull(state, type)) {
         throw new TransitionError(
-          `#${state.issue} has an approved plan and has not been pulled: a phase cannot be started before "sdlc task pull ${state.issue}"; publish its plan again to change the plan`,
+          awaitsPullWithoutBlock(state, type)
+            ? noReadyBlockHint(state.issue)
+            : `#${state.issue} has an approved plan and has not been pulled: a phase cannot be started before "sdlc task pull ${state.issue}"; publish its plan again to change the plan`,
         );
       }
       if (target > type.phases.indexOf('planning')) assertPulled(state, type);
