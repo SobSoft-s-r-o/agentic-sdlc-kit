@@ -33,7 +33,7 @@ import { renderStageSummary } from '../../src/core/summary.js';
 import { reconcile } from '../../src/engine/reconcile.js';
 import { applyEvent, newTask as newTaskState } from '../../src/core/stateMachine.js';
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
-import type { Approval, GateRecord, QualityConfig, TaskState } from '../../src/core/types.js';
+import type { Approval, GateRecord, QualityConfig, TaskState, TaskTypeDef } from '../../src/core/types.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 
 const cfg = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
@@ -1041,6 +1041,71 @@ describe('taskSetType', () => {
       expect(await taskSetType(h.ctx, 5, 'bugfix')).toMatchObject({ type: 'bugfix', phase: 'implementation' });
       expect((await stateOf(h.tracker, 5)).phase).toBe('implementation');
       expect(h.err).toEqual([]);
+    });
+
+    it('keeps an artifact task that is still before the commitment point in the new type where it is', async () => {
+      const h = setup(flowCfg);
+      seedAt(h, 5, 'artifact', { phase: 'brainstorming', status: 'in_progress', waitingOn: 'agent' });
+
+      const state = await taskSetType(h.ctx, 5, 'feature');
+
+      expect(state).toMatchObject({ type: 'feature', phase: 'brainstorming', status: 'in_progress', waitingOn: 'agent' });
+      expect(await stateOf(h.tracker, 5)).toMatchObject({
+        type: 'feature',
+        phase: 'brainstorming',
+        status: 'in_progress',
+        waitingOn: 'agent',
+      });
+      expect(h.err).toEqual([]);
+    });
+
+    it('keeps a Paused spike task that waits on the owner at intake Paused, waiting on the owner', async () => {
+      const h = setup(flowCfg);
+      seedAt(h, 5, 'spike', { phase: 'intake', status: 'paused', waitingOn: 'owner' });
+
+      const state = await taskSetType(h.ctx, 5, 'feature');
+
+      expect(state).toMatchObject({ type: 'feature', phase: 'intake', status: 'paused', waitingOn: 'owner' });
+      expect(await stateOf(h.tracker, 5)).toMatchObject({ phase: 'intake', status: 'paused', waitingOn: 'owner' });
+      expect(h.err).toEqual([]);
+    });
+
+    it('counts an old type that is no longer known as one without a commitment point', async () => {
+      const h = setup(flowCfg);
+      seedAt(h, 5, 'spike', { type: 'nope', phase: 'delivery', status: 'in_progress', waitingOn: 'agent' });
+
+      const state = await taskSetType(h.ctx, 5, 'feature');
+
+      expect(state).toMatchObject({ type: 'feature', phase: 'intake', status: 'in_progress', waitingOn: 'agent' });
+      expect(h.err).toEqual([warning('feature', 5, 'delivery', 'intake')]);
+    });
+
+    it("resets a task that was before the commitment point in its old type, whose phase is past it in the new type's order", async () => {
+      // `review` comes before `planning` in the old custom type and after it in the new one.
+      const customType = (id: string, phases: TaskTypeDef['phases']): TaskTypeDef => ({
+        id,
+        label: id,
+        phases,
+        endsOn: 'merge',
+        requiresBeforeReview: [],
+        targetsRequired: false,
+      });
+      const oldType = customType('review-first', ['intake', 'review', 'planning', 'implementation', 'delivery']);
+      const newType = customType('plan-first', ['intake', 'planning', 'review', 'implementation', 'delivery']);
+      const customCfg: Config = { ...flowCfg, taskTypes: { enabled: [], custom: [oldType, newType] } };
+      const h = setup(customCfg);
+      h.tracker.seedTask({
+        ...newTaskState({ issue: 5, type: typeRegistry(customCfg).get('review-first')!, summary: 's', now: BEFORE }),
+        phase: 'review',
+        status: 'in_progress',
+        waitingOn: 'agent',
+      });
+
+      const state = await taskSetType(h.ctx, 5, 'plan-first');
+
+      expect(state).toMatchObject({ type: 'plan-first', phase: 'intake', status: 'in_progress', waitingOn: 'agent' });
+      expect(await stateOf(h.tracker, 5)).toMatchObject({ type: 'plan-first', phase: 'intake' });
+      expect(h.err).toEqual([warning('plan-first', 5, 'review', 'intake')]);
     });
   });
 

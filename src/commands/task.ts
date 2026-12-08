@@ -131,10 +131,11 @@ const weakensEnd = (from: EndsOn, to: EndsOn): boolean =>
  * the phase to the new type's first when the new type has no such phase. Not for done tasks, nor
  * for one awaiting deployment. A Ready task whose type changes goes back to In progress, waiting on
  * the agent (its preparation starts again under the new type); a task in Backlog stays in Backlog.
- * A task that was not pulled, whose old type has no commitment point, moved to a type with one while
- * its phase is past `planning` there, would reach implementation without a plan approval and
- * the pull: it goes back to the new type's first phase, In progress, waiting on the agent, with a
- * warning. A pulled task, and one whose old type has a commitment point, are not touched.
+ * A task that was not pulled, moved to a type with a commitment point while its phase is past
+ * `planning` there, would reach implementation without a plan approval and the pull: it goes back
+ * to the new type's first phase, In progress, waiting on the agent, with a warning. Not touched: a
+ * pulled task, and one that was already past the commitment point in its old type (work begun
+ * before `flow` was turned on). An old type that is unknown counts as having none.
  * A change that weakens how the task ends (`weakensEnd`) needs, in enforce mode, an owner's
  * `/approve type <new-id>` comment newer than the task's last change and not recorded before;
  * observe mode allows it without one, with a warning. The approval used (or `unverified`) is
@@ -197,9 +198,11 @@ export async function taskSetType(
     next.waitingOn = 'agent';
   }
   // A type change cannot carry a task past the commitment point without a plan approval and the pull: it starts over.
+  // Only work that was already past the commitment point in its old type (begun before `flow`) is left alone.
+  const pastCommitmentBefore = from?.commitment === true && !beforeCommitment(state, from);
   if (
     type.commitment === true &&
-    from?.commitment !== true &&
+    !pastCommitmentBefore &&
     state.pulledAt === undefined &&
     type.phases.includes(state.phase) &&
     !beforeCommitment({ phase: state.phase }, type)
