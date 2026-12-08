@@ -150,6 +150,17 @@ describe.each(MODES)('editViolations (%s)', mode => {
     expect(violation?.text).toContain('#5 is done');
   });
 
+  it('gives task-not-started for a task that waits in Backlog or Ready', () => {
+    for (const [status, text] of [
+      ['backlog', '#5 is in Backlog'],
+      ['ready', '#5 is Ready'],
+    ] as const) {
+      const [violation] = editViolations([taskCheck(feature('planning', true, status))], mode).violations;
+      expect(violation?.rule, status).toBe('task-not-started');
+      expect(violation?.text, status).toContain(text);
+    }
+  });
+
   it('allows an edit once the plan is approved', () => {
     expect(editViolations([taskCheck(feature('implementation', false))], mode)).toEqual({ violations: [], warnings: [] });
     expect(editViolations([taskCheck(feature('planning', true))], mode)).toEqual({ violations: [], warnings: [] });

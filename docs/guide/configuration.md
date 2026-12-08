@@ -129,6 +129,37 @@ quality:
 
 **In CI.** `sdlc gate run --range <base>..<head>` is the form for CI and for a release (the head must be the commit that is checked out, and nothing is recorded). The commands inherit the environment, so do not run it on a branch from an untrusted fork with secrets in the environment. The config is read from the checked-out tree, so the branch under test defines what runs.
 
+### `flow`
+
+Optional. It adds a commitment point, the line between the work you decide and the work an agent runs alone. A task can be filed in a Backlog. Your approval of a plan makes it Ready. `sdlc task pull` is the only way from Ready into implementation, and it is refused while a work-in-progress limit is reached. Without the block nothing changes: the lifecycle, the board options, the rendered instructions and `sdlc status` stay as they were.
+
+```yaml
+flow:
+  wip:
+    in_progress: 3
+    in_review: 5
+    awaiting_deployment: 12
+```
+
+- `flow` turns the feature on. `flow: {}` turns it on with no limit at all.
+- `wip` and each of its three keys are optional. A key you leave out is no limit for that column. A limit is a whole number of at least 1. A bare `flow:` or `wip:` with nothing after it is a config error, because YAML reads it as null: write `flow: {}`. Any other key under `flow` or `wip` is a config error too.
+- A task type has a commitment point when `flow` is set and the type has a `planning` phase. That is `feature`, `bugfix`, `tooling` and `production-data`, and a custom type with a `planning` phase. `analysis`, `spike` and `artifact` have no plan to approve and work as before.
+- `in_progress` limits the work past planning: tasks that were pulled (a task keeps its slot if its type is changed later), or that were already past planning when `flow` was turned on (tasks of a type with a commitment point), and that are In progress, Blocked or Paused until their final PR is merged. Design and plan do not count. `in_review` limits the tasks In review, and `awaiting_deployment` the tasks Awaiting deployment, of any type.
+- A pull is refused while any column that has a limit has reached it. The message names the column, its count, its limit and its tasks. There is no override: to pull anyway, raise the limit.
+
+`sdlc status` shows each limit with its count (see [The board](board.md#sdlc-status)).
+
+**Turning it on.** Every `sdlc` that reads the repository must be the release that adds `flow` or newer: the dev dependency, any global install, and the `kit_ref` that the reconcile workflow runs. An older kit refuses a config with a key it does not know, and then every `sdlc` command and hook fails. So move `kit_ref` and the dev dependency first, and add the block after that. Then:
+
+1. Run `sdlc config validate`, then `sdlc upgrade`, so the instructions and skills tell agents to file to the backlog and to pull. Commit the result through a task PR.
+2. Run `sdlc board ensure`. It adds the Backlog option to the Status field and the `sdlc:backlog` label. Until the board has the option, writes to the board fail and name `sdlc board ensure`, and `sdlc doctor` reports the missing option. The option is added after the existing ones, so the Backlog column comes last: drag it to the left once.
+
+A task that was already past `planning` when you turned `flow` on is not held up by the pull, and counts as In progress work. A task still at `planning` or earlier whose plan was approved before `flow` was turned on is In progress, not Ready. Pull it by name with `sdlc task pull <issue>`.
+
+**Turning it off.** Remove the block, then run `sdlc upgrade`. No type has a commitment point then, so nothing needs a pull: `stage start` moves a Ready task on like any task, and `task new --backlog` and `task pull` are refused. A task still in Backlog starts with `stage start` as before, and its card keeps syncing, because the kit maps the Backlog option while the board has it. The Backlog option and the `sdlc:backlog` label stay on GitHub until you remove them.
+
+**What a backlog costs.** `sdlc reconcile` reads every open task, Backlog tasks included, at about three calls per task. A long backlog makes it slower. It runs in the background, from the `post-merge` hook and the workflow, so you see it only as a longer run. `reconcile` also keeps the `sdlc:backlog` label of an issue in line with the task: it adds it to a task in Backlog and removes it from any other (the action is `task_label`). The prompt hook leaves issues with that label out when it looks for decisions that wait for you, so a long backlog does not slow your prompts.
+
 ### Task types
 
 `task_types.enabled` turns built-in types on: `feature`, `bugfix`, `tooling`, `analysis`, `production-data`, `artifact` and `spike` (routes in [Task lifecycle](task-lifecycle.md#routes-of-the-built-in-types)). Keep `tooling`, because the install is a tooling task. `feature` and `bugfix` need at least one target.
@@ -191,6 +222,9 @@ A package or app that reaches users through a release gets a target with `deploy
 |---|---|
 | mode | `sdlc config set mode enforce` (owner), then `sdlc upgrade` |
 | types, targets, roles, models, stack, harnesses | `sdlc config validate`, then `sdlc upgrade` |
+| `flow` turned on | move `kit_ref` and the dev dependency to the release that adds `flow`, add the block, `sdlc config validate`, `sdlc upgrade`, then `sdlc board ensure` |
+| `flow` turned off | `sdlc config validate`, then `sdlc upgrade` |
+| a `flow` limit changed | `sdlc config validate`. Nothing is generated from a limit |
 | board fields, options, views or labels missing (for example after enabling a task type) | `sdlc board ensure` |
 | labels, branch protection | `sdlc init` (idempotent) |
 

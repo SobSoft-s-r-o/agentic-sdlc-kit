@@ -96,11 +96,21 @@ function unique(names: string[]): string[] {
   });
 }
 
-function desiredFieldEntries(cfg: Config): { key: FieldKey; field: DesiredField }[] {
+/** A wanted board field; `optional` names options that are mapped when the board has them and never reported missing. */
+interface DesiredEntry {
+  key: FieldKey;
+  field: DesiredField;
+  optional?: string[];
+}
+
+function desiredFieldEntries(cfg: Config): DesiredEntry[] {
   const types = [...typeRegistry(cfg).values()];
   const usedPhases = new Set(types.flatMap(t => t.phases));
+  // Backlog exists only with the opt-in `flow` block: wanted then, merely mapped when the board has it otherwise.
+  const { backlog, ...withoutBacklog } = STATUS_LABELS;
+  const flowOn = cfg.flow !== undefined;
   const options: Partial<Record<FieldKey, string[]>> = {
-    status: Object.values(STATUS_LABELS),
+    status: Object.values(flowOn ? STATUS_LABELS : withoutBacklog),
     phase: PHASES.filter(p => usedPhases.has(p)).map(displayPhase),
     type: unique(types.map(t => t.label)),
     waitingOn: Object.values(WAITING_ON_LABELS),
@@ -116,6 +126,7 @@ function desiredFieldEntries(cfg: Config): { key: FieldKey; field: DesiredField 
         dataType: dataType(key),
         ...(keyOptions && { options: keyOptions }),
       },
+      ...(key === 'status' && !flowOn && { optional: [backlog] }),
     };
   });
 }
@@ -650,7 +661,7 @@ function readCache(path: string): Record<string, CacheEntry> {
 }
 
 /** Whether a cached map still has every field and option the config needs. */
-function coversDesired(map: FieldMap | undefined, entries: ReturnType<typeof desiredFieldEntries>): boolean {
+function coversDesired(map: FieldMap | undefined, entries: DesiredEntry[]): boolean {
   if (typeof map !== 'object' || map === null) return false;
   return entries.every(({ key, field }) => {
     const cached = map[key];
@@ -659,15 +670,12 @@ function coversDesired(map: FieldMap | undefined, entries: ReturnType<typeof des
   });
 }
 
-function buildFieldMap(
-  existing: ExistingField[],
-  entries: ReturnType<typeof desiredFieldEntries>,
-): FieldMap {
+function buildFieldMap(existing: ExistingField[], entries: DesiredEntry[]): FieldMap {
   const byName = new Map(existing.map(f => [normalize(f.name), f]));
   const map: Partial<FieldMap> = {};
   const missingFields: string[] = [];
   const missingOptions: string[] = [];
-  for (const { key, field } of entries) {
+  for (const { key, field, optional } of entries) {
     const have = byName.get(normalize(field.name));
     if (!have || have.dataType !== field.dataType) {
       missingFields.push(field.name);
@@ -684,6 +692,10 @@ function buildFieldMap(
       const id = ids.get(normalize(name));
       if (id === undefined) absent.push(name);
       else options[name] = id;
+    }
+    for (const name of optional ?? []) {
+      const id = ids.get(normalize(name));
+      if (id !== undefined) options[name] = id;
     }
     if (absent.length > 0) missingOptions.push(`${field.name}: ${absent.join(', ')}`);
     map[key] = { id: have.id, options };

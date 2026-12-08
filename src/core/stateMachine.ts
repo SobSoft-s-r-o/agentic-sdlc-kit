@@ -1,3 +1,4 @@
+import { STATUS_LABELS } from './projection.js';
 import type { Approval, EndsOn, Gap, Phase, PrRecord, TaskEvent, TaskState, TaskTypeDef } from './types.js';
 
 export class TransitionError extends Error {
@@ -15,14 +16,22 @@ export const MAX_GAPS = 20;
 /** The state is one comment, so it keeps only this many gate runs (the newest). */
 export const MAX_GATES = 10;
 
-export function newTask(input: { issue: number; type: TaskTypeDef; summary: string; now: string }): TaskState {
+export function newTask(input: {
+  issue: number;
+  type: TaskTypeDef;
+  summary: string;
+  now: string;
+  /** The task waits in Backlog until a phase is started, instead of starting at intake. */
+  backlog?: boolean;
+}): TaskState {
+  const backlog = input.backlog === true;
   return {
     schema: 1,
     issue: input.issue,
     type: input.type.id,
-    status: 'in_progress',
+    status: backlog ? 'backlog' : 'in_progress',
     phase: 'intake',
-    waitingOn: 'agent',
+    waitingOn: backlog ? 'none' : 'agent',
     summary: input.summary,
     currentStep: '',
     nextStep: '',
@@ -34,6 +43,39 @@ export function newTask(input: { issue: number; type: TaskTypeDef; summary: stri
     evidence: [],
     updatedAt: input.now,
   };
+}
+
+/**
+ * True while the task's phase is in the type's list and not after `planning`: the work the
+ * commitment point stands in front of. False for a type without `planning`, and for a phase the
+ * type does not list (it counts as past the commitment point).
+ */
+export function beforeCommitment(state: Pick<TaskState, 'phase'>, type: TaskTypeDef): boolean {
+  const planning = type.phases.indexOf('planning');
+  const phase = type.phases.indexOf(state.phase);
+  return planning >= 0 && phase >= 0 && phase <= planning;
+}
+
+/** The task's plan is approved and the task was not pulled yet, while it is before the commitment point: it waits for `sdlc task pull`, whatever its status says. */
+export function awaitsPull(state: Pick<TaskState, 'phase' | 'pulledAt' | 'stages'>, type: TaskTypeDef): boolean {
+  return (
+    type.commitment === true &&
+    state.pulledAt === undefined &&
+    beforeCommitment(state, type) &&
+    state.stages.planning?.approval !== undefined
+  );
+}
+
+/**
+ * Refuses a task of a type with a commitment point that is still before it and was never pulled:
+ * its next step into implementation (a later phase, a review handoff) waits for `sdlc task pull`.
+ */
+function assertPulled(state: TaskState, type: TaskTypeDef): void {
+  if (type.commitment === true && state.pulledAt === undefined && beforeCommitment(state, type)) {
+    throw new TransitionError(
+      `#${state.issue} has not been pulled: an approved plan makes it Ready, then run "sdlc task pull ${state.issue}"`,
+    );
+  }
 }
 
 /** True when `later` is strictly after `earlier`; false if either is not a parseable date. */
@@ -147,6 +189,13 @@ function complete(state: TaskState, approval?: Approval): void {
   if (approval) state.outcomeApproval = { ...approval };
 }
 
+/** Events that record work on a task, which a task still waiting in Backlog has not started. */
+const NEEDS_A_STARTED_TASK: ReadonlySet<TaskEvent['kind']> = new Set<TaskEvent['kind']>([
+  'stage_published',
+  'review_handoff',
+  'evidence_added',
+]);
+
 /** Events that would pull a task back out of `awaiting_deployment` or start new work on it. */
 const BLOCKED_WHILE_AWAITING_DEPLOYMENT: ReadonlySet<TaskEvent['kind']> = new Set<TaskEvent['kind']>([
   'phase_started',
@@ -178,6 +227,11 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
   if (state.status === 'awaiting_deployment' && BLOCKED_WHILE_AWAITING_DEPLOYMENT.has(event.kind)) {
     throw new TransitionError(`cannot apply "${event.kind}" while awaiting deployment`);
   }
+  if (state.status === 'backlog' && NEEDS_A_STARTED_TASK.has(event.kind)) {
+    throw new TransitionError(
+      `#${state.issue} is in Backlog: start a phase first with "sdlc stage start ${state.issue} <phase>"`,
+    );
+  }
 
   const next = structuredClone(state);
 
@@ -191,6 +245,18 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       if (current >= 0 && target < current) {
         throw new TransitionError(`cannot go back from phase "${state.phase}" to "${event.phase}"`);
       }
+      if (type.commitment === true && state.status === 'ready') {
+        throw new TransitionError(
+          `#${state.issue} is Ready: pull it with "sdlc task pull ${state.issue}", or publish its plan again`,
+        );
+      }
+      // Whatever the status says (Paused, Blocked, In progress), an approved plan that was not pulled waits for the pull.
+      if (awaitsPull(state, type)) {
+        throw new TransitionError(
+          `#${state.issue} has an approved plan and has not been pulled: a phase cannot be started before "sdlc task pull ${state.issue}"; publish its plan again to change the plan`,
+        );
+      }
+      if (target > type.phases.indexOf('planning')) assertPulled(state, type);
       next.phase = event.phase;
       next.status = 'in_progress';
       next.waitingOn = 'agent';
@@ -207,6 +273,10 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       if (event.needsApproval) {
         next.status = 'paused';
         next.waitingOn = 'owner';
+      } else if (state.status === 'ready' && event.phase === 'planning') {
+        // A new plan revision dropped the plan's approval, so the task is no longer Ready. Another phase leaves it Ready.
+        next.status = 'in_progress';
+        next.waitingOn = 'agent';
       }
       if (publishesResult(type, event.phase)) {
         next.resultPublishedAt = now;
@@ -219,8 +289,10 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       const stage = next.stages[event.phase];
       if (!stage) throw new TransitionError(`stage "${event.phase}" has not been published, nothing to approve`);
       stage.approval = { ...event.approval };
-      next.status = 'in_progress';
-      next.waitingOn = 'agent';
+      // Any approval can make a task Ready, once its plan is approved: while it is before the commitment point and not pulled.
+      const ready = awaitsPull(next, type);
+      next.status = ready ? 'ready' : 'in_progress';
+      next.waitingOn = ready ? 'none' : 'agent';
       break;
     }
 
@@ -230,6 +302,7 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
     }
 
     case 'review_handoff': {
+      assertPulled(state, type);
       const have = new Set(next.evidence.map(e => e.kind));
       const missing = type.requiresBeforeReview.filter(kind => !have.has(kind));
       if (missing.length > 0) {
@@ -340,6 +413,7 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       delete next.cancelReason;
       delete next.outcomeApproval;
       delete next.finalMergedAt;
+      delete next.pulledAt;
       // Approvals were for the work before the reopen; each stage must be approved again.
       for (const stage of Object.values(next.stages)) if (stage) delete stage.approval;
       // Back to the start so work can resume at any phase; owner actions must now postdate the reopen.
@@ -350,7 +424,40 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       break;
     }
 
+    case 'task_pulled': {
+      if (type.commitment !== true) {
+        throw new TransitionError(
+          `task type "${type.id}" has no commitment point: start its phases with "sdlc stage start"`,
+        );
+      }
+      if (state.pulledAt !== undefined) throw new TransitionError(`#${state.issue} was pulled already`);
+      if (!awaitsPull(state, type)) {
+        throw new TransitionError(`#${state.issue} is not Ready: its plan needs the owner's approval first`);
+      }
+      // A Paused or Blocked task keeps its approved plan but is not ready to be taken on: the pull waits for Ready or In progress.
+      if (state.status !== 'ready' && state.status !== 'in_progress') {
+        throw new TransitionError(
+          `#${state.issue} is ${STATUS_LABELS[state.status]}, not Ready: it can be pulled once it is Ready or In progress again`,
+        );
+      }
+      // The pull starts the phase after `planning`; a type that ends on `planning` stays in it.
+      next.phase = type.phases.at(type.phases.indexOf('planning') + 1) ?? state.phase;
+      next.pulledAt = now;
+      next.status = 'in_progress';
+      next.waitingOn = 'agent';
+      if (event.agent !== undefined) next.agent = event.agent;
+      break;
+    }
+
     case 'checkpoint': {
+      // A task that waits in Backlog or Ready leaves it by its own events (a phase start, the pull), not by a checkpoint.
+      const parked = state.status === 'backlog' || state.status === 'ready';
+      if (parked && (event.status !== undefined || event.waitingOn !== undefined)) {
+        const where = state.status === 'backlog' ? 'in Backlog' : 'Ready';
+        throw new TransitionError(
+          `#${state.issue} is ${where}: a checkpoint cannot change its status or who it waits on`,
+        );
+      }
       if (event.currentStep !== undefined) next.currentStep = event.currentStep;
       if (event.nextStep !== undefined) next.nextStep = event.nextStep;
       if (event.agent !== undefined) next.agent = event.agent;

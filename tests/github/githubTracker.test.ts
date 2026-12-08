@@ -33,16 +33,16 @@ const failing = (match: string[], stderr: string): FakeGhStep => ({ match, code:
 /** `scanTasks()` without a lookback (`--all`): one query over every state. */
 const ISSUE_LIST = [
   'issue', 'list', '--repo', 'acme/shop', '--label', 'sdlc:task', '--state', 'all',
-  '--json', 'number,title,state,stateReason', '--limit', '2000',
+  '--json', 'number,title,state,stateReason,labels', '--limit', '2000',
 ];
 /** `scanTasks({ closedSince })`: every open issue, then the closed ones updated since the date. */
 const OPEN_LIST = [
   'issue', 'list', '--repo', 'acme/shop', '--label', 'sdlc:task', '--state', 'open',
-  '--json', 'number,title,state,stateReason', '--limit', '2000',
+  '--json', 'number,title,state,stateReason,labels', '--limit', '2000',
 ];
 const closedList = (since: string): string[] => [
   'issue', 'list', '--repo', 'acme/shop', '--label', 'sdlc:task', '--state', 'closed',
-  '--search', `updated:>=${since}`, '--json', 'number,title,state,stateReason', '--limit', '1000',
+  '--search', `updated:>=${since}`, '--json', 'number,title,state,stateReason,labels', '--limit', '1000',
 ];
 const LOGIN = ok(['api', 'user', '-q', '.login'], 'octo-agent\n');
 const comments = (issue: number, name?: string): FakeGhStep =>
@@ -155,7 +155,7 @@ describe('GitHubTracker tracked tasks', () => {
 
   describe('trusted state-comment authors', () => {
     const view = (issue: number): FakeGhStep =>
-      fromFixture(['issue', 'view', String(issue), '--repo', 'acme/shop', '--json', 'number,title,state,stateReason'], `issue-view-${issue}.json`);
+      fromFixture(['issue', 'view', String(issue), '--repo', 'acme/shop', '--json', 'number,title,state,stateReason,labels'], `issue-view-${issue}.json`);
 
     it('trusts a state comment written by a configured owner, not only by the authenticated login', async () => {
       // Issue 17: octo-agent (the login) only chatted; the state comment is by shop-owner.
@@ -323,9 +323,69 @@ describe('GitHubTracker tracked tasks', () => {
     });
   });
 
+  describe('scanTasks with skipBacklog', () => {
+    const labelled = (number: number, ...names: string[]) => ({
+      number,
+      title: `T${number}`,
+      state: 'OPEN',
+      stateReason: '',
+      labels: names.map(name => ({ id: `LA_${name}`, name, description: '', color: 'ededed' })),
+    });
+    const rows = [labelled(12, 'sdlc:task'), labelled(20, 'sdlc:task', 'SDLC:Backlog')];
+
+    it('reads no comments of an issue labelled sdlc:backlog, in any letter case, and returns the other task', async () => {
+      const { run, tracker } = trackerFor([ok(ISSUE_LIST, JSON.stringify(rows)), LOGIN, comments(12)]);
+
+      const { tracked, untracked } = await tracker.scanTasks({ skipBacklog: true });
+
+      expect(tracked.map(t => t.issue)).toEqual([12]);
+      expect(untracked).toEqual([]);
+      // The listing, the login and the comments of #12 only: nothing was asked about #20.
+      expect(run.calls).toHaveLength(3);
+      expect(run.calls.some(call => call.some(arg => arg.includes('issues/20/')))).toBe(false);
+    });
+
+    it('filters in code: the listing is the same query, with no label search qualifier', async () => {
+      const { run, tracker } = trackerFor([ok(ISSUE_LIST, JSON.stringify(rows)), LOGIN, comments(12)]);
+      await tracker.scanTasks({ skipBacklog: true });
+      expect(run.calls[0]).toEqual([...ISSUE_LIST]);
+      expect(run.calls[0]?.join(' ')).not.toContain('-label:');
+    });
+
+    it('goes with a closed lookback, and drops a labelled issue of either list', async () => {
+      const closed = { ...labelled(21, 'sdlc:task', 'sdlc:backlog'), state: 'CLOSED', stateReason: 'NOT_PLANNED' };
+      const { run, tracker } = trackerFor([
+        ok(OPEN_LIST, JSON.stringify(rows)),
+        ok(closedList('2026-10-28'), JSON.stringify([closed, { ...labelled(13, 'sdlc:task'), state: 'CLOSED', stateReason: 'COMPLETED' }])),
+        LOGIN,
+        comments(12),
+        comments(13),
+      ]);
+      const { tracked } = await tracker.scanTasks({ closedSince: '2026-10-28', skipBacklog: true });
+      expect(tracked.map(t => t.issue)).toEqual([12, 13]);
+      expect(run.calls).toHaveLength(5);
+    });
+
+    it('asks for no login when every issue of the listing is in the backlog', async () => {
+      const { run, tracker } = trackerFor([ok(ISSUE_LIST, JSON.stringify([rows[1]]))]);
+      expect(await tracker.scanTasks({ skipBacklog: true })).toEqual({ tracked: [], untracked: [] });
+      expect(run.calls).toHaveLength(1);
+    });
+
+    it('without the option reads both issues, labelled or not', async () => {
+      const { run, tracker } = trackerFor([ok(ISSUE_LIST, JSON.stringify(rows)), LOGIN, comments(12), comments(20, 'comments-12.json')]);
+      const { tracked } = await tracker.scanTasks();
+      expect(tracked.map(t => [t.issue, t.labels])).toEqual([
+        [12, ['sdlc:task']],
+        [20, ['sdlc:task', 'SDLC:Backlog']],
+      ]);
+      expect(run.calls).toHaveLength(4);
+    });
+  });
+
   it('getTask reads one issue and its state comment', async () => {
     const { run, tracker } = trackerFor([
-      fromFixture(['issue', 'view', '12', '--repo', 'acme/shop', '--json', 'number,title,state,stateReason'], 'issue-view-12.json'),
+      fromFixture(['issue', 'view', '12', '--repo', 'acme/shop', '--json', 'number,title,state,stateReason,labels'], 'issue-view-12.json'),
       LOGIN,
       comments(12),
     ]);
@@ -337,6 +397,36 @@ describe('GitHubTracker tracked tasks', () => {
       state: { issue: 12, status: 'in_progress' },
     });
     expect(run.calls).toHaveLength(3);
+  });
+
+  it('getTask and the scan give the names of the labels on the issue', async () => {
+    const { tracker } = trackerFor([
+      fromFixture(['issue', 'view', '12', '--repo', 'acme/shop', '--json', 'number,title,state,stateReason,labels'], 'issue-view-12.json'),
+      LOGIN,
+      comments(12),
+    ]);
+    expect((await tracker.getTask(12)).labels).toEqual(['sdlc:task', 'type:feature']);
+
+    const { tracker: scanning } = trackerFor([
+      fromFixture(ISSUE_LIST, 'issue-list.json'),
+      LOGIN,
+      comments(12),
+      comments(13),
+      comments(14),
+      comments(15),
+      comments(16),
+    ]);
+    const { tracked } = await scanning.scanTasks();
+    expect(tracked.map(t => [t.issue, t.labels])).toEqual([
+      [12, ['sdlc:task', 'type:feature']],
+      [13, ['sdlc:task']],
+    ]);
+  });
+
+  it('reads a row that carries no labels as an issue without labels', async () => {
+    const row = { number: 12, title: 'x', state: 'OPEN', stateReason: '' };
+    const { tracker } = trackerFor([ok(['issue', 'view', '12'], JSON.stringify(row)), LOGIN, comments(12)]);
+    expect((await tracker.getTask(12)).labels).toEqual([]);
   });
 
   it('getTask throws when the issue has no state comment', async () => {

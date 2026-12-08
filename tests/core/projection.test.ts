@@ -32,12 +32,19 @@ describe('projectTask: issue state', () => {
   });
 
   it('keeps every non-done status open without a close reason', () => {
-    const statuses: Status[] = ['ready', 'in_progress', 'blocked', 'paused', 'in_review', 'awaiting_deployment'];
+    const statuses: Status[] = ['backlog', 'ready', 'in_progress', 'blocked', 'paused', 'in_review', 'awaiting_deployment'];
     for (const status of statuses) {
       const result = projectTask(task('feature', { status }), typeDef('feature'));
       expect(result.issueOpen, status).toBe(true);
       expect('closeReason' in result, status).toBe(false);
     }
+  });
+
+  it('projects a task in the backlog as an open issue with the Backlog status', () => {
+    const { fields, issueOpen, closeReason } = projectTask(task('feature', { status: 'backlog' }), typeDef('feature'));
+    expect(fields.status).toBe('Backlog');
+    expect(issueOpen).toBe(true);
+    expect(closeReason).toBeUndefined();
   });
 
   it('closes a cancelled task as not planned and shows the cancellation', () => {
@@ -79,6 +86,7 @@ describe('projectTask: issue state', () => {
 describe('projectTask: display fields', () => {
   it('maps every status to its board option name', () => {
     const expected: Record<Status, string> = {
+      backlog: 'Backlog',
       ready: 'Ready',
       in_progress: 'In progress',
       blocked: 'Blocked',

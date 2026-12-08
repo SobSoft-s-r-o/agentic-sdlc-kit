@@ -54,6 +54,8 @@ export type RenderData = {
   qualityGate: string[];
   /** A `quality` block is configured: agents run `sdlc gate run`, and a review handoff needs a passed gate. */
   gateCommand: boolean;
+  /** A `flow` block is configured: tasks can be filed to a backlog, and an approved plan is pulled. */
+  flow: boolean;
   graphify: boolean;
   superpowers: boolean;
   contentLanguage: string;
@@ -188,6 +190,7 @@ export function renderData(cfg: Config, roles: readonly RenderRole[] = builtinRo
     ),
     qualityGate: [...cfg.qualityGate],
     gateCommand: cfg.quality !== undefined,
+    flow: cfg.flow !== undefined,
     graphify: cfg.stack.graphify,
     superpowers: cfg.stack.superpowers,
     contentLanguage: cfg.contentLanguage,

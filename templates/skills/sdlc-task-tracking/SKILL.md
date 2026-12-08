@@ -107,6 +107,37 @@ sdlc approve <issue> cancel --reason "<why>" --comment-url <url>
 ```
 
 Never post the comment yourself, and never record an approval the owner did not give; `--unverified` exists only for observe mode and marks the record unverified.
+{{#if flow}}
+
+## Backlog, Ready and pull
+
+This repository has a commitment point for the task types that have a `planning` phase: the work waits in Backlog before it starts, the owner's approval of the plan makes the task Ready, and a pull is the only way into implementation. A work-in-progress limit in the config can refuse a pull. Types without a `planning` phase work as they always did.
+
+```
+sdlc task new --type <id> --title "<title>" --summary "<one line for the board>" --backlog
+sdlc stage start <issue> <phase>
+sdlc task pull [<issue>] [--agent <name>]
+```
+
+- `task new ... --backlog` files the task and starts nothing (`--issue <n>` adopts an existing issue the same way). The task is in Backlog, waits on no one, and its issue has the label `sdlc:backlog`. Do nothing else on it.
+- `stage start <issue> <phase>` begins a Backlog task: it leaves Backlog and the label goes.
+- When the owner approves the plan, the task is Ready. `sdlc approve` and the prompt hook tell you with `#41 is Ready: pull it with "sdlc task pull 41"`, and the session start of the task's branch names the same command.
+- `task pull <issue>` takes that Ready task into implementation: the phase after `planning`, In progress, waiting on the agent. Without an issue it takes the Ready task whose plan was approved first. `--agent` names who takes it. It prints `Pulled #41: In progress, Implementation`, or `No task is Ready.` when none is.
+- `task set-type <issue> <type>` into a type that has `planning` sends a task that was not pulled and is past `planning` there back to the new type's first phase, In progress, and prints a warning: publish its plan for the owner's approval, wait for it, then pull the task. A task that was already past `planning` in its old type (work begun before `flow` was turned on) keeps its phase.
+- A new revision of the plan (`stage publish <issue> planning`) voids its approval, so the task leaves Ready: it is Paused, waiting on the owner's approval, when it is published with `--needs-approval`, else In progress. The owner approves again.
+
+A pull is refused, with nothing written, while a column that has a limit is full. Never start implementation another way: not with `stage start`, not with `review handoff`. Both are refused for a task that is at `planning` or earlier and was not pulled. What each message means:
+
+- `Not pulled: In progress is full (3 of 3): #30, #33, #35.` A column is full: In progress, In review or Awaiting deployment, each with its count, its limit and its tasks. Stop and tell the owner which column is full.
+- `Not pulled: another pull took the last In progress slot (3 of 3); #41 is Ready again.` Another agent pulled at the same moment and its pull stands. Stop and tell the owner. If the message adds that the board was not updated, run `sdlc reconcile`.
+- `#41 stays pulled although another pull took the last In progress slot (3 of 3): ...`, or a warning that says `(#41 stays pulled; In progress may be over its limit)`. The pull stands, but In progress is, or may be, over its limit. Tell the owner.
+- `#41 stays pulled although another pull took the last In progress slot (3 of 3): its state changed after the pull, so it was not put back to Ready. In progress is over its limit; tell the owner.` Someone else changed the task after you pulled it, and putting it back to Ready would have deleted that change, so the pull stands. Stop, tell the owner, and do not pull again.
+- `warning: #41 is pulled, but the board was not updated (...); run "sdlc reconcile"`. The pull stands. Run `sdlc reconcile`, and do not pull again.
+
+Edits are refused for a task that waits in Backlog or Ready, and for a task whose plan is approved and that was not pulled, whatever its status (the rule `task-not-started`). The message names the next command: `sdlc stage start` for Backlog, `sdlc task pull` for the others. In enforce mode the edit is blocked; in observe mode you are warned and a gap is recorded. A `task checkpoint` on a task in Backlog or Ready is refused when `--status` or `--waiting-on` is given; its steps (`--current`, `--next`) and `--agent` are accepted.
+
+`task pull` is never queued for `sdlc sync`: when GitHub is unreachable it fails, so run it again when GitHub is back.
+{{/if}}
 
 ## 4. Evidence before review
 

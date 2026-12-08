@@ -66,6 +66,7 @@ To check that your harness really runs the hooks, switch to `enforce`, ask the a
 Before every tool call, these are checked. Unless a line says otherwise, `enforce` blocks them, `observe` warns, and both record a gap:
 
 - **Editing a non-doc file outside a tracked task** (on `main`, or on a branch whose issue has no task), **for a finished task, or before the plan is approved.** Exempt: everything under `docs/` and any `*.md` file, the debugging phase, and task types without a planning phase.
+- **Editing a non-doc file for a task that waits in Backlog or Ready, or whose plan is approved and that has not been pulled** (rule `task-not-started`; a `flow` block is what puts tasks there). A task whose plan is approved and that has not been pulled waits for `sdlc task pull` in whatever status it has: Ready, but also Paused or In progress (a task whose plan approval stayed after a later publish, or whose plan was approved before `flow` was turned on). The message names the next command: `sdlc stage start` for Backlog, `sdlc task pull` for the others. This holds in the debugging phase and for task types without a planning phase too. A debugging phase that is under way, with no approved plan yet, stays open for edits. `docs/` and `*.md` files stay exempt.
 - **Editing the kit's own control files** (`enforce` only; `observe` does nothing here): `sdlc.config.yaml`, `.git`, `.sdlc/` (except custom roles), the harness settings and `.mcp.json`.
 - **A subagent without a role and model tier.**
 - **`gh pr merge --admin`**, and merges through `gh api` (REST merge, GraphQL `mergePullRequest` or `enablePullRequestAutoMerge`).
@@ -75,6 +76,8 @@ Before every tool call, these are checked. Unless a line says otherwise, `enforc
 - **`sdlc config set`** (changing the mode).
 - **Removing or overwriting the kit**: `sdlc uninstall` and `sdlc init --overwrite-modified`. Blocked in both modes; `uninstall --dry-run` is allowed.
 - **Running the hooks by hand.** Blocked in both modes.
+
+The pull is not a hook. With a `flow` block, `sdlc` itself refuses `stage start` into a phase after `planning` and `review handoff` for a task that is at `planning` or earlier and was not pulled (and `stage start` into any phase once its plan is approved: publish the plan again to change it), and it refuses `task pull` while a work-in-progress limit is reached. These refusals come from the commands, so they hold in `observe` as well as `enforce`, for every harness. Only the edit rule above is advice in `observe`. A type change does not get around them: `sdlc task set-type` sends a task that was not pulled back to the new type's first phase, with a warning, when the new type has a commitment point and the task's phase is past `planning` there, unless the task was already past `planning` in its old type.
 
 ## Secrets
 
@@ -108,7 +111,10 @@ The tier maps to a model per harness under `models:` (Claude: `opus`, `sonnet`, 
 
 - **The hooks are a referee, not a sandbox.** They fail open on their own errors, and an agent with a shell could work around them. The hard guarantees come from GitHub's side: branch protection, merges being yours, push protection and the account split. See the [threat model](../threat-model.md).
 - **`observe` never blocks**, except the secret guard. If you expect blocks, switch to `enforce`.
+- **A pull takes a slot, not a lock.** Two sessions can still work on one task. The In progress limit is checked when a task is pulled: two agents that pull at the same moment are sorted out by a second read, and the later pull is put back, unless the task's state changed after the pull wrote it: then it stays pulled, with an error that says so, rather than lose that change. That is best effort. A slow write can leave one task too many, and when the second read fails the pull stands with a warning. `sdlc status` shows a column over its limit as `over the limit`.
 - **The task lookup before a tool call has a 3-second deadline.** On a slow network an edit can be let through with a warning.
+- **An "edits allowed" verdict is remembered for 10 minutes.** The edit hook keeps the state of a task it found open for edits in a cache on that machine (`.sdlc/cache/hook-tasks.json` of the main checkout) and trusts it for up to 10 minutes. A task that just became Ready, or was just closed, can still accept edits there for that long. A refusal is never cached.
+- **A label can hide a started task from the prompt hook.** A started task that carries the label `sdlc:backlog` (a failed write left it behind, or someone with triage rights set it) is left out of the prompt hook's reminders of decisions that wait for you, and out of the choice a bare `/approve` makes, when the prompt is not on a task branch. It stays left out until `sdlc reconcile` removes the label. Name the task (`/approve 7`) or type the prompt in its branch meanwhile. The state comment, not the label, decides everything else.
 - **A harness must trust the project** before it runs project hooks. Nothing in the repository can do that for you.
 - **Branch protection** from `init` requires a pull request and blocks force pushes and branch deletion, but requires no reviews and exempts administrators, so you (or an admin token) can still push around it. It is set only when the branch has none, and repositories using rulesets keep their own rules.
 

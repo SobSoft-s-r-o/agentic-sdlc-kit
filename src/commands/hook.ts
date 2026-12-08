@@ -57,7 +57,7 @@ import type { GitRunner } from '../install/provision.js';
 import { queuedCounts } from '../outbox/outbox.js';
 import { StateChangedError, type TrackedTask, type Tracker } from '../tracker/types.js';
 import { applyApproval } from './approve.js';
-import { CommandError, loadTask, trackerStep, type CommandContext, type LoadedTask } from './context.js';
+import { CommandError, loadTask, readyHint, trackerStep, type CommandContext, type LoadedTask } from './context.js';
 import { DeadlineError, deadlineOf, isMissingTaskError, oneLine, type Deadline } from './githook.js';
 
 /**
@@ -602,9 +602,11 @@ function waitingOf({ issue, state }: TrackedTask, types: TypeRegistry): WaitingD
  * The decisions the owner owes, by issue. A task branch names its task, and resolution stops there:
  * that task's decision, or none when it waits for nothing (or has no state comment); the board is
  * not read for it. Off a task branch, every task on the board that has one: one `scanTasks` (the
- * open tasks and the ones closed today). Either read runs under `SLOW_EVENT_DEADLINE_MS`, and never
- * past the deadline of the hook (`Deadline.within`): the prompt's longer deadline is for writing an
- * approval, not for finding the task. A read that fails or times out is the caller's to handle.
+ * open tasks and the ones closed today, leaving out the issues labelled `sdlc:backlog`: a task that
+ * waits in Backlog owes the owner no decision, and a long backlog must not slow every prompt).
+ * Either read runs under `SLOW_EVENT_DEADLINE_MS`, and never past the deadline of the hook
+ * (`Deadline.within`): the prompt's longer deadline is for writing an approval, not for finding the
+ * task. A read that fails or times out is the caller's to handle.
  */
 async function waitingDecisions(env: HookEnv): Promise<WaitingDecision[]> {
   const types = typeRegistry(env.cfg);
@@ -621,7 +623,7 @@ async function waitingDecisions(env: HookEnv): Promise<WaitingDecision[]> {
         throw error;
       }
     }
-    const { tracked } = await tracker.scanTasks({ closedSince: env.ctx.now().slice(0, 10) });
+    const { tracked } = await tracker.scanTasks({ closedSince: env.ctx.now().slice(0, 10), skipBacklog: true });
     return tracked
       .flatMap(task => waitingOf(task, types) ?? [])
       .sort((a, b) => a.issue - b.issue);
@@ -704,14 +706,16 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
     // The one write of this prompt (the comment and the state of the task): a read-only run stops before it.
     if (env.ctx.readOnly === true) return READ_ONLY_APPROVAL;
     writing = true;
-    await applyApproval(
+    const approved = await applyApproval(
       ctx,
       issue,
       { action, ...(command.reason === undefined ? {} : { reason: command.reason }) },
       { source: 'prompt', ref, by: approver.by, at: env.ctx.now() },
       loaded,
     );
-    return `sdlc: recorded the owner's ${action} for #${issue}${target} from this prompt.`;
+    const recorded = `sdlc: recorded the owner's ${action} for #${issue}${target} from this prompt.`;
+    // A plan approval that made the task Ready: the agent is told the next step, which is no decision of the owner's.
+    return approved.status === 'ready' ? `${recorded} ${readyHint(issue)}.` : recorded;
   } catch (error) {
     if (writing && issue !== undefined) return failedWriteLine(issue, error);
     return notRecordedLine(error);

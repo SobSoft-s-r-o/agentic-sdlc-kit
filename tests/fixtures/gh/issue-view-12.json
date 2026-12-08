@@ -2,5 +2,19 @@
   "number": 12,
   "title": "Add CSV export to the orders page",
   "state": "OPEN",
-  "stateReason": ""
+  "stateReason": "",
+  "labels": [
+    {
+      "id": "LA_sdlc_task",
+      "name": "sdlc:task",
+      "description": "",
+      "color": "ededed"
+    },
+    {
+      "id": "LA_type_feature",
+      "name": "type:feature",
+      "description": "",
+      "color": "ededed"
+    }
+  ]
 }

@@ -45,6 +45,7 @@ const task = (overrides: Partial<TrackedTask> = {}): TrackedTask => ({
   stateCommentId: '1',
   stateCommentUpdatedAt: '2026-06-01T00:00:00.000Z',
   stateCommentBody: '<!-- sdlc:state -->',
+  labels: ['sdlc:task'],
   ...overrides,
 });
 
@@ -89,6 +90,36 @@ describe('sessionContext', () => {
 
   it('says nothing of the queue when nothing is queued, whether or not sync runs', () => {
     expect(sessionContext({ cfg: cfg('enforce'), branch: 'task/5-x', task: task(), pending: 0, queued: idle, syncRunning: false })).toHaveLength(1);
+  });
+
+  describe('a Ready task', () => {
+    const flow = cfg('enforce', { flow: { wip: {} } });
+    const ready = task({ state: { ...state, status: 'ready', waitingOn: 'none' } });
+    const hint = '#5 is Ready: pull it with `sdlc task pull 5`.';
+
+    it('adds the line that says how to pull it, on a config with flow', () => {
+      expect(sessionContext({ cfg: flow, branch: 'task/5-x', task: ready, pending: 0, queued: idle })).toEqual([
+        `sdlc: mode enforce. Task #5 "Add search": ${describeCheckout(ready.state)}. Next step: Write the plan.`,
+        hint,
+      ]);
+    });
+
+    it('puts it before the reconcile and queue lines', () => {
+      const lines = sessionContext({ cfg: flow, branch: 'task/5-x', task: ready, pending: 1, queued: { outbox: 1, gaps: 0 } });
+
+      expect(lines).toHaveLength(4);
+      expect(lines[1]).toBe(hint);
+      expect(lines[2]).toMatch(/^Pending reconcile for #5/);
+      expect(lines[3]).toMatch(/^Queued for sync/);
+    });
+
+    it('adds nothing on a config without flow', () => {
+      expect(sessionContext({ cfg: cfg('enforce'), branch: 'task/5-x', task: ready, pending: 0, queued: idle })).toHaveLength(1);
+    });
+
+    it('adds nothing for a task that is not Ready, on a config with flow', () => {
+      expect(sessionContext({ cfg: flow, branch: 'task/5-x', task: task(), pending: 0, queued: idle })).toHaveLength(1);
+    });
   });
 
   it('points a branch without a task at `sdlc task new` and `sdlc status`', () => {

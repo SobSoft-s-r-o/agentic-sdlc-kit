@@ -4,7 +4,7 @@ import { applyEvent } from '../core/stateMachine.js';
 import { ConfigError } from '../core/taskTypes.js';
 import type { EvidenceKind, Phase, TaskEvent, TaskState, TaskTypeDef, WaitingOn } from '../core/types.js';
 import { enqueue, EXIT_TEMPFAIL, isTransportError, NO_QUEUE_ENV } from '../outbox/outbox.js';
-import type { ExpectedStateComment, TrackedTask, Tracker } from '../tracker/types.js';
+import { backlogLabelIn, type ExpectedStateComment, type TrackedTask, type Tracker } from '../tracker/types.js';
 import { errorAsJson, formatCliError } from './errors.js';
 
 export interface CommandContext {
@@ -96,6 +96,9 @@ export async function loadTask(ctx: CommandContext, issue: number): Promise<Load
   return { task, type };
 }
 
+/** What a step after the state write says when it fails: the state is saved, and reconcile finishes the rest. */
+const savedHint = (issue: number): string => `the state of #${issue} is saved; run "sdlc reconcile" to finish syncing`;
+
 /**
  * Writes `state` (over the state comment `options.expected` when given, refusing if it changed since
  * it was read), then projects it: board fields, then the issue's open/closed state. The issue is
@@ -111,7 +114,7 @@ export async function saveAndSync(
   options: { writeHint?: string; expected?: ExpectedStateComment } = {},
 ): Promise<void> {
   const projection = projectTask(state, type);
-  const saved = `the state of #${issue} is saved; run "sdlc reconcile" to finish syncing`;
+  const saved = savedHint(issue);
   await trackerStep(
     'writeState',
     issue,
@@ -146,7 +149,23 @@ export const expectedOf = (task: TrackedTask): ExpectedStateComment => ({
   body: task.stateCommentBody,
 });
 
-/** Saves `next` for an already loaded task: `beforeWrite`, then `writeState` -> `syncFields` -> issue open/close. */
+/**
+ * A task that leaves Backlog no longer carries `sdlc:backlog`: the label goes once the new state is
+ * saved, by the name the issue has it under. Nothing is asked of the tracker when the task was not
+ * in Backlog, stays there, or has no such label. A failure says the state is saved: reconcile
+ * removes the label.
+ */
+async function dropBacklogLabel(ctx: CommandContext, task: TrackedTask, next: TaskState): Promise<void> {
+  if (task.state.status !== 'backlog' || next.status === 'backlog') return;
+  const label = backlogLabelIn(task.labels);
+  if (label === undefined) return;
+  await trackerStep('setLabels', task.issue, () => ctx.tracker.setLabels(task.issue, [], [label]), savedHint(task.issue));
+}
+
+/**
+ * Saves `next` for an already loaded task: `beforeWrite`, then `writeState` -> `syncFields` -> issue
+ * open/close, then the removal of `sdlc:backlog` when the task has left Backlog.
+ */
 export async function persist(
   ctx: CommandContext,
   loaded: LoadedTask,
@@ -158,6 +177,7 @@ export async function persist(
     writeHint: options.writeHint,
     expected: expectedOf(loaded.task),
   });
+  await dropBacklogLabel(ctx, loaded.task, next);
   return next;
 }
 
@@ -218,6 +238,9 @@ export function parseTargetList(value: string): string[] {
 export function describeState(state: TaskState): string {
   return `#${state.issue}: ${STATUS_LABELS[state.status]}, ${displayPhase(state.phase)}, waiting on ${WAITING_ON_LABELS[state.waitingOn]}`;
 }
+
+/** What to do with a Ready task: `#41 is Ready: pull it with "sdlc task pull 41"`. The one command takes it into implementation. */
+export const readyHint = (issue: number): string => `#${issue} is Ready: pull it with "sdlc task pull ${issue}"`;
 
 const printLine = (stream: NodeJS.WriteStream) => (text: string) => void stream.write(`${text}\n`);
 

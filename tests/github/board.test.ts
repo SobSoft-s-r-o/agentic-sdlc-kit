@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -18,6 +19,9 @@ import { fakeGh, type FakeGh, type FakeGhStep } from '../support/fakeGh.js';
 const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml');
 /** valid.yaml: org `acme`, project #7, all built-in types plus the custom `infra-change`. */
 const cfg = loadConfig(FIXTURE);
+
+/** The same board with the opt-in `flow` block: a Backlog before Ready. */
+const flowCfg = parseConfig(`${readFileSync(FIXTURE, 'utf8')}\nflow: {}\n`);
 
 function configWith(project: string, enabled = '[analysis, spike]'): Config {
   return parseConfig(`
@@ -177,6 +181,21 @@ describe('desiredFields', () => {
     expect(byName['Waiting on']).toEqual(['Owner', 'Agent', 'External', '—']);
   });
 
+  it('adds Backlog in front of the Status options only when flow is configured', () => {
+    const statusOptions = (c: Config): string[] | undefined => desiredFields(c).find(f => f.name === 'Status')?.options;
+    expect(statusOptions(flowCfg)).toEqual([
+      'Backlog',
+      'Ready',
+      'In progress',
+      'Blocked',
+      'Paused',
+      'In review',
+      'Awaiting deployment',
+      'Done',
+    ]);
+    expect(statusOptions(cfg)).not.toContain('Backlog');
+  });
+
   it('offers every phase in canonical order when all types are enabled', () => {
     const phase = desiredFields(cfg).find(f => f.name === 'Phase');
     expect(phase?.options).toEqual([
@@ -274,6 +293,24 @@ describe('planBoardChanges', () => {
     expect(plan.addOptions).toEqual([
       { fieldId: expect.any(String), fieldName: 'Phase', missing: ['Review'] },
     ]);
+  });
+
+  it('plans one option, Backlog, for a board set up before flow was configured', () => {
+    const plan = planBoardChanges(provisionedFields(cfg), desiredFields(flowCfg));
+    expect(plan).toEqual({
+      createFields: [],
+      addOptions: [{ fieldId: 'PF_0', fieldName: 'Status', missing: ['Backlog'] }],
+      typeConflicts: [],
+    });
+  });
+
+  it('plans nothing for a board with the Backlog option when flow is not configured', () => {
+    const existing = provisionedFields(flowCfg);
+    expect(planBoardChanges(existing, desiredFields(cfg))).toEqual({
+      createFields: [],
+      addOptions: [],
+      typeConflicts: [],
+    });
   });
 
   it('plans nothing for a fully provisioned board', () => {
@@ -815,6 +852,61 @@ describe('resolveFieldIds', () => {
     expect((error as BoardError).message).toContain('Phase');
     expect((error as BoardError).message).toContain('Status: Ready');
     await expect(readFile(cachePath(root), 'utf8')).rejects.toThrow();
+  });
+
+  describe('the Backlog option', () => {
+    /** The board of `cfg` (seven Status options) with an extra Status option. */
+    const withStatusOption = (name: string): ExistingField[] =>
+      provisionedFields(cfg).map(f =>
+        f.name === 'Status' ? { ...f, options: [...(f.options ?? []), { id: 'o_backlog', name }] } : f,
+      );
+
+    it('is wanted when flow is configured: a board without it must be set up again', async () => {
+      const root = await tmpRoot();
+      const run = fakeGh([projectStep(provisionedFields(cfg))]);
+      const error = await resolveFieldIds(run, flowCfg, { repoRoot: root }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(BoardError);
+      expect((error as BoardError).message).toContain('Status: Backlog');
+      expect((error as BoardError).message).toContain('sdlc board ensure');
+      await expect(readFile(cachePath(root), 'utf8')).rejects.toThrow();
+    });
+
+    it('is mapped when flow is configured and the board has it', async () => {
+      const root = await tmpRoot();
+      const run = fakeGh([projectStep(provisionedFields(flowCfg))]);
+      const map = await resolveFieldIds(run, flowCfg, { repoRoot: root });
+      expect(map.status.options?.Backlog).toBe('PF_0_0');
+      expect(map.status.options?.Ready).toBe('PF_0_1');
+    });
+
+    it('is mapped without flow when the board happens to have it, whatever its case', async () => {
+      const root = await tmpRoot();
+      const run = fakeGh([projectStep(withStatusOption('backlog'))]);
+      const map = await resolveFieldIds(run, cfg, { repoRoot: root });
+      expect(map.status.options?.Backlog).toBe('o_backlog');
+    });
+
+    it('is not reported missing without flow when the board lacks it', async () => {
+      const root = await tmpRoot();
+      const run = fakeGh([projectStep(provisionedFields(cfg))]);
+      const map = await resolveFieldIds(run, cfg, { repoRoot: root });
+      expect('Backlog' in (map.status.options ?? {})).toBe(false);
+      expect(map.status.options?.Ready).toBeDefined();
+    });
+
+    it('does not make a cache entry without it stale when flow is off, and does when flow is on', async () => {
+      const root = await tmpRoot();
+      await resolveFieldIds(fakeGh([projectStep(provisionedFields(cfg))]), cfg, { repoRoot: root });
+
+      const idle = fakeGh([]);
+      await resolveFieldIds(idle, cfg, { repoRoot: root });
+      expect(idle.calls).toEqual([]);
+
+      const refetch = fakeGh([projectStep(provisionedFields(flowCfg))]);
+      const map = await resolveFieldIds(refetch, flowCfg, { repoRoot: root });
+      expect(refetch.calls).toHaveLength(1);
+      expect(map.status.options?.Backlog).toBeDefined();
+    });
   });
 
   it('requires a configured project number', async () => {

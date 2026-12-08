@@ -1,6 +1,8 @@
 import type { CommandContext } from '../commands/context.js';
 import { taskIssueOf } from '../commands/githook.js';
-import type { Phase, Status, TaskState } from '../core/types.js';
+import { typeRegistry } from '../config/schema.js';
+import { readyQueue, wipCounts, type WipCount } from '../core/flow.js';
+import type { Phase, Status, TaskState, TaskTypeDef } from '../core/types.js';
 import { listWorktrees, orphanWorktrees, type OrphanWorktree } from '../git/worktrees.js';
 import type { GitRunner } from '../install/provision.js';
 import { queuedCounts } from '../outbox/outbox.js';
@@ -21,8 +23,17 @@ export interface TaskSummary {
 }
 
 export interface StatusReport {
-  /** Every status is present, in lifecycle order; tasks in a group are ordered by issue number. */
+  /**
+   * Every status is present, in lifecycle order; tasks in a group are ordered by issue number. With
+   * `flow` configured the `ready` group is in pull order instead: the Ready tasks `sdlc task pull`
+   * takes from, first one first, then the Ready tasks outside that queue by issue number.
+   */
   byStatus: Record<Status, TaskSummary[]>;
+  /**
+   * The columns of the board that `flow` sets a work-in-progress limit for, with their counts. The
+   * key is absent without `flow` and when `flow` sets no limit.
+   */
+  wip?: WipCount[];
   /** Tasks paused waiting on the owner, whatever their age. */
   waitingOnOwner: TaskSummary[];
   /** Tasks awaiting deployment for more than `staleDays` whole days. */
@@ -40,6 +51,7 @@ export interface StatusReport {
 }
 
 const STATUS_ORDER: readonly Status[] = [
+  'backlog',
   'ready',
   'in_progress',
   'blocked',
@@ -88,6 +100,17 @@ const pausedOn = (state: TaskState, who: TaskState['waitingOn']): boolean =>
   state.status === 'paused' && state.waitingOn === who;
 
 /**
+ * The Ready tasks as `sdlc task pull` takes from them: the queue in pull order, then the Ready tasks
+ * the queue leaves out (a type without a commitment point) by issue number.
+ */
+function pullOrder(tasks: TrackedTask[], types: ReadonlyMap<string, TaskTypeDef>): TrackedTask[] {
+  const ready = tasks.filter(task => task.state.status === 'ready');
+  const queue = readyQueue(ready, types);
+  const queued = new Set(queue);
+  return [...queue, ...ready.filter(task => !queued.has(task)).sort((a, b) => a.issue - b.issue)];
+}
+
+/**
  * The radar over all tracked tasks: tasks by status, what needs the owner, what has gone stale
  * (strictly more than `staleDays` whole days since the last update), `sdlc:task` issues the tool
  * cannot read, and what a dry-run reconcile would change. Writes nothing. Failing to read the
@@ -132,8 +155,18 @@ export async function statusReport(
     if (stale && pausedOn(state, 'agent')) stalePausedOnAgent.push(summary);
   }
 
+  // Only with `flow`: the Ready group in pull order, and the columns that have a limit.
+  const { flow } = ctx.cfg;
+  let wip: WipCount[] = [];
+  if (flow !== undefined) {
+    const types = typeRegistry(ctx.cfg);
+    byStatus.ready = pullOrder(tasks, types).map(task => summarize(task, nowMs));
+    wip = wipCounts(tasks, types, flow).filter(column => column.limit !== undefined);
+  }
+
   return {
     byStatus,
+    ...(wip.length > 0 && { wip }),
     waitingOnOwner,
     staleAwaitingDeployment,
     stalePausedOnAgent,

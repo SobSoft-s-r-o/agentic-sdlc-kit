@@ -1,4 +1,5 @@
 import type { Command } from 'commander';
+import { WIP_COLUMN_LABELS, type WipCount } from '../core/flow.js';
 import { displayPhase, STATUS_LABELS } from '../core/projection.js';
 import type { ReconcileAction } from '../engine/reconcile.js';
 import { statusReport, type StatusReport, type TaskSummary } from '../engine/status.js';
@@ -53,17 +54,35 @@ function section(heading: string, lines: string[]): string {
 }
 
 /**
- * Plain-text radar: the tasks grouped by status, then each attention section that has entries
- * (waiting on the owner, stale ones past `staleDays`, untracked issues, pending reconcile actions),
- * a line when something waits for `sdlc sync`, and the orphan worktrees last.
+ * How the In progress column is named in the limits block: its limit counts the tasks past
+ * planning, not every task with that status, as the group above it does.
+ */
+const IN_PROGRESS_LIMIT_LABEL = `${WIP_COLUMN_LABELS.inProgress}, past planning`;
+
+/** `In review: 1 of 5`; `, full` when the limit is reached and `, over the limit` when it is passed. */
+function wipLine({ column, count, limit }: WipCount): string {
+  const label = column === 'inProgress' ? IN_PROGRESS_LIMIT_LABEL : WIP_COLUMN_LABELS[column];
+  if (limit === undefined) return `  ${label}: ${count}`;
+  const state = count > limit ? ', over the limit' : count === limit ? ', full' : '';
+  return `  ${label}: ${count} of ${limit}${state}`;
+}
+
+/**
+ * Plain-text radar: the tasks grouped by status, the work-in-progress limits when the report has
+ * them, then each attention section that has entries (waiting on the owner, stale ones past
+ * `staleDays`, untracked issues, pending reconcile actions), a line when something waits for
+ * `sdlc sync`, and the orphan worktrees last.
  */
 export function describeStatus(report: StatusReport, staleDays: number): string {
   const groups = Object.entries(report.byStatus)
     .filter(([, tasks]) => tasks.length > 0)
-    .map(([status, tasks]) =>
-      section(STATUS_LABELS[status as keyof typeof STATUS_LABELS] ?? status, tasks.map(taskLine)),
-    );
+    .map(([status, tasks]) => {
+      const label = STATUS_LABELS[status as keyof typeof STATUS_LABELS] ?? status;
+      // With limits in the report the Ready group is the queue `sdlc task pull` takes from.
+      return section(status === 'ready' && report.wip !== undefined ? `${label}, in pull order` : label, tasks.map(taskLine));
+    });
   const blocks = groups.length > 0 ? [groups.join('\n')] : ['No tracked tasks.'];
+  if (report.wip !== undefined) blocks.push(['Work in progress', ...report.wip.map(wipLine)].join('\n'));
 
   const attention: [string, string[]][] = [
     ['Waiting on the owner', report.waitingOnOwner.map(taskLine)],

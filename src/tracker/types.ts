@@ -1,6 +1,13 @@
 import type { BoardFields } from '../core/projection.js';
 import type { TaskState } from '../core/types.js';
 
+/** On the issue of a task that is in Backlog; the task state is the truth, the label lets a scan leave such issues out. */
+export const BACKLOG_LABEL = 'sdlc:backlog';
+
+/** The name `BACKLOG_LABEL` has in `labels`, or `undefined`: GitHub compares label names without regard to case. */
+export const backlogLabelIn = (labels: readonly string[]): string | undefined =>
+  labels.find(label => label.toLowerCase() === BACKLOG_LABEL);
+
 /** A task as stored on the tracker: the issue plus the state read from its hidden state comment. */
 export interface TrackedTask {
   issue: number;
@@ -14,6 +21,8 @@ export interface TrackedTask {
   stateCommentUpdatedAt: string;
   /** The state comment's body when read: `writeState` also refuses when it differs, whatever the time says. */
   stateCommentBody: string;
+  /** The names of the labels on the issue when it was read. */
+  labels: string[];
 }
 
 /** The issue has no trusted state comment: it is not a tracked task (yet). */
@@ -66,6 +75,8 @@ export interface ScanOptions {
    * or after this date. Left out, every issue is read, however long ago it was closed.
    */
   closedSince?: string;
+  /** Leave out issues labelled `sdlc:backlog`, before their comments are read. */
+  skipBacklog?: boolean;
 }
 
 /** The `sdlc:task` issues that were read, sorted into those with readable state and those without. */

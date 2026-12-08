@@ -54,6 +54,8 @@ The board is a projection of the state comment. The next write or reconcile puts
 
 GitHub keeps the built-in Todo, In Progress and Done first, and appends the kit's statuses after them. Drag the columns into the order you like. `sdlc` matches options by name, not position.
 
+With a `flow` block the Backlog column is one of them. On a board that already has the other statuses, `sdlc board ensure` adds Backlog after the options the board has, so it comes last. Drag it to the left, before Ready, or wherever you want the work to start.
+
 ### `sdlc status` lists an orphan worktree
 
 The task is done but its worktree is still there. Run `npx --no-install sdlc worktree finish <issue>` from the main checkout.

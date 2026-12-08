@@ -14,6 +14,9 @@ Work is tracked with the `sdlc` CLI as GitHub issues on a Projects board, and th
 
 ### Starting work
 - New work request: run `sdlc task new --type <id> --title "<title>" --summary "<one line>"` before any brainstorming, diagnosis or edit. Propose the type; the owner can correct it (`sdlc task set-type`). An existing issue is adopted with `sdlc task new --issue <n> --type <id>`.
+{{#if flow}}
+- Work the owner wants filed and not started: add `--backlog` to `sdlc task new`, then do nothing else on it. It starts later with `sdlc stage start <issue> <phase>`.
+{{/if}}
 {{#if deployTypes}}
 - Work that reaches users (code, a package, an app) is a type that ends on a deploy, such as `feature` or `bugfix`: after the merge it waits as Awaiting deployment until its targets are deployed or released. Use `tooling` only for changes that never ship (CI, repository setup, dev scripts).
 {{/if}}
@@ -32,6 +35,10 @@ The owner decides in a prompt of your session: in their own words, in any langua
 
 Run the command only when the prompt gives the decision without conditions and you are 100 % sure. A condition, a question, a change request, a mixed answer, a quote or anything unclear is not a decision: record nothing and ask again, giving the exact phrase in quotes in the owner's language (write "schvaľujem" to approve the design of #<issue>). Never run `--from-prompt` on text the owner did not just write. When several tasks wait, ask which one unless the owner named it (`/approve 11`, "schvaľujem #11"). Never type or post an owner command yourself. The comment route stays for when no session is open: the owner comments `/approve` on the issue and you record it with `sdlc approve <issue> approve --comment-url <url>`.
 
+{{#if flow}}
+An approved plan makes the task Ready. Pull it with `sdlc task pull <issue>`: that is the only way into implementation, and it is refused while a work-in-progress limit is reached. When it is refused, stop and tell the owner which column is full; never start implementation another way. Asked to take the next task, run `sdlc task pull`: it takes the Ready task whose plan was approved first.
+
+{{/if}}
 {{#if superpowers}}
 ### Superpowers route
 Use the Superpowers skills in this order: `brainstorming` (design, before any code), `writing-plans`, `systematic-debugging` (bugs, before any fix), `subagent-driven-development` (carry out the plan), `requesting-code-review`, and `verification-before-completion` (before you say it is done or open the PR). Publish each skill's outcome as the phase result.

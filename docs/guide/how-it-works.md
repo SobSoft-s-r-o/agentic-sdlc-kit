@@ -38,7 +38,7 @@ One file holds every choice the kit needs. It covers which agents work here, the
 
 Each task is one GitHub issue with:
 
-- **labels**: `sdlc:task` and `type:<type>`;
+- **labels**: `sdlc:task` and `type:<type>`, and `sdlc:backlog` while the task waits in Backlog (only with a `flow` block);
 - **one hidden state comment**, a JSON document that `sdlc` edits in place. It ends with *"Managed by agentic-sdlc-kit. Do not edit."* It holds the type, status, phase, who the task waits on, a summary, the current and next step, the PRs, each phase's revisions and approvals, deploy targets, evidence and the recorded gaps;
 - **one readable comment per published phase**, such as "Brainstorming — revision 1", in a fixed order: Goal, Decision, Alternatives, Scope, Criteria, Approval;
 - **a card on the board**, whose fields are a projection of the state.
@@ -49,7 +49,7 @@ The state is the source of truth. The board is a view of it, which `sdlc` update
 
 ## The board
 
-`init` creates a GitHub Projects (v2) board, or uses an existing one. It adds the fields Phase, Task type, Waiting on, Summary, Current step, Next step, Pending targets, Agent, Last update, Start and Target date. It adds the statuses Ready, Blocked, Paused, In review and Awaiting deployment, and the views Board, In flight, Awaiting deployment and Waiting on owner. See [The board](board.md).
+`init` creates a GitHub Projects (v2) board, or uses an existing one. It adds the fields Phase, Task type, Waiting on, Summary, Current step, Next step, Pending targets, Agent, Last update, Start and Target date. It adds the statuses Ready, Blocked, Paused, In review and Awaiting deployment, and, with a `flow` block, Backlog. It adds the views Board, In flight, Awaiting deployment and Waiting on owner. See [The board](board.md).
 
 ## Git hooks
 
@@ -79,7 +79,7 @@ The hooks **fail open**: an error of their own lets the action through, with `sd
 
 ## Reconcile
 
-`sdlc reconcile` brings the state, the board and the issues in line with what happened on GitHub. That covers merged PRs, owner comments (`/approve` and the rest), and successful deployments. It is idempotent: a second run reports `0 action(s)`.
+`sdlc reconcile` brings the state, the board and the issues in line with what happened on GitHub. That covers merged PRs, owner comments (`/approve` and the rest), and successful deployments. It also keeps the `sdlc:backlog` label of an issue in line with its task. It is idempotent: a second run reports `0 action(s)`.
 
 It runs from three places:
 
@@ -89,7 +89,7 @@ It runs from three places:
 
 ## Offline queue
 
-If GitHub cannot be reached, these commands are queued in `.sdlc/cache/outbox.jsonl` instead of failing: `stage start`, `stage publish`, `evidence add`, `review handoff`, `approve` (never one with `--from-prompt`) and `task checkpoint`. Gaps recorded by the hooks wait in `.sdlc/cache/gaps.jsonl`. `sdlc sync` replays both. Session start and `sdlc status` show `Queued for sync: <n> write(s), <m> gap(s)` while something waits. `task new` and `deploy record` are never queued.
+If GitHub cannot be reached, these commands are queued in `.sdlc/cache/outbox.jsonl` instead of failing: `stage start`, `stage publish`, `evidence add`, `review handoff`, `approve` (never one with `--from-prompt`) and `task checkpoint`. Gaps recorded by the hooks wait in `.sdlc/cache/gaps.jsonl`. `sdlc sync` replays both. Session start and `sdlc status` show `Queued for sync: <n> write(s), <m> gap(s)` while something waits. `task new`, `task pull` and `deploy record` are never queued.
 
 ## Roles and the Superpowers route
 

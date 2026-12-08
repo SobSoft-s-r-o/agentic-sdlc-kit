@@ -12,9 +12,11 @@ Every `sdlc` command in one line each, with the options you will use most. For t
 |---|---|
 | `task new --type <id> --title "<t>" --summary "<s>" [--body "<b>"]` | Create a task: issue, labels, state comment, board card, first phase |
 | `task new --issue <n> --type <id> [--summary "<s>"]` | Adopt an existing issue as a task |
+| `task new ... --backlog` | With either form: file the task in the backlog. The task is Backlog, waits on no one and starts nothing until a `stage start`, and its issue gets the label `sdlc:backlog`. Needs a `flow` block; without one it is refused before anything is created. Never queued |
 | `task set-type <issue> <type> [--comment-url <url>]` | Change the type of a task that is not done. A type that ends on less needs an owner `/approve type <id>` in `enforce` |
 | `task checkpoint <issue> --current "<step>" --next "<step>" [--agent <harness/role>] [--waiting-on owner\|agent\|external\|none] [--status in_progress\|blocked]` | Record progress on the board without adding a comment |
 | `task reopen <issue>` | Reopen a done task |
+| `task pull [<issue>] [--agent <name>]` | Needs a `flow` block. Pull a Ready task into implementation: the one named, else the Ready task whose plan was approved first. It is then In progress, waiting on the agent. Prints `Pulled #<n>: In progress, Implementation`, or `No task is Ready.` and exits 0 when none is. Refused with `Not pulled: ...` while a column that has a limit in `flow.wip` is full (In progress, In review or Awaiting deployment), and nothing is written. `--agent` names who takes the task. Never queued for `sync`: when GitHub is unreachable it fails |
 
 ## Phases, evidence, review
 
@@ -34,8 +36,8 @@ Every `sdlc` command in one line each, with the options you will use most. For t
 | Command | What it does |
 |---|---|
 | `deploy record --target <name> --sha <sha> [--verify "<cmd>"]` | Record a deployment that already happened: a GitHub deployment, a delivery report, and Done once every target is deployed. `--target` and `--sha` are required; the commit must be on the default branch |
-| `reconcile [--issue <n>] [--dry-run] [--all]` | Apply merges, owner comments and deployments to the state, the board and the issues. Idempotent |
-| `status [--stale-days <n>] [--all]` | Read-only overview: tasks by status, what waits on the owner, stale tasks, untracked issues, pending reconcile changes, the sync queue, orphan worktrees |
+| `reconcile [--issue <n>] [--dry-run] [--all]` | Apply merges, owner comments and deployments to the state, the board and the issues, and keep the `sdlc:backlog` label of each issue in line with its task (`task_label`). Idempotent |
+| `status [--stale-days <n>] [--all]` | Read-only overview: tasks by status, what waits on the owner, stale tasks, untracked issues, pending reconcile changes, the sync queue, orphan worktrees. With a `flow` block the Ready group is in pull order, and when a limit is set a "Work in progress" block shows each limit with its count (see [The board](board.md#sdlc-status)) |
 | `sync [--dry-run]` | Replay commands queued while GitHub was unreachable, and record the gaps the hooks logged. Exit 0 done, 75 still offline, 1 a command failed for good |
 
 ## Worktrees and board
@@ -44,7 +46,7 @@ Every `sdlc` command in one line each, with the options you will use most. For t
 |---|---|
 | `worktree start <issue> [--dry-run]` | Create `.worktrees/<issue>-<slug>` on `task/<issue>-<slug>` from the fetched default branch |
 | `worktree finish <issue> [--dry-run]` | After the merge, or once the task is cancelled or accepted, from the main checkout: fast-forward the default branch when it can, remove the worktree, delete the branch. Never forced; a branch `git branch -d` refuses to delete is kept, and the output says why |
-| `board ensure` | Create the board, or add its missing fields, options, views and labels. Add-only. Run it after enabling a task type |
+| `board ensure` | Create the board, or add its missing fields, options, views and labels. Add-only. Run it after enabling a task type or the `flow` block, which adds the Backlog option and the `sdlc:backlog` label |
 
 ## Install and maintenance
 

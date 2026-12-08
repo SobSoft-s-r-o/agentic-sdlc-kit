@@ -7,6 +7,7 @@ import { buildTypeRegistry, ConfigError } from '../core/taskTypes.js';
 import type {
   EndsOn,
   EvidenceKind,
+  FlowConfig,
   GateLevel,
   Phase,
   QualityConfig,
@@ -152,6 +153,25 @@ function toQualityConfig(raw: z.output<typeof RawQualitySchema>): QualityConfig 
   };
 }
 
+/** A work-in-progress limit: a whole number of at least 1; leaving it out means no limit. */
+const wipLimit = z.number().int().min(1).optional();
+
+const RawFlowSchema = z.strictObject({
+  wip: z.strictObject({ in_progress: wipLimit, in_review: wipLimit, awaiting_deployment: wipLimit }).prefault({}),
+});
+
+/** Only the limits that are set are kept, so a limit that is missing stays missing. */
+function toFlowConfig(raw: z.output<typeof RawFlowSchema>): FlowConfig {
+  const { in_progress, in_review, awaiting_deployment } = raw.wip;
+  return {
+    wip: {
+      ...(in_progress !== undefined && { inProgress: in_progress }),
+      ...(in_review !== undefined && { inReview: in_review }),
+      ...(awaiting_deployment !== undefined && { awaitingDeployment: awaiting_deployment }),
+    },
+  };
+}
+
 export type TargetConfig = {
   name: string;
   environment: string;
@@ -186,6 +206,8 @@ const RawConfigSchema = z
     quality_gate: z.array(command).default([]),
     /** Opt-in scoped gate: which tests run for which changed files. Absent means the full `quality_gate`. */
     quality: RawQualitySchema.optional(),
+    /** Opt-in Kanban flow: a Backlog before the work and a commitment point. Absent means the lifecycle as it was. */
+    flow: RawFlowSchema.optional(),
     task_types: z.strictObject({
       enabled: z.array(nonEmpty),
       custom: z.array(CustomTypeSchema).default([]),
@@ -381,6 +403,7 @@ export const ConfigSchema = RawConfigSchema.transform(raw => {
     mergePolicy: raw.merge_policy,
     qualityGate: raw.quality_gate,
     quality: raw.quality ? toQualityConfig(raw.quality) : undefined,
+    flow: raw.flow ? toFlowConfig(raw.flow) : undefined,
     taskTypes: { enabled: raw.task_types.enabled, custom: raw.task_types.custom },
     targets,
     models: raw.models,
@@ -465,9 +488,17 @@ export function loadConfig(path: string): Config {
   return parseConfig(text);
 }
 
-/** Registry of enabled built-in types plus all custom types. */
+/**
+ * Registry of enabled built-in types plus all custom types. With `flow` configured every type is a
+ * copy that says whether it has a commitment point (a `planning` phase); without `flow` the types
+ * are the very objects they always were, with no `commitment` key.
+ */
 export function typeRegistry(cfg: Config): Map<string, TaskTypeDef> {
-  return buildTypeRegistry(cfg.taskTypes.enabled, cfg.taskTypes.custom);
+  const registry = buildTypeRegistry(cfg.taskTypes.enabled, cfg.taskTypes.custom);
+  if (cfg.flow === undefined) return registry;
+  return new Map(
+    [...registry].map(([id, def]): [string, TaskTypeDef] => [id, { ...def, commitment: def.phases.includes('planning') }]),
+  );
 }
 
 export function targetByName(cfg: Config, name: string): TargetConfig {

@@ -60,6 +60,9 @@ stack: { superpowers: false, graphify: false }
 /** A `quality` block: the text that turns the scoped gate on for `full()` and `minimal()`. */
 const QUALITY = '\nquality:\n  scopes:\n    - name: core\n      paths: ["src/**"]\n      unit: [npm test]\n';
 
+/** A `flow` block: the text that turns on the backlog, Ready and the pull for `full()` and `minimal()`. */
+const FLOW = '\nflow:\n  wip:\n    in_progress: 3\n';
+
 const HARNESSES: Harness[] = ['claude', 'codex', 'gemini', 'agents-md'];
 const SKILLS = ['sdlc-task-tracking', 'sdlc-delivery', 'sdlc-orientation'] as const;
 const OWNER_COMMANDS = ['approve', 'accept', 'ran', 'cancel'] as const;
@@ -241,6 +244,13 @@ describe('renderData', () => {
     expect(renderData(full()).gateCommand).toBe(false);
     // An empty block opts in too: the handoff check needs the block, not scopes.
     expect(renderData(full('quality: {}\n')).gateCommand).toBe(true);
+  });
+
+  it('sets flow from the flow block', () => {
+    expect(renderData(full(FLOW)).flow).toBe(true);
+    expect(renderData(full()).flow).toBe(false);
+    // An empty block opts in too: the commitment point needs the block, not a limit.
+    expect(renderData(full('flow: {}\n')).flow).toBe(true);
   });
 
   it('lists the targets with their environment and how each deploys', () => {
@@ -737,6 +747,108 @@ describe('the scoped quality gate', () => {
   });
 });
 
+describe('the flow block', () => {
+  const skill = (name: (typeof SKILLS)[number], cfg: Config, harness: Harness = 'claude'): string =>
+    files(changesFor(cfg, harness)).find(c => c.path.endsWith(`${name}/SKILL.md`))!.content;
+
+  const FILING =
+    '- Work the owner wants filed and not started: add `--backlog` to `sdlc task new`, then do nothing else on it. It starts later with `sdlc stage start <issue> <phase>`.';
+  const PULLING =
+    'An approved plan makes the task Ready. Pull it with `sdlc task pull <issue>`: that is the only way into implementation, and it is refused while a work-in-progress limit is reached. When it is refused, stop and tell the owner which column is full; never start implementation another way. Asked to take the next task, run `sdlc task pull`: it takes the Ready task whose plan was approved first.';
+
+  it.each(HARNESSES)('%s: the block tells the agent to file to the backlog and to pull, in their sections', harness => {
+    const text = blockText(full(FLOW), harness);
+    expect(text).toContain(FILING);
+    expect(text).toContain(PULLING);
+    // The filing bullet is one of "Starting work", the pull paragraph ends "Phases and approvals".
+    expect(text.indexOf(FILING)).toBeGreaterThan(text.indexOf('### Starting work'));
+    expect(text.indexOf(FILING)).toBeLessThan(text.indexOf('### Phases and approvals'));
+    expect(text.indexOf(PULLING)).toBeGreaterThan(text.indexOf('The comment route stays for when no session is open'));
+    expect(text.indexOf(PULLING)).toBeLessThan(text.indexOf('### Review and pull requests'));
+  });
+
+  it('says nothing of the backlog or the pull without a flow block', () => {
+    for (const cfg of [full(), minimal(), full(QUALITY)]) {
+      const text = blockText(cfg);
+      expect(text).not.toContain('task pull');
+      expect(text).not.toContain('--backlog');
+      expect(text).not.toContain('Ready');
+    }
+    // `flow` in the minimal config turns it on there too, whatever the types.
+    expect(blockText(minimal(FLOW))).toContain(PULLING);
+  });
+
+  it.each(HARNESSES)('%s: sdlc-task-tracking has a section for the backlog, Ready and the pull', harness => {
+    const text = skill('sdlc-task-tracking', full(FLOW), harness);
+    expect(text).toContain('\n## Backlog, Ready and pull\n');
+    expect(text).toContain('sdlc task pull');
+    expect(text).toContain('Not pulled:');
+    // The three commands.
+    expect(text).toContain('--backlog');
+    expect(text).toContain('sdlc stage start <issue> <phase>');
+    expect(text).toContain('sdlc task pull [<issue>] [--agent <name>]');
+    // Each refusal is quoted as the command prints it, with what to do: stop and tell the owner.
+    expect(text).toContain('Not pulled: In progress is full (3 of 3): #30, #33, #35.');
+    expect(text).toContain('Not pulled: another pull took the last In progress slot (3 of 3); #41 is Ready again.');
+    // What to do on each refusal is read inside the section: the rest of the skill has its own "tell the owner".
+    const section = text.slice(text.indexOf('\n## Backlog, Ready and pull\n'), text.indexOf('\n## 4. Evidence before review'));
+    const bullet = (start: string): string => section.split('\n').find(line => line.startsWith(`- \`${start}`)) ?? '';
+    expect(bullet('Not pulled: In progress is full')).toContain('Stop and tell the owner which column is full.');
+    expect(bullet('Not pulled: another pull took')).toContain('its pull stands. Stop and tell the owner.');
+    expect(bullet('Not pulled: another pull took')).toContain('If the message adds that the board was not updated, run `sdlc reconcile`.');
+    expect(bullet('#41 stays pulled although')).toContain('The pull stands, but In progress is, or may be, over its limit. Tell the owner.');
+    // The pull was not put back because the task changed after it: the pull stands, no second pull.
+    const changed = section.split('\n').find(line => line.includes('its state changed after the pull, so it was not put back to Ready.')) ?? '';
+    expect(changed).toContain('#41 stays pulled although another pull took the last In progress slot (3 of 3):');
+    expect(changed).toContain('Stop, tell the owner, and do not pull again.');
+    // A board step that failed after the pull's own write: the pull stands, reconcile finishes the board, no second pull.
+    expect(bullet('warning: #41 is pulled')).toContain('but the board was not updated (...); run "sdlc reconcile"`.');
+    expect(bullet('warning: #41 is pulled')).toContain('The pull stands');
+    expect(bullet('warning: #41 is pulled')).toContain('Run `sdlc reconcile`, and do not pull again.');
+    // A new plan revision takes the task out of Ready: Paused when it waits for the approval, else In progress.
+    const revision = section.split('\n').find(line => line.startsWith('- A new revision of the plan')) ?? '';
+    expect(revision).toContain('so the task leaves Ready');
+    expect(revision).toContain("it is Paused, waiting on the owner's approval, when it is published with `--needs-approval`, else In progress.");
+    // An edit is refused for a task that waits in Backlog or Ready, or has an approved plan and was not pulled.
+    expect(text).toContain('task-not-started');
+    expect(text).toContain(
+      'Edits are refused for a task that waits in Backlog or Ready, and for a task whose plan is approved and that was not pulled, whatever its status (the rule `task-not-started`).',
+    );
+    // A checkpoint is refused only for a status or who it waits on; the steps and the agent are accepted.
+    expect(text).toContain(
+      'A `task checkpoint` on a task in Backlog or Ready is refused when `--status` or `--waiting-on` is given; its steps (`--current`, `--next`) and `--agent` are accepted.',
+    );
+    // A pull is never replayed by sync.
+    expect(text).toContain('`task pull` is never queued for `sdlc sync`');
+    // The section sits between the owner decisions and the evidence.
+    expect(text.indexOf('## Backlog, Ready and pull')).toBeGreaterThan(text.indexOf('## 3. Owner decisions'));
+    expect(text.indexOf('## Backlog, Ready and pull')).toBeLessThan(text.indexOf('## 4. Evidence before review'));
+  });
+
+  it('keeps the numbered sections of sdlc-task-tracking as they are', () => {
+    const headings = (text: string) => text.split('\n').filter(line => /^## \d+\. /.test(line));
+    expect(headings(skill('sdlc-task-tracking', full(FLOW)))).toEqual(headings(skill('sdlc-task-tracking', full())));
+  });
+
+  it('leaves the skills as they are without a flow block', () => {
+    const text = skill('sdlc-task-tracking', full());
+    expect(text).not.toContain('sdlc task pull');
+    expect(text).not.toContain('Not pulled:');
+    expect(text).not.toContain('--backlog');
+    expect(text).not.toContain('Backlog');
+  });
+
+  it('changes only sdlc-task-tracking among the skills', () => {
+    for (const name of ['sdlc-delivery', 'sdlc-orientation'] as const) {
+      expect(skill(name, full(FLOW))).toBe(skill(name, full()));
+    }
+  });
+
+  it.each(HARNESSES)('%s: with a flow block (golden)', harness => {
+    expectGolden(`instructions/flow/${harness}`, changesFor(full(FLOW), harness));
+  });
+});
+
 describe('the Secrets section', () => {
   it.each(HARNESSES)('%s: is present, names the keystore and forbids --no-verify', harness => {
     for (const cfg of [full(), minimal()]) {
@@ -987,18 +1099,35 @@ describe('the commands the text shows exist', () => {
   });
 
   it.each(HARNESSES)('%s: block and skills only use real commands and options', harness => {
-    const cfg = full();
-    const data = { ...renderData(cfg), roles: ROLES.slice(0, 1) };
     const problems: string[] = [];
     let checked = 0;
-    for (const change of changesFor(cfg, harness, data)) {
-      for (const span of spans((change as { content: string }).content)) {
-        checked++;
-        problems.push(...check(span));
+    // The text of a config without `flow`, and the longer text of one with it.
+    for (const cfg of [full(), full(FLOW)]) {
+      const data = { ...renderData(cfg), roles: ROLES.slice(0, 1) };
+      for (const change of changesFor(cfg, harness, data)) {
+        for (const span of spans((change as { content: string }).content)) {
+          checked++;
+          problems.push(...check(span));
+        }
       }
     }
     expect(problems).toEqual([]);
-    expect(checked).toBeGreaterThan(30);
+    expect(checked).toBeGreaterThan(60);
+  });
+
+  it.each(HARNESSES)('%s: the commands of a flow block are real commands with real options', harness => {
+    const cfg = full(FLOW);
+    const found = changesFor(cfg, harness).flatMap(change => spans((change as { content: string }).content));
+    expect(found).toEqual(
+      expect.arrayContaining([
+        'sdlc task new',
+        'sdlc task pull <issue>',
+        'sdlc task pull',
+        'sdlc stage start <issue> <phase>',
+        'sdlc task pull [<issue>] [--agent <name>]',
+      ]),
+    );
+    expect(found.flatMap(check)).toEqual([]);
   });
 
   it.each(HARNESSES)('%s: the gate commands of a quality block are real commands with real options', harness => {

@@ -208,6 +208,7 @@ describe('FakeTracker state', () => {
       stateCommentId: tracker.comments[0]!.id,
       stateCommentUpdatedAt: tracker.comments[0]!.updatedAt,
       stateCommentBody: tracker.comments[0]!.body,
+      labels: ['sdlc:task'],
     });
     // Reads return copies, not live references.
     got.state.summary = 'mutated';
@@ -281,6 +282,49 @@ describe('FakeTracker state', () => {
     expect((await tracker.listTrackedTasks()).map(t => t.issue)).toEqual([2]);
     // getTask is not label-gated.
     expect((await tracker.getTask(3)).issue).toBe(3);
+  });
+
+  describe('labels and the backlog', () => {
+    it('gives the labels of the issue on a tracked task, from getTask and from a scan', async () => {
+      const tracker = new FakeTracker();
+      tracker.seedTask(task(2), { labels: ['sdlc:task', 'type:feature', 'bug'] });
+      expect((await tracker.getTask(2)).labels).toEqual(['sdlc:task', 'type:feature', 'bug']);
+      expect((await tracker.scanTasks()).tracked.map(t => t.labels)).toEqual([['sdlc:task', 'type:feature', 'bug']]);
+      expect((await tracker.listTrackedTasks()).map(t => t.labels)).toEqual([['sdlc:task', 'type:feature', 'bug']]);
+    });
+
+    it('a labels array on the task is a copy: changing it leaves the issue alone', async () => {
+      const tracker = new FakeTracker();
+      tracker.seedTask(task(2));
+      (await tracker.getTask(2)).labels.push('x');
+      expect((await tracker.getTask(2)).labels).toEqual(['sdlc:task', 'type:feature']);
+    });
+
+    it('scanTasks({ skipBacklog }) leaves out the issues labelled sdlc:backlog, in any letter case, tracked or not', async () => {
+      const tracker = new FakeTracker();
+      tracker.seedTask(task(2));
+      tracker.seedTask(task(3), { labels: ['sdlc:task', 'SDLC:Backlog'] });
+      tracker.issues.push({ number: 4, title: 'No state yet', body: '', labels: ['sdlc:task', 'sdlc:backlog'], open: true, onBoard: false });
+      tracker.issues.push({ number: 5, title: 'Plain', body: '', labels: ['sdlc:task'], open: true, onBoard: false });
+
+      const skipped = await tracker.scanTasks({ skipBacklog: true });
+      expect(skipped.tracked.map(t => t.issue)).toEqual([2]);
+      expect(skipped.untracked.map(u => u.issue)).toEqual([5]);
+
+      const all = await tracker.scanTasks();
+      expect(all.tracked.map(t => t.issue)).toEqual([2, 3]);
+      expect(all.untracked.map(u => u.issue)).toEqual([4, 5]);
+      expect((await tracker.scanTasks({ skipBacklog: false })).tracked.map(t => t.issue)).toEqual([2, 3]);
+    });
+
+    it('scanTasks({ skipBacklog }) goes with a closed lookback', async () => {
+      const tracker = new FakeTracker();
+      tracker.seedTask(task(2), { labels: ['sdlc:task', 'sdlc:backlog'] });
+      tracker.seedTask(task(3));
+      tracker.seedTask({ ...task(4), status: 'done' }, { open: false, updatedAt: '2026-05-01T00:00:00.000Z' });
+      const scan = await tracker.scanTasks({ skipBacklog: true, closedSince: '2026-06-01' });
+      expect(scan.tracked.map(t => t.issue)).toEqual([3]);
+    });
   });
 
   it('skips a corrupt state comment when listing, but getTask reports it', async () => {

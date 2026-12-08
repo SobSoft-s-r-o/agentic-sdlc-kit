@@ -70,6 +70,124 @@ describe('statusReport', () => {
     expect(report.waitingOnOwner).toEqual([]);
   });
 
+  it('lists the backlog first and groups a task waiting in it', async () => {
+    const h = setup();
+    h.tracker.seedTask(task(1, 'feature', { status: 'backlog', phase: 'intake', waitingOn: 'none' }));
+    h.tracker.seedTask(task(2, 'feature', { status: 'in_progress', phase: 'implementation' }));
+
+    const report = await statusReport(h.ctx, { staleDays: 7 });
+
+    expect(Object.keys(report.byStatus)).toEqual([
+      'backlog',
+      'ready',
+      'in_progress',
+      'blocked',
+      'paused',
+      'in_review',
+      'awaiting_deployment',
+      'done',
+    ]);
+    expect(issues(report.byStatus.backlog)).toEqual([1]);
+    expect(issues(report.byStatus.in_progress)).toEqual([2]);
+  });
+
+  describe('with the flow config', () => {
+    const limited: Config = { ...cfg, flow: { wip: { inProgress: 2, inReview: 3 } } };
+    /** A task whose plan was approved `approvedAgo` days ago: Ready, waiting on no one. */
+    const ready = (issue: number, approvedAgo: number, type = 'feature'): TaskState =>
+      task(issue, type, {
+        status: 'ready',
+        phase: 'planning',
+        waitingOn: 'none',
+        stages: {
+          planning: {
+            revision: 1,
+            publishedAt: ago(approvedAgo + 1),
+            approval: { source: 'comment', ref: `https://example.test/c/${issue}`, by: 'shop-owner', at: ago(approvedAgo) },
+          },
+        },
+      });
+    const pulled = (issue: number): TaskState =>
+      task(issue, 'feature', { status: 'in_progress', phase: 'implementation', pulledAt: ago(1) });
+    const inReview = (issue: number): TaskState => task(issue, 'feature', { status: 'in_review', phase: 'review' });
+
+    it('lists the Ready group in pull order: the oldest plan approval first, not the lowest issue', async () => {
+      const h = setup(limited);
+      h.tracker.seedTask(ready(41, 3));
+      h.tracker.seedTask(ready(42, 10));
+      h.tracker.seedTask(ready(40, 3));
+
+      const report = await statusReport(h.ctx, { staleDays: 7 });
+
+      expect(issues(report.byStatus.ready)).toEqual([42, 40, 41]);
+    });
+
+    it('puts a Ready task that is not in the queue after it, by issue number', async () => {
+      const h = setup(limited);
+      // `analysis` has no planning phase, so no commitment point: the queue leaves it out.
+      h.tracker.seedTask(ready(45, 1, 'analysis'));
+      h.tracker.seedTask(ready(41, 3));
+      h.tracker.seedTask(ready(43, 1, 'analysis'));
+      h.tracker.seedTask(ready(42, 10));
+
+      const report = await statusReport(h.ctx, { staleDays: 7 });
+
+      expect(issues(report.byStatus.ready)).toEqual([42, 41, 43, 45]);
+    });
+
+    it('holds only the columns that have a limit, with their counts and issues', async () => {
+      const h = setup(limited);
+      h.tracker.seedTask(pulled(1));
+      h.tracker.seedTask(pulled(2));
+      h.tracker.seedTask(inReview(3));
+      h.tracker.seedTask(awaiting(4, ago(1)));
+
+      const report = await statusReport(h.ctx, { staleDays: 7 });
+
+      expect(report.wip).toEqual([
+        { column: 'inProgress', count: 2, limit: 2, issues: [1, 2] },
+        { column: 'inReview', count: 1, limit: 3, issues: [3] },
+      ]);
+    });
+
+    it('has no wip key when flow sets no limit, though the Ready group is still in pull order', async () => {
+      const h = setup({ ...cfg, flow: { wip: {} } });
+      h.tracker.seedTask(ready(41, 3));
+      h.tracker.seedTask(ready(42, 10));
+
+      const report = await statusReport(h.ctx, { staleDays: 7 });
+
+      expect('wip' in report).toBe(false);
+      expect(issues(report.byStatus.ready)).toEqual([42, 41]);
+    });
+  });
+
+  describe('without the flow config', () => {
+    it('has no wip key and lists the Ready group by issue number', async () => {
+      const h = setup();
+      const readyTask = (issue: number, approvedAgo: number): TaskState =>
+        task(issue, 'feature', {
+          status: 'ready',
+          phase: 'planning',
+          waitingOn: 'none',
+          stages: {
+            planning: {
+              revision: 1,
+              publishedAt: ago(approvedAgo + 1),
+              approval: { source: 'comment', ref: `https://example.test/c/${issue}`, by: 'shop-owner', at: ago(approvedAgo) },
+            },
+          },
+        });
+      h.tracker.seedTask(readyTask(42, 10));
+      h.tracker.seedTask(readyTask(41, 3));
+
+      const report = await statusReport(h.ctx, { staleDays: 7 });
+
+      expect('wip' in report).toBe(false);
+      expect(issues(report.byStatus.ready)).toEqual([41, 42]);
+    });
+  });
+
   it('summarises each task with its status, phase, type, pending targets and whole-day age', async () => {
     const h = setup();
     h.tracker.seedTask(awaiting(2, ago(10, 5), { targets: ['web', 'api'], pendingTargets: ['web', 'api'] }), {
@@ -211,6 +329,7 @@ describe('statusReport', () => {
     const report = await statusReport(h.ctx, { staleDays: 7 });
 
     expect(Object.values(report.byStatus).flat()).toEqual([]);
+    expect(report.byStatus.backlog).toEqual([]);
     expect(report).toMatchObject({
       waitingOnOwner: [],
       staleAwaitingDeployment: [],

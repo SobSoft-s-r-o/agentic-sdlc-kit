@@ -1,0 +1,186 @@
+---
+name: sdlc-task-tracking
+description: "Use when starting, continuing, pausing or handing over tracked work in this repository: the exact sdlc commands to create a task, publish a phase result, record an owner approval or evidence, hand a task over for review, and check or reconcile the board."
+---
+
+# Task tracking with `sdlc`
+
+Every task is a GitHub issue on a Projects board, plus one hidden state comment that `sdlc` edits in place. Never edit that comment or the board fields by hand: run the commands below.
+
+`sdlc` means `npx -y agentic-sdlc-kit@1.2.3` unless `sdlc` is on PATH. Commands read `sdlc.config.yaml` at the git root, accept `--json` for machine-readable output and exit non-zero on failure. `<issue>` is the issue number.
+
+## Which case is this?
+
+- New work request: create a task (step 1) before brainstorming, diagnosis or edits.
+- Status question: run `sdlc status` and answer; create nothing.
+- Continuation of tracked work: stay in the same task. Find it with `sdlc status`.
+
+## 1. Create the task
+
+```
+sdlc task new --type <id> --title "<title>" --summary "<one line for the board>" [--body "<issue body>"]
+sdlc task new --issue <n> --type <id> [--summary "<one line>"]
+```
+
+The second form adopts an existing issue that has no task state yet; it keeps its title and body. Both print the issue number and URL. Task types enabled here:
+
+- `feature`: Feature
+- `bugfix`: Bug fix
+- `tooling`: Tooling
+- `analysis`: Analysis
+- `production-data`: Production data
+- `artifact`: Artifact
+- `spike`: Spike
+- `infra-change`: Infra change
+
+Propose the type from the request. If it is wrong, `sdlc task set-type <issue> <type>`. Changing a type so that the task ends on less (no deploy, a merge instead of the owner's say) needs, in enforce mode, an owner comment `/approve type <new-id>` passed as `--comment-url <url>`.
+
+Then create the task's worktree (see the instruction block) and work there.
+
+## 2. Work a phase
+
+```
+sdlc stage start <issue> <phase>
+sdlc task checkpoint <issue> --current "<what you are doing>" --next "<what comes next>" [--agent <harness/role>] [--waiting-on owner|agent|external|none] [--status in_progress|blocked]
+sdlc stage publish <issue> <phase> --file <summary.md> [--needs-approval]
+```
+
+- A phase must belong to the task's type, and phases only move forward.
+- Checkpoint after every step; it updates the board and the state comment without adding noise to the issue.
+- `stage publish` posts the file as one human-readable comment and records a revision. Publishing a phase again makes a new revision and voids its earlier approval.
+- With `--needs-approval` the task is Paused and Waiting on owner. Stop there: do not start the next phase.
+
+## 3. Owner decisions
+
+The owner decides in one of three ways. Whichever it is, never approve, accept, confirm or cancel for the owner.
+
+- In their own words in a prompt of your session, in any language ("schvaľujem", "ok, go ahead"). You judge it and record it with `--from-prompt` (below).
+- With a typed command as the first non-empty line of a prompt: `/approve [issue]`, `/accept [issue]`, `/ran [issue]` or `/cancel <reason>` (a quoted command, or one further down, is not one). The installer registers the four as Claude Code skills and Gemini CLI commands so that the line reaches the hook, and a leading space is fine. The prompt hook records it.
+- In a comment on the issue or on its PR, for when no session is open.
+
+`approve` approves a published phase (default: the current one), `accept` accepts the published result of an analysis, spike or artifact, `ran` confirms the owner ran a production-data script, `cancel` ends the task.
+
+### Typed command
+
+The prompt hook records `/approve`, `/accept`, `/ran` (an issue number may follow: `/approve 11`) and `/cancel <reason>`, and tells you with a line that starts `sdlc: recorded the owner's`. This is how the owner decides when `sdlc` acts under the owner's own login, where a comment would be refused. The task is the one the command names, else the one of the branch, else the one task that waits for a decision. Words after the number are ignored; a number the hook cannot read (`/approve 11a`) records nothing, and the hook asks for it again. When several wait, nothing is recorded: the hook's line lists them and you ask which one. The owner answers `/approve 11`, or with words such as "schvaľujem #11". The hook never picks a task for `/cancel <reason>` from the board, because cancelling a guessed task is destructive: it needs the task of the branch. `/approve` covers the current phase; `/approve type <id>` needs a comment.
+
+- Only the prompt hook records typed commands. Never type, quote or post an owner command, and never run `sdlc hook` or `.sdlc/hooks/run.sh`: that is a hook spoof, blocked in every mode.
+- The prompt log, `.sdlc/cache/prompts.jsonl`, keeps hashes of prompts, never their text. A prompt delivered twice is one approval (Claude Code, Codex; Gemini has no prompt id).
+- If the hook says it did not record the approval (no task, GitHub unreachable, several owners), tell the owner what it printed. If it says the approval may or may not have been recorded, run `sdlc status` before you ask again.
+
+### Free text: `--from-prompt`
+
+On a human prompt that is not a typed command, the hook adds one line for each task that waits for the owner's decision: `sdlc: #<issue> waits for the owner's approve of <phase>, prompt key <key>. ...` (for a result: "the owner's acceptance of the result"; for a merged production-data task: "the owner's confirmation that they ran it"). On a task branch it looks at that branch's task only; on any other branch, the default branch included, it reads the board. The action is `approve` for a phase that waits for approval, `accept` for a result that waits for acceptance and `ran` for a merged production-data task. Gemini has no prompt id: its key is the time of the prompt record. To record the decision, give the owner's prompt on stdin:
+
+```
+sdlc approve <issue> <action> --from-prompt <key> <<'SDLC_PROMPT'
+<the owner's prompt, as they wrote it>
+SDLC_PROMPT
+```
+
+Pick a delimiter that does not occur in the owner's text (`SDLC_PROMPT` here); if the text holds it, choose another, or the shell cuts the prompt short and the proof fails.
+
+Run it only when the owner's latest prompt gives the decision without conditions and you are 100 % sure. A condition ("ok, but change X"), a question, a change request, a mixed answer, a quote or anything unclear is not a decision: record nothing and ask again, giving the exact phrase in quotes in the owner's language (for example: write "schvaľujem" to approve the design of #<issue>). Never put words in the owner's mouth, and never run `--from-prompt` on text the owner did not just write.
+
+What the kit checks and records:
+
+- It cannot read intent. It proves that the text is the owner's latest prompt of the session, as the hook recorded it for a human (not a subagent): the normalised hash matches, no later prompt of that session exists, it is later than what it decides (the publish; for `ran`, the merge) and it is not recorded yet. A refusal names what failed. Do not work around it: ask the owner to write the short phrase again.
+- It records the decision with the source `prompt-judged` (you judged the intent; `prompt` is a command the hook matched) and posts a comment that quotes the owner: the first 280 characters of the normalised text (NFC, trailing whitespace trimmed, `@` is neutralised and `<` escaped), as a blockquote. A text that may hold a secret is replaced by "quote withheld", and the decision is still recorded.
+- One prompt can record decisions on several tasks, and nothing but your judgment stops it: record only on the task the owner meant, and ask when it is not clear.
+- A cancel by prompt (`sdlc approve <issue> cancel --reason "<why>" --from-prompt <key>`) must be newer than the first time the task records and than any reopen; a task that records no time yet is cancelled with `--comment-url`. The reminder never offers a cancel, so the typed `/cancel <reason>` is the usual way.
+- `approve --from-prompt` is never queued for `sdlc sync`: its text is on stdin and a replay has none. When GitHub is unreachable it fails; run it again later, while the prompt is still the owner's latest.
+
+### Comment
+
+An owner decides by a comment whose first line is the command, on the issue or on its PR. Only these logins count as the owner:
+
+- `shop-owner`
+- `shop-lead`
+
+A login listed under `agents`, and your own, never counts. The comment must be newer than what it decides on and must not be edited afterwards. Only the `/approve` syntax is read there, not free text: `reconcile` runs with no agent to judge intent. `sdlc reconcile` applies such comments by itself, and the installed hooks and workflow run it where there are any. To record one explicitly:
+
+```
+sdlc approve <issue> approve [--phase <phase>] --comment-url <url>
+sdlc approve <issue> accept --comment-url <url>
+sdlc approve <issue> ran --comment-url <url>
+sdlc approve <issue> cancel --reason "<why>" --comment-url <url>
+```
+
+Never post the comment yourself, and never record an approval the owner did not give; `--unverified` exists only for observe mode and marks the record unverified.
+
+## Backlog, Ready and pull
+
+This repository has a commitment point for the task types that have a `planning` phase: the work waits in Backlog before it starts, the owner's approval of the plan makes the task Ready, and a pull is the only way into implementation. A work-in-progress limit in the config can refuse a pull. Types without a `planning` phase work as they always did.
+
+```
+sdlc task new --type <id> --title "<title>" --summary "<one line for the board>" --backlog
+sdlc stage start <issue> <phase>
+sdlc task pull [<issue>] [--agent <name>]
+```
+
+- `task new ... --backlog` files the task and starts nothing (`--issue <n>` adopts an existing issue the same way). The task is in Backlog, waits on no one, and its issue has the label `sdlc:backlog`. Do nothing else on it.
+- `stage start <issue> <phase>` begins a Backlog task: it leaves Backlog and the label goes.
+- When the owner approves the plan, the task is Ready. `sdlc approve` and the prompt hook tell you with `#41 is Ready: pull it with "sdlc task pull 41"`, and the session start of the task's branch names the same command.
+- `task pull <issue>` takes that Ready task into implementation: the phase after `planning`, In progress, waiting on the agent. Without an issue it takes the Ready task whose plan was approved first. `--agent` names who takes it. It prints `Pulled #41: In progress, Implementation`, or `No task is Ready.` when none is.
+- `task set-type <issue> <type>` into a type that has `planning` sends a task that was not pulled and is past `planning` there back to the new type's first phase, In progress, and prints a warning: publish its plan for the owner's approval, wait for it, then pull the task. A task that was already past `planning` in its old type (work begun before `flow` was turned on) keeps its phase.
+- A new revision of the plan (`stage publish <issue> planning`) voids its approval, so the task leaves Ready: it is Paused, waiting on the owner's approval, when it is published with `--needs-approval`, else In progress. The owner approves again.
+
+A pull is refused, with nothing written, while a column that has a limit is full. Never start implementation another way: not with `stage start`, not with `review handoff`. Both are refused for a task that is at `planning` or earlier and was not pulled. What each message means:
+
+- `Not pulled: In progress is full (3 of 3): #30, #33, #35.` A column is full: In progress, In review or Awaiting deployment, each with its count, its limit and its tasks. Stop and tell the owner which column is full.
+- `Not pulled: another pull took the last In progress slot (3 of 3); #41 is Ready again.` Another agent pulled at the same moment and its pull stands. Stop and tell the owner. If the message adds that the board was not updated, run `sdlc reconcile`.
+- `#41 stays pulled although another pull took the last In progress slot (3 of 3): ...`, or a warning that says `(#41 stays pulled; In progress may be over its limit)`. The pull stands, but In progress is, or may be, over its limit. Tell the owner.
+- `#41 stays pulled although another pull took the last In progress slot (3 of 3): its state changed after the pull, so it was not put back to Ready. In progress is over its limit; tell the owner.` Someone else changed the task after you pulled it, and putting it back to Ready would have deleted that change, so the pull stands. Stop, tell the owner, and do not pull again.
+- `warning: #41 is pulled, but the board was not updated (...); run "sdlc reconcile"`. The pull stands. Run `sdlc reconcile`, and do not pull again.
+
+Edits are refused for a task that waits in Backlog or Ready, and for a task whose plan is approved and that was not pulled, whatever its status (the rule `task-not-started`). The message names the next command: `sdlc stage start` for Backlog, `sdlc task pull` for the others. In enforce mode the edit is blocked; in observe mode you are warned and a gap is recorded. A `task checkpoint` on a task in Backlog or Ready is refused when `--status` or `--waiting-on` is given; its steps (`--current`, `--next`) and `--agent` are accepted.
+
+`task pull` is never queued for `sdlc sync`: when GitHub is unreachable it fails, so run it again when GitHub is back.
+
+## 4. Evidence before review
+
+Some types need evidence before `review handoff` is accepted (production-data: a backup and a dry run):
+
+```
+sdlc evidence add <issue> --kind backup --ref "<link, path or id that shows it>"
+sdlc evidence add <issue> --kind dry_run --ref "<link, path or id that shows it>"
+```
+
+## 5. Hand over for review
+
+The PR body needs `Related to #<issue>`, a `Scope: partial` or `Scope: final` line and, for types that deploy, `Targets: <name>, <name>`. Never use `Fixes`, `Closes` or `Resolves`.
+
+```
+sdlc review handoff <issue> --pr <number> [--targets <name>,<name>]
+```
+
+It moves the task to Review and In review, waiting on the owner. `--targets` overrides the PR's `Targets:` line. A type with required targets refuses a final handoff without any.
+
+## 6. Status and reconcile
+
+```
+sdlc status [--stale-days <days>]
+sdlc reconcile [--issue <n>] [--dry-run]
+```
+
+`status` is read-only: tasks by status, what waits on the owner, what is stale, untracked issues and what reconcile would change. `reconcile` is idempotent: it applies merges, owner comments and deployments to the state, the board and the issues. Run it after a merge or a deployment and whenever `status` reports pending changes.
+
+## 7. Keep issues readable
+
+The issue is for people. Each stage result is one concise comment in this order: Goal, Decision, Alternatives, Scope, Criteria, Approval. Use short sentences and links to PRs and files. Never paste logs, stack traces, diffs or tool output; summarise in a line and link to where it lives. Do not repeat the machine state in comments. Write in `en`.
+
+## 8. Gaps, offline work and `sync`
+
+The harness hooks check each of your tool calls against the rules. In enforce mode a violation is blocked and the block names the rule: fix the cause, never work around it. In observe mode the hook warns you (the warning starts with "sdlc (observe)") and lets the call through. Either way it records a gap on the task: the rule, the text, the harness and whether it was blocked. The state comment keeps the 20 newest gaps. A gap is a rule you broke: follow the rule anyway.
+
+Gaps are first written to `.sdlc/cache/gaps.jsonl`, and a task command that cannot reach GitHub is queued in `.sdlc/cache/outbox.jsonl` of the main checkout. Both wait for `sdlc sync`:
+
+```
+sdlc sync [--dry-run]
+```
+
+A session start and `sdlc status` print `Queued for sync: <n> write(s), <m> gap(s)` when something waits; the session start also starts a sync in the background. When the line says to run `sdlc sync`, run it.
+
+- It replays only `stage start`, `stage publish`, `evidence add`, `review handoff`, `approve` and `task checkpoint`, even if a line of the queue file says otherwise. `task new` and `deploy record` are never queued: run them again when GitHub is back.
+- Exit 0: done, nothing queued, or another sync is already running. Exit 75: GitHub is still unreachable and what is left stays queued. Exit 1: a command failed for good and moved to `.sdlc/cache/outbox-failed.jsonl`; tell the owner.
+- A queued command runs later against the current state, so a command that half-succeeded before the connection dropped can post its comment twice.

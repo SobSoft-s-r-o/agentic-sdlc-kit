@@ -22,6 +22,19 @@ flowchart LR
 
 The phases only move forward. Each one is started with `stage start` and its result posted with `stage publish`. A result that needs your decision is published with `--needs-approval`. The task then **pauses** and waits on you, and the agent must not start the next phase.
 
+With a `flow` block in the config the route has a commitment point at the plan. The work before it is yours to decide. A pull starts the work after it, and a limit can cap how much is started. A task type has a commitment point when it has a `planning` phase. The route then looks like this (see [`flow`](configuration.md#flow)):
+
+```mermaid
+flowchart LR
+  R([Request]) -->|"task new"| IN[intake → brainstorming → planning]
+  R -->|"task new --backlog"| BL([Backlog])
+  BL -->|"stage start"| IN
+  IN -->|"plan published --needs-approval<br/>⏸ owner: /approve"| RD([Ready])
+  RD -->|"task pull<br/>refused while a limit is reached"| IM[implementation → verification → review]
+  IM -->|"PR + review handoff<br/>⏸ owner: merge"| DE[delivery]
+  DE -->|"owner deploys<br/>deploy record"| DONE([Done])
+```
+
 ## 1. The request becomes a task
 
 You ask your agent for the change in plain words. Before it brainstorms, diagnoses or edits anything, the agent creates the task. It picks the type itself, and you can correct it with `sdlc task set-type`. It then makes a worktree for the task and starts the first phase:
@@ -31,6 +44,8 @@ You ask your agent for the change in plain words. Before it brainstorms, diagnos
 - `task new` creates the issue with the labels `sdlc:task` and `type:feature`, writes the state comment, and puts a card on the board.
 - `worktree start 3` creates `.worktrees/3-add-a-multiply-function` on the branch `task/3-add-a-multiply-function` from freshly fetched `main`. The task's work stays out of your main checkout.
 - `stage start` moves the card to In progress and sets the Phase field.
+
+With a `flow` block, work you want filed and not started is created with `task new --backlog` (or `task new --issue <n> --type <id> --backlog` for an existing issue). The card is in **Backlog**, waiting on no one, and the issue has the label `sdlc:backlog`. The agent does nothing else on it. The first `stage start <issue> <phase>` takes it out of Backlog, and the label goes.
 
 ## 2. Design, then wait for you
 
@@ -56,7 +71,19 @@ Then the same happens for the plan:
 
 Only a login listed under `owners` counts. In `enforce`, a comment from a login listed under `agents`, or from the PR's author, is refused; in `observe` it is recorded as unverified. An edited comment never counts. An approval must be newer than what it approves. Publishing a phase again creates a new revision and voids its earlier approval.
 
+With a `flow` block, your approval of the plan makes the task **Ready**, not In progress, for a task type with a `planning` phase. Ready means the plan is approved and nothing has been started. `sdlc approve` and the prompt hook tell the agent so with `#3 is Ready: pull it with "sdlc task pull 3"`, and a new session on the task's branch is told the same. Publishing the plan again voids its approval and takes the task out of Ready.
+
 ## 4. Implement, verify, hand over
+
+With a `flow` block one step comes first: the agent pulls the task. `sdlc task pull 3` takes a Ready task into implementation: it becomes In progress, waiting on the agent. Without a number, `sdlc task pull` takes the Ready task whose plan was approved first. That is what "take the next task" means. While a task is at `planning` or earlier and was not pulled, `stage start` into a later phase and `review handoff` are refused, so a pull is the only way in. Once its plan is approved, no `stage start` works until the pull, whatever status the task has: publish the plan again if it has to change. Changing the type does not get around this: `sdlc task set-type` sends a task that was not pulled back to the new type's first phase, with a warning, when the new type has a commitment point and the task's phase is past `planning` there (a spike at `delivery` moved to `feature`, say). It then needs its plan approved and a pull like any other. Work that was already past `planning` in its old type, begun before `flow` was turned on, keeps its phase.
+
+A pull can be refused. The agent then stops and tells you, and the task stays Ready:
+
+```text
+Not pulled: In progress is full (3 of 3): #30, #33, #35.
+```
+
+That says a column that has a limit in `flow.wip` is full. It names the column (In progress, In review or Awaiting deployment), its count, its limit and the tasks in it. Nothing is written. A slot is free again when a task moves on (a handoff, a merge, a deployment), or when you raise the limit in the config. Then the agent pulls again. With an In progress limit, when two agents pull at the same moment and only one slot is free, the later pull is put back and refused with `Not pulled: another pull took the last In progress slot (3 of 3); #41 is Ready again.` If someone else changed the task after the pull wrote it, it is not put back, so that change is not lost: the pull stands and the command says `#41 stays pulled although another pull took the last In progress slot (3 of 3): its state changed after the pull, so it was not put back to Ready.` In progress is then over its limit, and the agent tells you.
 
 With the plan approved, the agent implements in the worktree. It writes the test first, then the code, in small commits. It runs the quality gate from the config, publishes the verification result, opens the pull request and hands it over:
 
@@ -113,6 +140,8 @@ Finally `worktree finish 3`, run from the main checkout, removes the task's work
 | `spike` | intake → exploration → delivery | you `/accept` the published result |
 
 `feature` and `bugfix` need at least one deploy target in the config. Custom types can be defined under `task_types.custom` (see [Configuration](configuration.md#task-types)).
+
+With a `flow` block, `feature`, `bugfix`, `tooling` and `production-data` have a commitment point at `planning`, and so does a custom type that has a `planning` phase. `artifact`, `analysis` and `spike` have no plan to approve: they are never Ready, never pulled and never counted as In progress work. They can still be filed with `--backlog`.
 
 ## Owner commands
 

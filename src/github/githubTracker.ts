@@ -23,6 +23,7 @@ import {
   type TaskScan,
   type Tracker,
   type UntrackedIssue,
+  backlogLabelIn,
 } from '../tracker/types.js';
 import { trustedLogins } from '../core/trust.js';
 import { BoardError, FIELD_NAMES, resolveFieldIds, type FieldMap } from './board.js';
@@ -79,9 +80,13 @@ interface IssueRow {
   state: string;
   /** `COMPLETED`, `NOT_PLANNED`, `REOPENED`, or empty. */
   stateReason?: string | null;
+  /** `gh` answers each label as an object (`id`, `name`, `description`, `color`); only the name is read. */
+  labels?: { name: string }[] | null;
 }
 
-const ISSUE_FIELDS = 'number,title,state,stateReason';
+const ISSUE_FIELDS = 'number,title,state,stateReason,labels';
+
+const labelNames = (row: IssueRow): string[] => (row.labels ?? []).map(label => label.name);
 
 const CLOSE_REASONS: Record<string, 'completed' | 'not_planned'> = { COMPLETED: 'completed', NOT_PLANNED: 'not_planned' };
 
@@ -756,6 +761,7 @@ export class GitHubTracker implements Tracker {
       stateCommentId: String(comment.id),
       stateCommentUpdatedAt: comment.updated_at ?? comment.created_at,
       stateCommentBody: comment.body ?? '',
+      labels: labelNames(row),
     };
   }
 
@@ -772,10 +778,16 @@ export class GitHubTracker implements Tracker {
    * so updated) by the first reconcile run after. Running reconcile at least once per lookback
    * period therefore misses nothing. Without `closedSince`, one `--state all` query reads
    * everything (limit 2000), the way `--all` asks.
+   *
+   * With `skipBacklog` the issues labelled `sdlc:backlog` are dropped from the listing here, before
+   * their comments are read, so a long backlog costs nothing. The listing returns the labels and
+   * the rows are filtered in code, never with a search qualifier: the search index can lag.
    */
   async scanTasks(opts: ScanOptions = {}): Promise<TaskScan> {
     const rows = await this.listTaskIssues(opts);
-    const issues = [...rows].sort((a, b) => a.number - b.number);
+    const issues = rows
+      .filter(row => !opts.skipBacklog || backlogLabelIn(labelNames(row)) === undefined)
+      .sort((a, b) => a.number - b.number);
     const tracked: TrackedTask[] = [];
     const untracked: UntrackedIssue[] = [];
     if (issues.length === 0) return { tracked, untracked };

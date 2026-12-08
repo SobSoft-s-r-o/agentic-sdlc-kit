@@ -1439,6 +1439,168 @@ describe('the sdlc:partial label on PRs', () => {
   });
 });
 
+describe('the sdlc:backlog label on the issue of a task', () => {
+  const BACKLOG = 'sdlc:backlog';
+  const flowCfg: Config = { ...cfg, flow: { wip: {} } };
+  const LABELS = ['sdlc:task', 'type:feature'];
+
+  /** Task 1 filed in the backlog, its issue carrying `labels`. */
+  const filed = (labels: string[], config: Config = cfg): Harness => {
+    const h = setup(config);
+    h.tracker.seedTask(task(1, 'feature', { status: 'backlog', waitingOn: 'none' }), { labels });
+    return h;
+  };
+  const labelsOf = (h: Harness, number = 1): string[] => issueOf(h, number).labels;
+
+  it('adds the label to the issue of a task in Backlog that lacks it', async () => {
+    const h = filed(LABELS);
+    const setLabels = vi.spyOn(h.tracker, 'setLabels');
+
+    const result = await reconcile(h.ctx, {});
+
+    expect(result.errors).toBe(0);
+    expect(result.actions).toEqual([{ issue: 1, kind: 'task_label', detail: '+sdlc:backlog' }]);
+    expect(setLabels.mock.calls).toEqual([[1, [BACKLOG], []]]);
+    expect(labelsOf(h)).toEqual([...LABELS, BACKLOG]);
+    expect(await stateOf(h, 1)).toMatchObject({ status: 'backlog', waitingOn: 'none' });
+    // A second run has nothing left to do.
+    expect((await reconcile(h.ctx, {})).actions).toEqual([]);
+  });
+
+  it('reports the repair on a dry run and writes nothing', async () => {
+    const h = filed(LABELS);
+    const setLabels = vi.spyOn(h.tracker, 'setLabels');
+
+    const result = await reconcile(h.ctx, { dryRun: true });
+
+    expect(result.errors).toBe(0);
+    expect(result.actions).toEqual([{ issue: 1, kind: 'task_label', detail: '+sdlc:backlog' }]);
+    expect(setLabels).not.toHaveBeenCalled();
+    expect(h.tracker.writes).toBe(0);
+    expect(labelsOf(h)).toEqual(LABELS);
+  });
+
+  it('removes the label from the issue of a task that is not in Backlog, by the name the issue has, and adds none', async () => {
+    const h = setup();
+    h.tracker.seedTask(task(1, 'feature', { phase: 'implementation' }), { labels: [...LABELS, 'SDLC:Backlog'] });
+    const setLabels = vi.spyOn(h.tracker, 'setLabels');
+
+    const result = await reconcile(h.ctx, {});
+
+    expect(result.errors).toBe(0);
+    expect(result.actions).toEqual([{ issue: 1, kind: 'task_label', detail: '-sdlc:backlog' }]);
+    expect(setLabels.mock.calls).toEqual([[1, [], ['SDLC:Backlog']]]);
+    expect(labelsOf(h)).toEqual(LABELS);
+    expect((await reconcile(h.ctx, {})).actions).toEqual([]);
+  });
+
+  it('leaves a task in Backlog that has the label alone, in any letter case', async () => {
+    for (const name of [BACKLOG, 'SDLC:Backlog']) {
+      const h = filed([...LABELS, name]);
+      const setLabels = vi.spyOn(h.tracker, 'setLabels');
+
+      const result = await reconcile(h.ctx, {});
+
+      expect(result.actions).toEqual([]);
+      expect(setLabels).not.toHaveBeenCalled();
+      expect(labelsOf(h)).toEqual([...LABELS, name]);
+    }
+  });
+
+  it('leaves a task that is not in Backlog and has no label alone', async () => {
+    const h = setup();
+    h.tracker.seedTask(task(1, 'feature', { phase: 'implementation' }));
+    const setLabels = vi.spyOn(h.tracker, 'setLabels');
+    expect((await reconcile(h.ctx, {})).actions).toEqual([]);
+    expect(setLabels).not.toHaveBeenCalled();
+  });
+
+  it('removes the label from a task that is done too (a cancel whose label removal failed)', async () => {
+    const h = setup();
+    h.tracker.seedTask(
+      task(1, 'feature', { status: 'done', outcome: 'cancelled', cancelReason: 'x', waitingOn: 'none' }),
+      { open: false, labels: [...LABELS, BACKLOG] },
+    );
+    const result = await reconcile(h.ctx, {});
+    expect(result.actions).toEqual([{ issue: 1, kind: 'task_label', detail: '-sdlc:backlog' }]);
+    expect(labelsOf(h)).toEqual(LABELS);
+  });
+
+  it('is part of a full run only: a deployments-only run does not touch the labels', async () => {
+    const h = setup();
+    h.tracker.seedTask(awaiting(1), { labels: [...LABELS, BACKLOG] });
+    const result = await reconcile(h.ctx, { only: 'deployments' });
+    expect(kinds(result.actions)).not.toContain('task_label');
+    expect(labelsOf(h)).toEqual([...LABELS, BACKLOG]);
+
+    const full = await reconcile(h.ctx, {});
+    expect(full.actions).toContainEqual({ issue: 1, kind: 'task_label', detail: '-sdlc:backlog' });
+    expect(labelsOf(h)).toEqual(LABELS);
+  });
+
+  it('reports a failed label write as an error, still syncs the rest, and the next run converges', async () => {
+    const h = filed(LABELS);
+    h.tracker.failNext('setLabels');
+
+    const result = await reconcile(h.ctx, {});
+
+    expect(result.errors).toBe(1);
+    expect(result.actions).toEqual([{ issue: 1, kind: 'error', detail: expect.stringMatching(/^setLabels failed for #1:/) }]);
+    expect(labelsOf(h)).toEqual(LABELS);
+    expect(h.tracker.fields.get(1)).toBeDefined();
+
+    const again = await reconcile(h.ctx, {});
+    expect(again.actions).toEqual([{ issue: 1, kind: 'task_label', detail: '+sdlc:backlog' }]);
+    expect(labelsOf(h)).toEqual([...LABELS, BACKLOG]);
+  });
+
+  it('treats a task in Backlog like any open task: its PRs are listed and its comments are read', async () => {
+    const h = filed([...LABELS, BACKLOG]);
+    const prs = vi.spyOn(h.tracker, 'listTaskPrs');
+    const comments = vi.spyOn(h.tracker, 'listComments');
+    await reconcile(h.ctx, {});
+    expect(prs).toHaveBeenCalledWith(1);
+    expect(comments.mock.calls.map(call => call[0])).toContain(1);
+  });
+
+  it("applies an owner's /cancel on a task in Backlog: the task is done, cancelled, and the label goes", async () => {
+    const h = filed([...LABELS, BACKLOG]);
+    comment(h, 1, '/cancel not needed any more', AFTER);
+
+    const result = await reconcile(h.ctx, {});
+
+    expect(result.errors).toBe(0);
+    expect(kinds(result.actions)).toEqual(['approval', 'cancel_report', 'task_label', 'fields_synced', 'issue_closed']);
+    expect(await stateOf(h, 1)).toMatchObject({ status: 'done', outcome: 'cancelled', cancelReason: 'not needed any more' });
+    expect(issueOf(h, 1)).toMatchObject({ open: false, closeReason: 'not_planned' });
+    expect(labelsOf(h)).toEqual(LABELS);
+  });
+
+  it("gives a task paused with a published plan the status Ready from an owner's /approve comment, under a flow block", async () => {
+    const h = setup(flowCfg);
+    h.tracker.seedTask(pausedOn(1, 'feature', 'planning'));
+    const url = comment(h, 1, '/approve', AFTER);
+
+    const result = await reconcile(h.ctx, {});
+
+    expect(result.errors).toBe(0);
+    expect(kinds(result.actions)).toEqual(['approval', 'fields_synced']);
+    const state = await stateOf(h, 1);
+    expect(state).toMatchObject({ status: 'ready', waitingOn: 'none', phase: 'planning', updatedAt: AFTER });
+    expect(state.stages.planning?.approval).toMatchObject({ source: 'comment', ref: url, by: OWNER, at: AFTER });
+    expect(h.tracker.fields.get(1)).toMatchObject({ status: 'Ready' });
+    expect(labelsOf(h)).toEqual(LABELS);
+  });
+
+  it('gives the same approval its old result, In progress, without a flow block', async () => {
+    const h = setup();
+    h.tracker.seedTask(pausedOn(1, 'feature', 'planning'));
+    comment(h, 1, '/approve', AFTER);
+    await reconcile(h.ctx, {});
+    expect(await stateOf(h, 1)).toMatchObject({ status: 'in_progress', waitingOn: 'agent' });
+  });
+});
+
 describe('sdlc reconcile', () => {
   const run = async (h: Harness, ...args: string[]) => {
     const program = new Command().exitOverride();

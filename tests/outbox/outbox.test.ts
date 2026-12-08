@@ -258,7 +258,7 @@ describe('which command lines may be queued', () => {
       'task checkpoint',
     ]);
     expect(QUEUEABLE_COMMANDS.every(words => isQueueableCommandPath(words.join(' ')))).toBe(true);
-    for (const path of ['task new', 'task', 'stage', 'deploy record', 'config set', 'hook', 'sync', 'approve 5', '']) {
+    for (const path of ['task new', 'task pull', 'task', 'stage', 'deploy record', 'config set', 'hook', 'sync', 'approve 5', '']) {
       expect(isQueueableCommandPath(path)).toBe(false);
     }
   });

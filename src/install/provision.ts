@@ -5,6 +5,7 @@ import { typeRegistry, type Config } from '../config/schema.js';
 import { ConfigError } from '../core/taskTypes.js';
 import { GhError, ghJson, ghText, type GhRunner } from '../github/gh.js';
 import { GIT_HOOKS } from '../render/github.js';
+import { BACKLOG_LABEL } from '../tracker/types.js';
 
 /**
  * What `sdlc init` sets up on GitHub and in git config: labels, default-branch protection, push
@@ -60,15 +61,19 @@ function labelSpecs(cfg: Config): LabelSpec[] {
   return [
     { name: 'sdlc:task', color: '0e8a16', description: 'Tracked by agentic-sdlc-kit' },
     { name: 'sdlc:partial', color: 'fbca04', description: 'A partial PR landed; the task stays open' },
+    // Only with the opt-in `flow` block: without it no task is ever filed to the backlog.
+    ...(cfg.flow === undefined
+      ? []
+      : [{ name: BACKLOG_LABEL, color: 'c5def5', description: 'In the backlog: filed, not started' }]),
     ...types,
   ];
 }
 
 /**
- * Creates the labels the tracker puts on issues and PRs: `sdlc:task`, `sdlc:partial` and
- * `type:<id>` for every enabled task type. A label that exists (GitHub compares names without
- * regard to case) is left exactly as it is. On a dry run `created` lists the labels a real run
- * would create.
+ * Creates the labels the tracker puts on issues and PRs: `sdlc:task`, `sdlc:partial`, `sdlc:backlog`
+ * (only when the config has a `flow` block) and `type:<id>` for every enabled task type. A label
+ * that exists (GitHub compares names without regard to case) is left exactly as it is. On a dry
+ * run `created` lists the labels a real run would create.
  */
 export async function ensureLabels(
   run: GhRunner,
