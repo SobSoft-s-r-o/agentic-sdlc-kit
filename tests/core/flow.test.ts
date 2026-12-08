@@ -3,6 +3,7 @@ import { holdsSlot, pullLosers, readyQueue, WIP_COLUMN_LABELS, wipCounts } from 
 import { applyEvent, newTask } from '../../src/core/stateMachine.js';
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
 import type { Approval, FlowConfig, TaskEvent, TaskState, TaskTypeDef } from '../../src/core/types.js';
+import { READY } from '../support/ready.js';
 
 /** ISO timestamp `n` seconds after a fixed origin; lets tests state ordering explicitly. */
 const ts = (n: number): string => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();
@@ -39,7 +40,7 @@ function ready(issue: number, approvedAt: number, def: TaskTypeDef = typeDef('fe
     def,
     newTask({ issue, type: def, summary: 'Do the thing', now: ts(0) }),
     [{ kind: 'phase_started', phase: 'planning' }, 1],
-    [{ kind: 'stage_published', phase: 'planning', needsApproval: true }, 1],
+    [{ kind: 'stage_published', phase: 'planning', needsApproval: true, ready: READY }, 1],
     [{ kind: 'stage_approved', phase: 'planning', approval: approval(ts(approvedAt)) }, approvedAt],
   );
 }

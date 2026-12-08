@@ -214,7 +214,13 @@ export interface TaskState {
 
 export type TaskEvent =
   | { kind: 'phase_started'; phase: Phase }
-  | { kind: 'stage_published'; phase: Phase; needsApproval: boolean }
+  | {
+      kind: 'stage_published';
+      phase: Phase;
+      needsApproval: boolean;
+      /** The checked Ready block of the plan: required for `planning` of a type with a commitment point, ignored otherwise. */
+      ready?: ReadyRecord;
+    }
   | { kind: 'stage_approved'; phase: Phase; approval: Approval }
   | { kind: 'evidence_added'; evidenceKind: EvidenceKind; ref: string }
   | { kind: 'review_handoff'; pr: number; scope: 'partial' | 'final'; targets: string[] }

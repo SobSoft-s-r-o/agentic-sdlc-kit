@@ -15,6 +15,7 @@ import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
 import type { FlowConfig, TaskState } from '../../src/core/types.js';
 import { isQueueableCommandPath } from '../../src/outbox/outbox.js';
 import { FakeTracker } from '../support/fakeTracker.js';
+import { READY_PLAN } from '../support/ready.js';
 
 const cfg = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
 /** The opt-in Kanban flow, with the given work-in-progress limits (none by default). */
@@ -58,7 +59,7 @@ type Harness = ReturnType<typeof setup>;
 
 const stateOf = async (tracker: FakeTracker, issue: number): Promise<TaskState> => (await tracker.getTask(issue)).state;
 
-async function summaryFile(markdown = 'Plan: three steps.'): Promise<string> {
+async function summaryFile(markdown = READY_PLAN): Promise<string> {
   const file = join(dir, `summary-${Math.random().toString(36).slice(2)}.md`);
   await writeFile(file, markdown);
   return file;
@@ -201,18 +202,23 @@ describe('taskPull', () => {
       );
     });
 
-    it('that was approved under a config without flow is pulled, and is not chosen when no issue is named (Review Focus 1)', async () => {
+    it('that was approved under a config without flow has no checked block: it is not chosen when no issue is named, and a named pull is refused', async () => {
       const h = setup();
       const plain: Harness = { ...h, ctx: { ...h.ctx, cfg } };
       const issue = await readyTask(plain);
       expect(await stateOf(h.tracker, issue)).toMatchObject({ status: 'in_progress', phase: 'planning' });
+      expect((await stateOf(h.tracker, issue)).stages.planning?.ready).toBeUndefined();
+      const writes = h.tracker.writes;
 
       expect(await taskPull(h.ctx, {})).toEqual({ pulled: null });
-      expect(await taskPull(h.ctx, { issue })).toMatchObject({ pulled: issue });
+      await expect(taskPull(h.ctx, { issue })).rejects.toThrow(
+        `#${issue} has no checked Ready block in its plan: publish the plan again (sdlc stage publish ${issue} planning --file <f> --needs-approval) and get the owner's approval`,
+      );
 
       const state = await stateOf(h.tracker, issue);
-      expect(state).toMatchObject({ status: 'in_progress', phase: 'implementation' });
-      expect(state.pulledAt).toBeDefined();
+      expect(state).toMatchObject({ status: 'in_progress', phase: 'planning' });
+      expect(state.pulledAt).toBeUndefined();
+      expect(h.tracker.writes).toBe(writes);
     });
   });
 

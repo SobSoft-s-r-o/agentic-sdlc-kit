@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import type { Command } from 'commander';
+import { checkReadyBlock } from '../core/ready.js';
 import { renderStageSummary } from '../core/summary.js';
 import { applyEvent } from '../core/stateMachine.js';
-import type { Phase, TaskEvent, TaskState } from '../core/types.js';
+import type { Phase, ReadyRecord, TaskEvent, TaskState, TaskTypeDef } from '../core/types.js';
 import type { PostedComment } from '../tracker/types.js';
 import {
   commit,
@@ -31,6 +32,36 @@ async function readSummary(file: string): Promise<string> {
 }
 
 /**
+ * The checked Ready record of the plan in `markdown`, for the phase that carries one: `planning` of a
+ * type with a commitment point, which only exists with `flow`. `undefined` for every other publish.
+ * A plan whose block is not valid throws a plain `Error` that lists every problem: nothing was posted
+ * and the state is untouched, and it is not a state transition, so it is never `TransitionError`.
+ */
+function checkedReady(
+  ctx: CommandContext,
+  issue: number,
+  phase: Phase,
+  type: TaskTypeDef,
+  markdown: string,
+): ReadyRecord | undefined {
+  const { flow } = ctx.cfg;
+  if (flow === undefined || phase !== 'planning' || type.commitment !== true) return undefined;
+  const check = checkReadyBlock(markdown, {
+    targets: ctx.cfg.targets.map(target => target.name),
+    targetsRequired: type.targetsRequired,
+    maxTouch: flow.ready.maxTouch,
+  });
+  if (check.ok) return check.record;
+  throw new Error(
+    [
+      `#${issue}: the plan's sdlc-ready block is not valid; nothing was posted:`,
+      ...check.problems.map(problem => `  - ${problem}`),
+      ...(check.split ? ['Split the task: file the rest with "sdlc task new --backlog" and narrow this plan.'] : []),
+    ].join('\n'),
+  );
+}
+
+/**
  * The comment an interrupted earlier run of this publish already posted, if any: the newest comment
  * by the tracker's own login, when its body equals `body` after trimming. A matching comment that
  * another comment by that login came after does not count, and neither does one by anybody else.
@@ -55,6 +86,8 @@ async function alreadyPosted(
  * Publishes the stage result in `file` as a comment on the issue, then records the new revision,
  * published at the time GitHub created that comment (an owner's reply is then always newer).
  * With `needsApproval` the task pauses waiting on the owner. A failed comment leaves the state alone.
+ * With `flow`, the plan of a type with a commitment point must carry a valid `sdlc-ready` block: it is
+ * checked before anything is posted, and the checked record is stored with the revision.
  * A re-run after a failure that came once the comment was posted (state still unchanged) finds that
  * comment, posts no second one and records the state against the first.
  */
@@ -66,7 +99,14 @@ export async function stagePublish(
 ): Promise<TaskState> {
   const markdown = await readSummary(input.file);
   const loaded = await loadTask(ctx, issue);
-  const event: TaskEvent = { kind: 'stage_published', phase, needsApproval: input.needsApproval };
+  // The plan's Ready block is checked first, before the state machine sees the event and before anything is posted.
+  const ready = checkedReady(ctx, issue, phase, loaded.type, markdown);
+  const event: TaskEvent = {
+    kind: 'stage_published',
+    phase,
+    needsApproval: input.needsApproval,
+    ...(ready !== undefined && { ready }),
+  };
   // Checks the event before anything is posted, and gives the revision the comment names.
   const preview = applyEvent(loaded.task.state, event, loaded.type, ctx.now());
   const body = renderStageSummary({
