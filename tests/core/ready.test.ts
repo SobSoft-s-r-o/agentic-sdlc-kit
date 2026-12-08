@@ -675,7 +675,7 @@ describe('checkReadyBlock: the size of the record', () => {
 describe('checkReadyBlock: touch entries the kit refuses as globs', () => {
   const refusedAt1 = (entry: string): string[] => problemsOf(plan({ touch: list(['src/ok.ts', entry]) }));
 
-  it.each(['*', '**', '**/*', '**/**', '.', '*/*', '*/**', '**/*/**'])('refuses %s, which matches every file', entry => {
+  it.each(['*', '**', '**/*', '**/**', '.', '*/*', '*/**', '**/*/**', '?*', '*?', '**/?*', '*/?*', '*??'])('refuses %s, which matches every file', entry => {
     expect(refusedAt1(entry)).toEqual([`touch[1]: "${entry}" matches every file; name a directory or file`]);
   });
 
@@ -713,7 +713,7 @@ describe('checkReadyBlock: touch entries the kit refuses as globs', () => {
   });
 
   it('takes two "**" segments, a single *, ? and a dot inside a name', () => {
-    const touch = ['a/**/b/**', 'src/*.ts', 'src/file?.ts', 'src/.hidden/a.ts', '.github/workflows/ci.yml'];
+    const touch = ['a/**/b/**', 'src/*.ts', 'src/file?.ts', 'src/.hidden/a.ts', '.github/workflows/ci.yml', '*.*', 'src/?', '??'];
     expect(check(plan({ touch: list(touch) }))).toMatchObject({ ok: true, record: { touch } });
   });
 });
@@ -749,6 +749,21 @@ describe('checkReadyBlock: what the problems echo back', () => {
     expect(problems[0]!.length).toBeLessThan(120);
   });
 
+  it('quotes an echoed value as JSON, so a double quote in it cannot end it', () => {
+    const [problem] = problemsOf(plan({ targets: list(['a" is fine. x: "b']) }));
+    expect(problem).toBe('targets[0]: "a\\" is fine. x: \\"b" is not a configured target (configured: npm)');
+  });
+
+  it('strips format characters and lone surrogates from a message of the yaml library', () => {
+    // Both messages quote the author's text: an unknown verbatim tag, and an alias with no anchor.
+    const tag = problemsOf(plan({ risk: ' !<tag:x\u202E\u200B> medium' }));
+    const alias = problemsOf(plan({ risk: ' *an\u202Echor\u200B' }));
+    expect(tag[0]).toMatch(/not valid YAML: Unresolved tag: tag:x /);
+    expect(alias[0]).toMatch(/not valid YAML: Unresolved alias .*: anchor /);
+    const problems = [...tag, ...alias];
+    for (const problem of problems) expect(problem).not.toMatch(/[\u202e\u200b]/);
+  });
+
   it('lists at most 20 problems, then how many more there are', () => {
     const acceptance = list(Array.from({ length: 25 }, () => ' '));
     const problems = problemsOf(plan({ acceptance }));
@@ -777,6 +792,37 @@ describe('checkReadyBlock: the example in the docs', () => {
       ],
       split: true,
     });
+  });
+});
+
+describe('checkReadyBlock: the plan around the block', () => {
+  const COMMENT = 'the plan must not contain an HTML comment ("<!--")';
+  const HEADING = 'the plan must not contain the heading "#### Checked Ready block"; the kit adds it';
+
+  it('refuses an HTML comment anywhere in the plan, even an unclosed one at the end', () => {
+    expect(problemsOf(`${plan()}\n<!--`)).toEqual([COMMENT]);
+    expect(problemsOf(`<!-- note -->\n${plan()}`)).toEqual([COMMENT]);
+    expect(problemsOf(plan({ acceptance: list(['shows <!-- in the page']) }))).toEqual([COMMENT]);
+  });
+
+  it('refuses a line that is the heading of the kit section, after trimming', () => {
+    expect(problemsOf(`${plan()}\n   #### Checked Ready block \r\nmore`)).toEqual([HEADING]);
+  });
+
+  it('takes the words in other text', () => {
+    expect(check(`${plan()}\nThe #### Checked Ready block is added by the kit.\n##### Checked Ready block\n`)).toEqual({
+      ok: true,
+      record: EXPECTED,
+    });
+  });
+
+  it('lists these problems together with the faults of the block, first', () => {
+    const problems = problemsOf(`<!--\n#### Checked Ready block\n${plan({ size: ' XL' })}`);
+    expect(problems).toEqual([COMMENT, HEADING, expect.stringMatching(/^size/)]);
+  });
+
+  it('lists them when the plan has no block too', () => {
+    expect(problemsOf('<!-- -->')).toEqual([COMMENT, expect.stringContaining('no sdlc-ready block')]);
   });
 });
 

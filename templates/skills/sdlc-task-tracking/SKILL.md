@@ -143,7 +143,7 @@ Edits are refused for a task that waits in Backlog or Ready, and for a task whos
 
 ### The Ready block of a plan
 
-The plan of a type that has a `planning` phase carries exactly one fenced block with the info string `sdlc-ready`. Its content is YAML. Every publish of `planning` is checked, with or without `--needs-approval`, before anything is posted. The checked block is stored with the plan revision, and the posted comment ends with a `#### Checked Ready block` section: the stored record as YAML, rendered by `sdlc`, so the owner sees exactly what was checked. Only a top-level fence counts: a block quoted inside a longer fence does not.
+The plan of a type that has a `planning` phase carries exactly one fenced block with the info string `sdlc-ready`. Its content is YAML. Every publish of `planning` is checked, with or without `--needs-approval`, before anything is posted. The checked block is stored with the plan revision, and the posted comment starts with a `#### Checked Ready block` section, right under its heading and before your text: the stored record as YAML, rendered by `sdlc`, so the owner sees exactly what was checked. A plan that contains an HTML comment (`<!--`) or a line that is the heading `#### Checked Ready block` is refused, so nothing in it can hide or imitate that section. Only a top-level fence counts: a block quoted inside a longer fence does not.
 
 ```sdlc-ready
 acceptance:
@@ -158,12 +158,12 @@ risk: low
 size: S
 ```
 
-All six fields are required. Unknown keys are refused, strings are trimmed and a value of another type is refused, never coerced. No string may contain a control character (line breaks and tabs included), a format character (zero-width characters, bidi marks), U+2028, U+2029 or a lone surrogate. The block may have at most 16,384 characters and 300 lines, and the checked record at most 16,000 characters as JSON; a longer one asks for a split.
+All six fields are required. Unknown keys are refused, strings are trimmed and a value of another type is refused, never coerced. No string may contain a control character (line breaks and tabs included), a format character (zero-width characters, bidi marks), U+2028, U+2029 or a lone surrogate. Write a long item that spans lines with `>-`, which folds it into one line; `|` keeps the line feeds and is refused. The block may have at most 16,384 characters and 300 lines, and the checked record at most 16,000 characters as JSON; a longer one asks for a split.
 
 | Field | Rule |
 |---|---|
 | `acceptance` | 1 to 30 non-empty strings, each at most 500 characters |
-| `touch` | 1 or more repository-relative paths or globs, at most `flow.ready.max_touch` (default 20, at most 50), each at most 300 characters, no duplicates. Not empty, not absolute, no `..`, `.` or empty segment, no backslash, no leading `./`, no `:` in the first segment, no trailing `.` or space, at most two `**` segments. A glob uses only `*`, `?` and whole-segment `**`: no `!`, braces, brackets or trailing `/`. Not an entry that matches every file, such as `*`, `**`, `**/*` or `.` |
+| `touch` | 1 or more repository-relative paths or globs, at most `flow.ready.max_touch` (default 20, at most 50), each at most 300 characters, no duplicates. Not empty, not absolute, no `..`, `.` or empty segment, no backslash, no leading `./`, no `:` in the first segment, no trailing `.` or space, at most two `**` segments. A glob uses only `*`, `?` and whole-segment `**`: no `!`, braces, brackets or trailing `/`. Not an entry that matches every file, such as `*`, `**`, `**/*`, `?*` or `.` |
 | `tests` | 1 or more of `unit`, `integration`, `e2e`, no duplicates |
 | `targets` | names of targets in `sdlc.config.yaml`, no duplicates. Empty only for a type that needs no target, such as `tooling` |
 | `risk` | `low`, `medium` or `high`, matched exactly, case included |

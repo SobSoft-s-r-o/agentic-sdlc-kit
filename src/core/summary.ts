@@ -2,8 +2,8 @@ import { stringify } from 'yaml';
 import { cancelReasonOf, displayPhase } from './projection.js';
 import type { Phase, ReadyRecord, TaskState } from './types.js';
 
-/** The heading of the section that shows the checked Ready record in a plan comment. */
-const CHECKED_READY_HEADING = '#### Checked Ready block';
+/** The heading of the section that shows the checked Ready record in a plan comment; a plan must not write it itself. */
+export const CHECKED_READY_HEADING = '#### Checked Ready block';
 
 /**
  * The section that shows the stored Ready record, rendered by the kit: the owner sees exactly what was
@@ -18,7 +18,7 @@ function checkedReadySection(ready: ReadyRecord): string {
 }
 
 /**
- * A stage comment: heading, the stage's markdown, the checked Ready record of a plan when there is one,
+ * A stage comment: heading, the checked Ready record of a plan when there is one, the stage's markdown,
  * and an approval prompt when the owner must sign off. The same input always gives the same body, so a
  * re-run can find the comment it posted before.
  */
@@ -30,8 +30,9 @@ export function renderStageSummary(input: {
   ready?: ReadyRecord;
 }): string {
   const heading = `### ${displayPhase(input.phase)} — revision ${input.revision}`;
-  const ready = input.ready === undefined ? '' : `\n\n${checkedReadySection(input.ready)}`;
-  const body = `${heading}\n\n${input.markdown.trim()}${ready}`;
+  // The kit's section comes first, so nothing in the author's markdown can hide it.
+  const ready = input.ready === undefined ? '' : `${checkedReadySection(input.ready)}\n\n`;
+  const body = `${heading}\n\n${ready}${input.markdown.trim()}`;
   return input.needsApproval ? `${body}\n\n---\n\nApprove with /approve` : body;
 }
 

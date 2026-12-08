@@ -1,6 +1,7 @@
 import { parseDocument, YAMLError } from 'yaml';
 import { z } from 'zod';
 import { compileGlob, GlobError } from './glob.js';
+import { CHECKED_READY_HEADING } from './summary.js';
 import { oneLine } from './text.js';
 import type { GateLevel, ReadyRecord } from './types.js';
 
@@ -41,12 +42,16 @@ function cut(text: string, max: number): string {
 }
 
 /**
- * A value of the author's, quoted for a problem: on one line, without control or invisible characters,
+ * A value of the author's, quoted as JSON for a problem: on one line, without control or invisible characters,
  * and at most 80 characters, so the error cannot pose as lines of ours or hide what it says.
  */
 function echo(value: string): string {
-  return `"${cut(oneLine(value).replace(/[\p{Cf}\p{Cs}]/gu, ''), MAX_ECHO)}"`;
+  // JSON quoting, so a double quote in the value cannot end it and read as more of the problem.
+  return JSON.stringify(cut(visible(value), MAX_ECHO));
 }
+
+/** `text` on one line, without control characters, format characters or lone surrogates. */
+const visible = (text: string): string => oneLine(text).replace(/[\p{Cf}\p{Cs}]/gu, '');
 
 /** The fence label of the block. */
 const INFO_STRING = 'sdlc-ready';
@@ -93,9 +98,16 @@ type Exhaustive<T extends string, V extends readonly T[]> = Exclude<T, V[number]
 const TEST_LEVELS = ['unit', 'integration', 'e2e'] as const;
 const LEVELS: readonly GateLevel[] = TEST_LEVELS satisfies Exhaustive<GateLevel, typeof TEST_LEVELS>;
 
-/** Whether a touch entry names every file of the repository: `.`, or only `*` and `**` segments. */
+/** Whether a touch entry names every file of the repository: `.`, or only segments that match any name. */
 const matchesEverything = (entry: string): boolean =>
-  entry === '.' || entry.split('/').every(segment => segment === '*' || segment === '**');
+  entry === '.' || entry.split('/').every(matchesAnyName);
+
+/**
+ * Whether a segment matches any name: `**`, or only `*` and `?` with at least one `*` (`*`, `?*`, `*?`).
+ * `*.*` is not caught: it needs a dot. A `**` inside a segment is left to the glob matcher, which refuses it.
+ */
+const matchesAnyName = (segment: string): boolean =>
+  segment === '**' || (/^[*?]+$/.test(segment) && segment.includes('*') && !segment.includes('**'));
 
 /** A message of the glob matcher with every quoted value in it echoed safely. */
 const globProblem = (message: string): string => message.replace(/"([^"]*)"/g, (_quoted, inner: string) => echo(inner));
@@ -267,16 +279,38 @@ const isUnresolvedAlias = (error: unknown): boolean =>
 /** One line for an error or warning of the yaml library: the rest of its message is a copy of the offending source lines. */
 function yamlProblem(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
-  const first = cut(oneLine(text.split('\n')[0]!.replace(/:\s*$/, '')), MAX_YAML_MESSAGE);
+  const first = cut(visible(text.split('\n')[0]!.replace(/:\s*$/, '')), MAX_YAML_MESSAGE);
   const hint = isUnresolvedAlias(error) ? ' (quote an entry that starts with *)' : '';
   return `the sdlc-ready block is not valid YAML: ${first} (lines count from the first line of the block)${hint}`;
 }
 
 /**
- * Finds the one `sdlc-ready` block of a plan and checks it against the rules.
+ * What the plan around the block must not contain, as it could hide or forge what the owner is shown:
+ * an HTML comment (an unclosed one hides everything after it on GitHub) and the heading of the kit section.
+ */
+function planProblems(markdown: string): string[] {
+  const problems: string[] = [];
+  if (markdown.includes('<!--')) problems.push('the plan must not contain an HTML comment ("<!--")');
+  if (markdown.split(/\r\n|\r|\n/).some(line => line.trim() === CHECKED_READY_HEADING)) {
+    problems.push(`the plan must not contain the heading "${CHECKED_READY_HEADING}"; the kit adds it`);
+  }
+  return problems;
+}
+
+/**
+ * Finds the one `sdlc-ready` block of a plan and checks it, and the plan around it, against the rules.
  * Pure: returns the record, or every problem found at once.
  */
 export function checkReadyBlock(markdown: string, rules: ReadyRules): ReadyCheck {
+  const around = planProblems(markdown);
+  const block = checkBlock(markdown, rules);
+  if (around.length === 0) return block.ok ? block : refused(block.problems, block.split);
+  return refused([...around, ...(block.ok ? [] : block.problems)], !block.ok && block.split);
+}
+
+/** The block of `markdown` checked against the rules, with every problem, not yet capped at 20. */
+function checkBlock(markdown: string, rules: ReadyRules): ReadyCheck {
+  const refused = (problems: string[], split = false): ReadyCheck => ({ ok: false, problems, split });
   const blocks = findBlocks(markdown);
   if (blocks.length === 0) {
     return refused(['no sdlc-ready block found: add one fenced block with the info string "sdlc-ready" to the plan']);

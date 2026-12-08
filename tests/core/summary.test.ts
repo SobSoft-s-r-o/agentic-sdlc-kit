@@ -42,16 +42,16 @@ describe('renderStageSummary', () => {
   });
 
   describe('with a checked Ready record', () => {
-    it('ends the markdown with the record as YAML, before the approval footer', () => {
+    it('puts the record as YAML directly under the heading, before the markdown and the approval footer', () => {
       const body = renderStageSummary({ phase: 'planning', revision: 1, markdown: 'Plan.', needsApproval: true, ready: READY });
       expect(body).toBe(
-        `### Planning — revision 1\n\nPlan.\n\n#### Checked Ready block\n\n\`\`\`yaml\n${stringify(READY).trimEnd()}\n\`\`\`\n\n---\n\nApprove with /approve`,
+        `### Planning — revision 1\n\n#### Checked Ready block\n\n\`\`\`yaml\n${stringify(READY).trimEnd()}\n\`\`\`\n\nPlan.\n\n---\n\nApprove with /approve`,
       );
     });
 
-    it('ends the comment with it when no approval is needed', () => {
+    it('puts it before the markdown when no approval is needed', () => {
       const body = renderStageSummary({ phase: 'planning', revision: 1, markdown: 'Plan.', needsApproval: false, ready: READY });
-      expect(body.endsWith(`\`\`\`yaml\n${stringify(READY).trimEnd()}\n\`\`\``)).toBe(true);
+      expect(body).toBe(`### Planning — revision 1\n\n#### Checked Ready block\n\n\`\`\`yaml\n${stringify(READY).trimEnd()}\n\`\`\`\n\nPlan.`);
     });
 
     it('gives the same body for the same input', () => {
@@ -62,7 +62,7 @@ describe('renderStageSummary', () => {
     it('uses a fence longer than any run of backticks in the record, and keeps long values on one line', () => {
       const ready = { ...READY, acceptance: ['a ```` b', `long ${'word '.repeat(40)}end`] };
       const body = renderStageSummary({ phase: 'planning', revision: 1, markdown: 'Plan.', needsApproval: false, ready });
-      const section = body.slice(body.indexOf('#### Checked Ready block'));
+      const section = body.slice(body.indexOf('#### Checked Ready block'), body.lastIndexOf('\n\nPlan.'));
       const [, fence, yaml] = /\n(`{5,})yaml\n([\s\S]*)\n\1$/.exec(section) ?? [];
       expect(fence).toBe('`````');
       expect(parse(yaml!)).toEqual(ready);

@@ -804,22 +804,33 @@ describe('stagePublish', () => {
       const [comment] = visibleComments(h.tracker, issue);
       expect(comment!.body).toContain(readyBlock());
       expect(comment!.body).toContain('### Planning — revision 1');
-      // The kit's own rendering of what it stored, whatever the author's markdown shows or hides.
-      expect(comment!.body.endsWith(`#### Checked Ready block\n\n\`\`\`yaml\n${stringify(READY).trimEnd()}\n\`\`\`\n\n---\n\nApprove with /approve`)).toBe(
-        true,
-      );
+      // The kit's own rendering of what it stored comes first, before anything of the author's.
+      expect(
+        comment!.body.startsWith(
+          `### Planning — revision 1\n\n#### Checked Ready block\n\n\`\`\`yaml\n${stringify(READY).trimEnd()}\n\`\`\`\n\n${READY_PLAN.trim()}`,
+        ),
+      ).toBe(true);
+      expect(comment!.body.endsWith('\n\n---\n\nApprove with /approve')).toBe(true);
       expect(state.stages.planning).toEqual({ revision: 1, publishedAt: comment!.createdAt, ready: READY });
       expect(state).toMatchObject({ status: 'paused', waitingOn: 'owner' });
       expect((await stateOf(h.tracker, issue)).stages.planning?.ready).toEqual(READY);
     });
 
-    it('shows the record it stored even when the plan hides its block in an HTML comment', async () => {
+    it('refuses a plan with an HTML comment, which could hide the block or the section of the kit, and posts nothing', async () => {
       const h = setup(flowCfg);
       const issue = await newTask(h);
-      await stagePublish(h.ctx, issue, 'planning', { file: await summaryFile(`Plan.\n\n<!--\n${readyBlock()}\n-->\n`), needsApproval: true });
-      const [comment] = visibleComments(h.tracker, issue);
-      const shown = comment!.body.slice(comment!.body.lastIndexOf('-->'));
-      expect(shown).toContain(`#### Checked Ready block\n\n\`\`\`yaml\n${stringify(READY).trimEnd()}\n\`\`\``);
+      const error = await refusedPlan(h, issue, `${READY_PLAN}\n<!-- the rest is hidden\n`);
+      expect(error.message.split('\n')).toEqual([
+        `#${issue}: the plan's sdlc-ready block is not valid; nothing was posted:`,
+        '  - the plan must not contain an HTML comment ("<!--")',
+      ]);
+    });
+
+    it('refuses a plan that forges the heading of the kit section', async () => {
+      const h = setup(flowCfg);
+      const issue = await newTask(h);
+      const error = await refusedPlan(h, issue, `${READY_PLAN}\n  #### Checked Ready block  \n`);
+      expect(error.message).toContain('  - the plan must not contain the heading "#### Checked Ready block"; the kit adds it');
     });
 
     it('finds the comment of an interrupted run with the checked block and posts no second one', async () => {

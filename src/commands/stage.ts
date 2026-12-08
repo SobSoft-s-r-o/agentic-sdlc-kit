@@ -87,8 +87,8 @@ async function alreadyPosted(
  * published at the time GitHub created that comment (an owner's reply is then always newer).
  * With `needsApproval` the task pauses waiting on the owner. A failed comment leaves the state alone.
  * With `flow`, the plan of a type with a commitment point must carry a valid `sdlc-ready` block: it is
- * checked before anything is posted, and the checked record is stored with the revision and shown at the
- * end of the comment, rendered by the kit.
+ * checked before anything is posted, and the checked record is stored with the revision and shown first in
+ * the comment, right under its heading, rendered by the kit.
  * A re-run after a failure that came once the comment was posted (state still unchanged) finds that
  * comment, posts no second one and records the state against the first.
  */
