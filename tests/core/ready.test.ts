@@ -764,6 +764,22 @@ describe('checkReadyBlock: what the problems echo back', () => {
   });
 });
 
+describe('checkReadyBlock: the example in the docs', () => {
+  it('lists a fault of an entry before the length of the list, and asks for a split', () => {
+    const touch = Array.from({ length: 25 }, (_, i) => `src/f${i}.ts`);
+    touch[2] = '**';
+    expect(check(plan({ touch: list(touch), size: ' L' }))).toEqual({
+      ok: false,
+      problems: [
+        'touch[2]: "**" matches every file; name a directory or file',
+        'touch has 25 entries, more than flow.ready.max_touch (20)',
+        'size: L is too large for one task',
+      ],
+      split: true,
+    });
+  });
+});
+
 describe('checkReadyBlock: test levels', () => {
   it('reports a duplicate level together with an invalid one', () => {
     expect(problemsOf(plan({ tests: ' [unit, smoke, unit]' }))).toEqual([
