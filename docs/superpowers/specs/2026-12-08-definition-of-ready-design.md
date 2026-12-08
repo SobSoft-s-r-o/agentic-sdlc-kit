@@ -122,7 +122,7 @@ The state schema stays `1`, because the field is optional. An older `sdlc` reads
 ### What the agent and the owner see
 
 - The plan comment is posted as now, block included.
-- `sdlc status` shows, for a Ready task, its size and risk in the Ready list (for example `#41 M low`). In `sdlc status --json`, a task summary gains the optional fields `size` and `risk` when its plan has a stored block. The JSON is a public interface, so the CHANGELOG names them.
+- `sdlc status` shows, for a Ready task, its size and risk in the Ready list (for example `size M, risk low`). In `sdlc status --json`, a task summary gains the optional fields `size` and `risk` when its plan has a stored block. The JSON is a public interface, so the CHANGELOG names them.
 - The `flow` part of the instruction block and the `sdlc-task-tracking` skill explain the block, its fields, the limit and that `L` means splitting. The guide (`docs/guide/task-lifecycle.md`, `docs/guide/configuration.md`), README where it lists `flow`, and CHANGELOG are updated. Only the `flow` golden set changes.
 
 ## Constraints
