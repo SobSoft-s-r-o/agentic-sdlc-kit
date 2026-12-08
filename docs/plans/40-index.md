@@ -68,10 +68,12 @@ Make Kanban's commitment point real. A task can be filed to a backlog without st
   - `da64b99`: a pulled task keeps its slot when its type changes.
   - `1ee1671`: skill and guide wording.
 - Design and plan corrected to match the fix wave.
+- Quality gate on `ef10a17` green (80 files, 5133 tests); PR #41 opened (`Scope: final`, `Targets: npm`); `sdlc review handoff 40 --pr 41`.
+- Owner, 2026-12-08: close the `task set-type` route in this PR. Ruling: a task that was not pulled, moved from a type without a commitment point into one with it, whose kept phase would be after `planning`, goes back to the new type's first phase, In progress, waiting on the agent, with a warning. Commits `6198ba8` (code and tests), `20c6e62` (skill, guide, CHANGELOG), `1f1bef2` (review round: the exemption follows the old type's commitment point, so custom types with another phase order are covered; four more tests; no hardcoded type list). Review (`sdlc-reviewer`): spec met, no Critical or Important.
 
 ## Open
 
-- **For the owner:** `task set-type` from a type without a commitment point (`spike`, `analysis`, `artifact`) into one with it keeps a phase after `planning`, so such a task reaches implementation without a plan approval or a pull. The limit counts it only after the fact. It was so before this feature (the plan approval was skipped the same way). The design first called it accepted on a premise that does not hold. A fix would reset the phase on such a change; not done here.
+- Left from the set-type review, with reasons in the ledger: a merged spike or artifact keeps `finalMergedAt` after the reset, so once pulled it holds no slot; feature, spike, feature keeps the old plan approval, so the warning says to publish a plan while the task can be pulled at once (safe: edits and phase starts stay blocked); a type change while In review keeps the open PR, and an owner's merge then moves the task to delivery without a pull.
 - Left as they are, with reasons in the ledger: the label `sdlc:backlog` on a started task hides it from the prompt hook until `reconcile` repairs it; the hook's 10-minute "edits allowed" cache outlives a move into Ready. Both are in `docs/guide/control-and-safety.md`.
 - Minor, not fixed: the pull warning after a sync failure says `run "sdlc reconcile"` twice; `CHANGELOG.md` says edits are refused "in Backlog or Ready" and does not name the task that awaits the pull; a task that awaits the pull while In progress or Paused gets no pull hint and is not taken by a bare `sdlc task pull` (every refusal it meets names `sdlc task pull <n>`).
 
@@ -82,5 +84,5 @@ Make Kanban's commitment point real. A task can be filed to a backlog without st
 
 ## Next
 
-- Quality gate, push, PR (`Scope: final`, `Targets: npm`), `sdlc review handoff 40 --pr <n>`, then wait for the owner.
+- Set-type fix: review, gate, push to PR #41, update the PR body, then wait for the owner.
 - After the merge: `sdlc worktree finish 40` from the main checkout; the release to npm is the owner's.
