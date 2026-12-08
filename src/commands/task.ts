@@ -308,7 +308,10 @@ export type PullResult = { pulled: number; state: TaskState } | { pulled: null }
  * slot, so with an In progress limit the tasks are read once more after the write: when more tasks
  * hold a slot than the limit allows, the ones pulled last give theirs back, and if this task is one
  * of them, it is written back exactly as the first scan read it (Ready again) and the pull is
- * refused. A second scan that fails does not undo the pull: it stands, with a warning, because the
+ * refused. That happens only while the state the second scan read is still the one this pull wrote:
+ * when it differs, someone else changed the task after the pull, the write-back would delete the
+ * change, so nothing is written and the pull stands, with an error that says In progress is over its
+ * limit. A second scan that fails does not undo the pull: it stands, with a warning, because the
  * limit was checked before the write. Neither does a board step that fails after the pull's own
  * state write: the pull stands, with a warning to run `sdlc reconcile`, and the check above still
  * runs. Only a failed state write ends the command with an error (no pull happened). Never queued
@@ -372,6 +375,16 @@ export async function taskPull(ctx: CommandContext, input: { issue?: number; age
   const written = again.find(task => task.issue === chosen.issue);
   if (written === undefined || !pullLosers(again, types, limit).includes(chosen.issue)) return pulled;
   const lost = `another pull took the last ${WIP_COLUMN_LABELS.inProgress} slot (${limit} of ${limit})`;
+  // Put back only the state this pull wrote. Anything else was written by someone else after the pull, before
+  // this scan, and the write-back (guarded only against changes after the scan) would delete it. Compared as
+  // JSON, the way the state travels: the scan read the comment back through JSON, which a comment whose
+  // line endings GitHub changed also survives, and a state that is unchanged stringifies the same.
+  if (JSON.stringify(written.state) !== JSON.stringify(state)) {
+    throw new Error(
+      `#${chosen.issue} stays pulled although ${lost}: its state changed after the pull, so it was not put back to Ready. ` +
+        `${WIP_COLUMN_LABELS.inProgress} is over its limit; tell the owner.`,
+    );
+  }
   try {
     await saveAndSync(ctx, chosen.issue, chosen.state, type, chosen.issueOpen, { expected: expectedOf(written) });
   } catch (error) {

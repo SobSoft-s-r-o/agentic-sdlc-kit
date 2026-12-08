@@ -7,8 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { approve } from '../../src/commands/approve.js';
 import type { CommandContext } from '../../src/commands/context.js';
 import { stagePublish, stageStart } from '../../src/commands/stage.js';
-import { registerTaskCommand, taskNew, taskPull } from '../../src/commands/task.js';
+import { registerTaskCommand, taskCheckpoint, taskNew, taskPull } from '../../src/commands/task.js';
 import { loadConfig, type Config } from '../../src/config/schema.js';
+import { STATE_MARKER } from '../../src/core/stateComment.js';
 import { newTask as newTaskState } from '../../src/core/stateMachine.js';
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
 import type { FlowConfig, TaskState } from '../../src/core/types.js';
@@ -309,9 +310,10 @@ describe('taskPull', () => {
      * Makes the second scan find #2 pulled at `pulledAt`: another agent's pull landed between this
      * pull's write and its second scan. Returns what the first scan read for #1 and the scan spy.
      * `afterRace` runs once the other pull is written, before the second scan returns: the place to
-     * arm a failure for the write-back, which is the next write of #1.
+     * arm a failure for the write-back, which is the next write of #1, or to land another writer's
+     * change on #1 before the second scan reads it.
      */
-    function racer(h: Harness, pulledAt: string, afterRace: () => void = () => {}) {
+    function racer(h: Harness, pulledAt: string, afterRace: () => void | Promise<void> = () => {}) {
       const real = h.tracker.scanTasks.bind(h.tracker);
       const read: { first?: TaskState } = {};
       let calls = 0;
@@ -326,7 +328,7 @@ describe('taskPull', () => {
             waitingOn: 'agent',
             pulledAt,
           });
-          afterRace();
+          await afterRace();
         }
         const scanned = await real(options);
         if (calls === 1) read.first = scanned.tracked.find(task => task.issue === 1)?.state;
@@ -351,6 +353,50 @@ describe('taskPull', () => {
       expect(await stateOf(h.tracker, 1)).toMatchObject({ status: 'ready', waitingOn: 'none' });
       expect(h.tracker.fields.get(1)).toMatchObject({ status: 'Ready', phase: 'Planning' });
       expect(await stateOf(h.tracker, 2)).toMatchObject({ status: 'in_progress', pulledAt: EARLIER });
+    });
+
+    it('leaves the task pulled, and says so, when its state changed after the pull wrote it: a write-back would delete the change', async () => {
+      const h = setup(flowCfg({ inProgress: 1 }));
+      await readyTask(h);
+      await readyTask(h);
+      // Another writer checkpoints #1 between this pull's own write and the second scan.
+      let kept: TaskState | undefined;
+      racer(h, EARLIER, async () => {
+        await taskCheckpoint(h.ctx, 1, { current: 'step written by another writer' });
+        kept = await stateOf(h.tracker, 1);
+      });
+      const writes = vi.spyOn(h.tracker, 'writeState');
+
+      await expect(taskPull(h.ctx, { issue: 1 })).rejects.toThrow(
+        new Error(
+          '#1 stays pulled although another pull took the last In progress slot (1 of 1): its state changed after the pull, ' +
+            'so it was not put back to Ready. In progress is over its limit; tell the owner.',
+        ),
+      );
+
+      expect(kept).toMatchObject({ status: 'in_progress', currentStep: 'step written by another writer' });
+      expect(await stateOf(h.tracker, 1)).toEqual(kept);
+      expect(h.tracker.fields.get(1)).toMatchObject({ status: 'In progress' });
+      // The pull's own write and the other writer's: nothing was written back.
+      expect(writes.mock.calls.filter(([issue]) => issue === 1)).toHaveLength(2);
+    });
+
+    it('still puts the task back when the comment it wrote came back unchanged but with other line endings', async () => {
+      const h = setup(flowCfg({ inProgress: 1 }));
+      await readyTask(h);
+      await readyTask(h);
+      // GitHub may store a comment with CRLF line endings; the state in it is the one this pull wrote.
+      const { read } = racer(h, EARLIER, () => {
+        const comment = h.tracker.comments.find(c => c.issue === 1 && c.body.startsWith(STATE_MARKER))!;
+        comment.body = comment.body.replace(/\n/g, '\r\n');
+      });
+
+      await expect(taskPull(h.ctx, { issue: 1 })).rejects.toThrow(
+        'Not pulled: another pull took the last In progress slot (1 of 1); #1 is Ready again.',
+      );
+
+      expect(await stateOf(h.tracker, 1)).toEqual(read.first);
+      expect(await stateOf(h.tracker, 1)).toMatchObject({ status: 'ready', waitingOn: 'none' });
     });
 
     it('names the limit in the message, not the number of tasks', async () => {

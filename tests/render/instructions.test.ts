@@ -797,6 +797,10 @@ describe('the flow block', () => {
     expect(bullet('Not pulled: another pull took')).toContain('its pull stands. Stop and tell the owner.');
     expect(bullet('Not pulled: another pull took')).toContain('If the message adds that the board was not updated, run `sdlc reconcile`.');
     expect(bullet('#41 stays pulled although')).toContain('The pull stands, but In progress is, or may be, over its limit. Tell the owner.');
+    // The pull was not put back because the task changed after it: the pull stands, no second pull.
+    const changed = section.split('\n').find(line => line.includes('its state changed after the pull, so it was not put back to Ready.')) ?? '';
+    expect(changed).toContain('#41 stays pulled although another pull took the last In progress slot (3 of 3):');
+    expect(changed).toContain('Stop, tell the owner, and do not pull again.');
     // A board step that failed after the pull's own write: the pull stands, reconcile finishes the board, no second pull.
     expect(bullet('warning: #41 is pulled')).toContain('but the board was not updated (...); run "sdlc reconcile"`.');
     expect(bullet('warning: #41 is pulled')).toContain('The pull stands');
