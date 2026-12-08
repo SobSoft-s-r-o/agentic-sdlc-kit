@@ -1,6 +1,6 @@
 import { PHASES, typeRegistry, type Config } from '../config/schema.js';
 import { displayPhase, projectTask, STATUS_LABELS, WAITING_ON_LABELS } from '../core/projection.js';
-import { applyEvent, noReadyBlockHint } from '../core/stateMachine.js';
+import { applyEvent, lacksReadyBlock, noReadyBlockHint } from '../core/stateMachine.js';
 import { ConfigError } from '../core/taskTypes.js';
 import type { EvidenceKind, Phase, TaskEvent, TaskState, TaskTypeDef, WaitingOn } from '../core/types.js';
 import { enqueue, EXIT_TEMPFAIL, isTransportError, NO_QUEUE_ENV } from '../outbox/outbox.js';
@@ -241,10 +241,11 @@ export function describeState(state: TaskState): string {
 
 /**
  * What to do with a Ready task: `#41 is Ready: pull it with "sdlc task pull 41"`. The one command takes it into
- * implementation. A task whose plan has no checked Ready block cannot be pulled, so it is told to publish the plan again.
+ * implementation. A task whose plan has no checked Ready block cannot be pulled (`lacksReadyBlock`, with the task's type
+ * from the config), so it is told to publish the plan again.
  */
-export const readyHint = (state: TaskState): string =>
-  state.stages.planning?.ready === undefined
+export const readyHint = (state: TaskState, type: TaskTypeDef | undefined): string =>
+  lacksReadyBlock(state, type)
     ? noReadyBlockHint(state.issue)
     : `#${state.issue} is Ready: pull it with "sdlc task pull ${state.issue}"`;
 

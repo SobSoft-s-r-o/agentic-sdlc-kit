@@ -16,7 +16,8 @@ import {
 import { parsePrBody } from '../core/prBody.js';
 import { provePrompt, quoteForIssue } from '../core/promptProof.js';
 import { renderCancelReport } from '../core/summary.js';
-import type { Approval, Phase, TaskState } from '../core/types.js';
+import { typeRegistry } from '../config/schema.js';
+import type { Approval, Phase, TaskState, TaskTypeDef } from '../core/types.js';
 import { PROMPTS_FILE, readJsonLines, type LoggedPrompt } from '../hooks/localLog.js';
 import { promptApprover, promptRefOfHash } from '../hooks/session.js';
 import { HOOK_HARNESSES } from '../hooks/types.js';
@@ -420,8 +421,8 @@ export async function approve(ctx: CommandContext, issue: number, input: Approve
 }
 
 /** The state line; a task the approval left Ready gets a second line that says how to pull it. */
-const describeApproval = (state: TaskState): string =>
-  state.status === 'ready' ? `${describeState(state)}\n${readyHint(state)}` : describeState(state);
+const describeApproval = (state: TaskState, types: ReadonlyMap<string, TaskTypeDef>): string =>
+  state.status === 'ready' ? `${describeState(state)}\n${readyHint(state, types.get(state.type))}` : describeState(state);
 
 /**
  * The prompt for `--from-prompt <key>`: the key and all of stdin, as UTF-8. The other sources are
@@ -469,11 +470,14 @@ export function registerApproveCommand(
           json?: boolean;
         },
       ) => {
+        // The types of the config the command ran with, for the hint of a task the approval left Ready.
+        let types: ReadonlyMap<string, TaskTypeDef> = new Map();
         await runCommand(
           makeContext,
           options,
-          async ctx =>
-            approve(ctx, parseIssueNumber(issue), {
+          async ctx => {
+            types = typeRegistry(ctx.cfg);
+            return approve(ctx, parseIssueNumber(issue), {
               action: parseChoice(action, APPROVAL_ACTIONS, 'action'),
               phase: options.phase === undefined ? undefined : parsePhase(options.phase),
               reason: options.reason,
@@ -482,8 +486,9 @@ export function registerApproveCommand(
               ...(options.fromPrompt === undefined
                 ? {}
                 : { fromPrompt: await promptFromStdin(options.fromPrompt, options, readStdin) }),
-            }),
-          describeApproval,
+            });
+          },
+          state => describeApproval(state, types),
         );
       },
     );

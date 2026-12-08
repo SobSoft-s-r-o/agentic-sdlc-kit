@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { loadConfig, type Config } from '../../src/config/schema.js';
+import { loadConfig, typeRegistry, type Config } from '../../src/config/schema.js';
 import { describeCheckout } from '../../src/commands/githook.js';
 import type { ReconcileAction, ReconcileResult } from '../../src/engine/reconcile.js';
-import { newTask } from '../../src/core/stateMachine.js';
+import { lacksReadyBlock, newTask } from '../../src/core/stateMachine.js';
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
 import type { TaskState } from '../../src/core/types.js';
 import {
@@ -134,6 +134,13 @@ describe('sessionContext', () => {
 
     it('adds nothing on a config without flow', () => {
       expect(sessionContext({ cfg: cfg('enforce'), branch: 'task/5-x', task: ready, pending: 0, queued: idle })).toHaveLength(1);
+    });
+
+    it('decides with lacksReadyBlock and the type from the config: a type without a planning phase is not told to publish a plan', () => {
+      // `analysis` has no planning phase, so it has no commitment point and no plan to publish again.
+      const analysis = task({ state: { ...unchecked.state, type: 'analysis' } });
+      expect(lacksReadyBlock(analysis.state, typeRegistry(flow).get('analysis'))).toBe(false);
+      expect(sessionContext({ cfg: flow, branch: 'task/5-x', task: analysis, pending: 0, queued: idle })[1]).toBe(hint);
     });
 
     it('adds nothing for a task that is not Ready, on a config with flow', () => {

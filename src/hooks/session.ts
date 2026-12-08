@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import type { Config } from '../config/schema.js';
+import { typeRegistry, type Config } from '../config/schema.js';
 import { describeCheckout, oneLine } from '../commands/githook.js';
 import { isOwner } from '../core/approvals.js';
-import { noReadyBlockHint } from '../core/stateMachine.js';
+import { lacksReadyBlock, noReadyBlockHint } from '../core/stateMachine.js';
 import type { Phase } from '../core/types.js';
 import type { ReconcileResult } from '../engine/reconcile.js';
 import type { TrackedTask } from '../tracker/types.js';
@@ -14,7 +14,7 @@ import type { HookHarness } from './types.js';
  */
 
 export interface SessionContextInput {
-  cfg: Pick<Config, 'mode' | 'flow'>;
+  cfg: Pick<Config, 'mode' | 'flow' | 'taskTypes'>;
   /** The checked-out branch; absent on a detached HEAD. */
   branch?: string;
   /** The task of the branch. */
@@ -53,7 +53,7 @@ export function sessionContext(input: SessionContextInput): string[] {
   // One whose plan has no checked Ready block cannot be pulled: its plan is published again first.
   if (cfg.flow !== undefined && state.status === 'ready') {
     lines.push(
-      state.stages.planning?.ready === undefined
+      lacksReadyBlock(state, typeRegistry(cfg).get(state.type))
         ? `${noReadyBlockHint(task.issue)}.`
         : `#${task.issue} is Ready: pull it with \`sdlc task pull ${task.issue}\`.`,
     );

@@ -504,7 +504,7 @@ export function loadConfig(path: string): Config {
  * copy that says whether it has a commitment point (a `planning` phase); without `flow` the types
  * are the very objects they always were, with no `commitment` key.
  */
-export function typeRegistry(cfg: Config): Map<string, TaskTypeDef> {
+export function typeRegistry(cfg: Pick<Config, 'taskTypes' | 'flow'>): Map<string, TaskTypeDef> {
   const registry = buildTypeRegistry(cfg.taskTypes.enabled, cfg.taskTypes.custom);
   if (cfg.flow === undefined) return registry;
   return new Map(

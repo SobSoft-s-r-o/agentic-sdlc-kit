@@ -715,7 +715,7 @@ async function promptApproval(env: HookEnv, prompt: string): Promise<string | un
     );
     const recorded = `sdlc: recorded the owner's ${action} for #${issue}${target} from this prompt.`;
     // A plan approval that made the task Ready: the agent is told the next step, which is no decision of the owner's.
-    return approved.status === 'ready' ? `${recorded} ${readyHint(approved)}.` : recorded;
+    return approved.status === 'ready' ? `${recorded} ${readyHint(approved, loaded.type)}.` : recorded;
   } catch (error) {
     if (writing && issue !== undefined) return failedWriteLine(issue, error);
     return notRecordedLine(error);
