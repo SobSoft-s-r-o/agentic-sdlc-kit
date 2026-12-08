@@ -87,7 +87,8 @@ async function alreadyPosted(
  * published at the time GitHub created that comment (an owner's reply is then always newer).
  * With `needsApproval` the task pauses waiting on the owner. A failed comment leaves the state alone.
  * With `flow`, the plan of a type with a commitment point must carry a valid `sdlc-ready` block: it is
- * checked before anything is posted, and the checked record is stored with the revision.
+ * checked before anything is posted, and the checked record is stored with the revision and shown at the
+ * end of the comment, rendered by the kit.
  * A re-run after a failure that came once the comment was posted (state still unchanged) finds that
  * comment, posts no second one and records the state against the first.
  */
@@ -114,6 +115,7 @@ export async function stagePublish(
     revision: preview.stages[phase]?.revision ?? 1,
     markdown,
     needsApproval: input.needsApproval,
+    ...(ready !== undefined && { ready }),
   });
   const earlier = await alreadyPosted(ctx, issue, body);
   // The result is the plain task state, so the reuse is told on stderr: no second comment was posted.

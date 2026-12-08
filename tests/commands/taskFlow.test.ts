@@ -35,6 +35,7 @@ import { applyEvent, newTask as newTaskState, TransitionError } from '../../src/
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
 import type { Approval, GateRecord, QualityConfig, TaskState, TaskTypeDef } from '../../src/core/types.js';
 import { FakeTracker } from '../support/fakeTracker.js';
+import { stringify } from 'yaml';
 import { READY, readyBlock, READY_PLAN } from '../support/ready.js';
 
 const cfg = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
@@ -803,9 +804,41 @@ describe('stagePublish', () => {
       const [comment] = visibleComments(h.tracker, issue);
       expect(comment!.body).toContain(readyBlock());
       expect(comment!.body).toContain('### Planning — revision 1');
+      // The kit's own rendering of what it stored, whatever the author's markdown shows or hides.
+      expect(comment!.body.endsWith(`#### Checked Ready block\n\n\`\`\`yaml\n${stringify(READY).trimEnd()}\n\`\`\`\n\n---\n\nApprove with /approve`)).toBe(
+        true,
+      );
       expect(state.stages.planning).toEqual({ revision: 1, publishedAt: comment!.createdAt, ready: READY });
       expect(state).toMatchObject({ status: 'paused', waitingOn: 'owner' });
       expect((await stateOf(h.tracker, issue)).stages.planning?.ready).toEqual(READY);
+    });
+
+    it('shows the record it stored even when the plan hides its block in an HTML comment', async () => {
+      const h = setup(flowCfg);
+      const issue = await newTask(h);
+      await stagePublish(h.ctx, issue, 'planning', { file: await summaryFile(`Plan.\n\n<!--\n${readyBlock()}\n-->\n`), needsApproval: true });
+      const [comment] = visibleComments(h.tracker, issue);
+      const shown = comment!.body.slice(comment!.body.lastIndexOf('-->'));
+      expect(shown).toContain(`#### Checked Ready block\n\n\`\`\`yaml\n${stringify(READY).trimEnd()}\n\`\`\``);
+    });
+
+    it('finds the comment of an interrupted run with the checked block and posts no second one', async () => {
+      const h = setup(flowCfg);
+      const issue = await newTask(h);
+      const file = await summaryFile(READY_PLAN);
+      h.tracker.failNext('writeState');
+      await expect(stagePublish(h.ctx, issue, 'planning', { file, needsApproval: true })).rejects.toThrow(/the stage summary was posted/);
+
+      const state = await stagePublish(h.ctx, issue, 'planning', { file, needsApproval: true });
+      expect(visibleComments(h.tracker, issue)).toHaveLength(1);
+      expect(state.stages.planning).toMatchObject({ revision: 1, ready: READY });
+    });
+
+    it('adds no checked block to a plan when `flow` is not configured', async () => {
+      const h = setup(cfg);
+      const issue = await newTask(h);
+      await stagePublish(h.ctx, issue, 'planning', { file: await summaryFile(READY_PLAN), needsApproval: true });
+      expect(visibleComments(h.tracker, issue)[0]!.body).not.toContain('Checked Ready block');
     });
 
     it('replaces the stored record with the block of the next revision', async () => {

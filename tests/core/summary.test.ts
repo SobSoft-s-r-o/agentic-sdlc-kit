@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { parse, stringify } from 'yaml';
+import { READY } from '../support/ready.js';
 import { renderCancelReport, renderDeliveryReport, renderStageSummary } from '../../src/core/summary.js';
 import { newTask } from '../../src/core/stateMachine.js';
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
@@ -37,6 +39,35 @@ describe('renderStageSummary', () => {
   it('does not let trailing whitespace in the markdown leak into the layout', () => {
     const body = renderStageSummary({ phase: 'intake', revision: 1, markdown: 'Notes\n\n\n', needsApproval: false });
     expect(body).toBe('### Intake — revision 1\n\nNotes');
+  });
+
+  describe('with a checked Ready record', () => {
+    it('ends the markdown with the record as YAML, before the approval footer', () => {
+      const body = renderStageSummary({ phase: 'planning', revision: 1, markdown: 'Plan.', needsApproval: true, ready: READY });
+      expect(body).toBe(
+        `### Planning — revision 1\n\nPlan.\n\n#### Checked Ready block\n\n\`\`\`yaml\n${stringify(READY).trimEnd()}\n\`\`\`\n\n---\n\nApprove with /approve`,
+      );
+    });
+
+    it('ends the comment with it when no approval is needed', () => {
+      const body = renderStageSummary({ phase: 'planning', revision: 1, markdown: 'Plan.', needsApproval: false, ready: READY });
+      expect(body.endsWith(`\`\`\`yaml\n${stringify(READY).trimEnd()}\n\`\`\``)).toBe(true);
+    });
+
+    it('gives the same body for the same input', () => {
+      const input = { phase: 'planning', revision: 3, markdown: 'Plan.', needsApproval: true, ready: READY } as const;
+      expect(renderStageSummary(input)).toBe(renderStageSummary({ ...input, ready: structuredClone(READY) }));
+    });
+
+    it('uses a fence longer than any run of backticks in the record, and keeps long values on one line', () => {
+      const ready = { ...READY, acceptance: ['a ```` b', `long ${'word '.repeat(40)}end`] };
+      const body = renderStageSummary({ phase: 'planning', revision: 1, markdown: 'Plan.', needsApproval: false, ready });
+      const section = body.slice(body.indexOf('#### Checked Ready block'));
+      const [, fence, yaml] = /\n(`{5,})yaml\n([\s\S]*)\n\1$/.exec(section) ?? [];
+      expect(fence).toBe('`````');
+      expect(parse(yaml!)).toEqual(ready);
+      expect(yaml!.split('\n').filter(line => line.includes('long word'))).toHaveLength(1);
+    });
   });
 });
 
