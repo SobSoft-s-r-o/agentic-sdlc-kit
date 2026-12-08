@@ -259,4 +259,10 @@ These settle what the spec leaves open. All of them are mine.
 - **Task order:** the `stagePublish` wiring and its tests moved from Task 3 into Task 2. Once the state machine requires the record, Task 2 could not end green without it.
 - **Task 1:** the fence scanner follows CommonMark for the closing fence too (indent of at most 3 spaces), and a backtick fence whose info string contains a backtick is not a fence. A drive-letter path (`C:/x`) is refused as absolute. YAML uses `parseDocument`: every error and warning becomes a problem, nothing is written to stderr, and an unresolved alias gets the hint `(quote an entry that starts with *)`.
 - **Task 3:** `flow.ready.max_touch` has a maximum of 50. `carriesReady(type, phase)` is the one predicate for "this publish carries a Ready record".
+- **Touch list of this plan:** the work also touched `src/core/edits.ts`, `src/core/summary.ts`, `src/commands/approve.ts`, `src/commands/context.ts`, `src/commands/hook.ts`, `src/hooks/session.ts` and `docs/superpowers/**`. Those were the review follow-ups. The block above is kept as it was approved.
+- **Final fix wave (after the whole-branch review and the security review):**
+  - stricter input rules: no control or invisible characters; a size cap on the block and on the record; no touch entry that matches everything; touch entries checked with `compileGlob`; at most two `**`;
+  - error output that is sanitised and truncated;
+  - a kit-rendered "Checked Ready block" section in the plan comment;
+  - one predicate for all the hints.
 - **Task 4:** the bare-pull message for unchecked Ready tasks and `uncheckedReady` in `--json`. `lacksReadyBlock(state, type)` and `noReadyBlockHint(issue)` live in `src/core/stateMachine.ts`. The approval, session-start and `phase_started` hints use them.

@@ -143,3 +143,17 @@ The state schema stays `1`, because the field is optional. An older `sdlc` reads
 - `flow.ready.max_touch` has a maximum of 50. A full record is then about 32,000 characters, and about 62,000 in the worst case of characters JSON must escape, which stays under GitHub's 65,536-character limit for the one state comment (Task 2 review).
 - A bare `sdlc task pull` that finds only Ready tasks without a block says `No Ready task has a checked plan: publish its plan again (see sdlc status).`. `--json` then adds `uncheckedReady` (Task 3 review).
 - Every hint that told the agent to pull a Ready task now says to publish the plan again when the block is missing. This covers the edit guard, the approval and prompt-hook hint, the session-start hint and the `phase_started` refusal (Task 4 review).
+- **Security review, rules added to the block:**
+  - no control or invisible characters in any string;
+  - a block body of at most 16,384 characters and 300 lines;
+  - a stored record of at most 16,000 characters;
+  - no touch entry that matches every file;
+  - each touch entry must compile with the kit's glob matcher, has no empty or `.` segment, no `:` in its first segment, and at most two `**`.
+- **Errors** echo values on one line, cut to 80 characters, and list at most 20 problems.
+- **The plan comment** ends with a "Checked Ready block" section that the kit renders from the stored record. The owner therefore sees what was stored even when the author's markdown hides a block.
+- **Deferred to step 3:**
+  - a plan republished after the pull replaces the record, so step 3 accepts a record only when the plan's approval is newer than its publish;
+  - risk is self-declared, so step 3 computes it from the diff;
+  - the record is not re-validated when it is read;
+  - `compileGlob` backtracks on many `**`;
+  - touch paths are case-sensitive.
