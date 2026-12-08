@@ -1130,15 +1130,25 @@ describe('taskSetType', () => {
       expect(h.err).toContain(blockWarning(issue, 'feature'));
     });
 
-    it('does not change the stages of the state it was given', async () => {
+    it('does not change the state it read: the stage is copied, not edited in place', async () => {
       const h = setup(flowCfg);
       const issue = await plannedFeature(h, true);
-      const before = (await h.tracker.getTask(issue)).state;
-      const snapshot = structuredClone(before);
+      // FakeTracker parses the state comment afresh on each read, so the object `taskSetType` reads is only
+      // reachable through the read itself: snapshot each state as it is returned, compare after the call.
+      const original = h.tracker.getTask.bind(h.tracker);
+      const reads: Array<{ state: TaskState; snapshot: TaskState }> = [];
+      vi.spyOn(h.tracker, 'getTask').mockImplementation(async number => {
+        const task = await original(number);
+        reads.push({ state: task.state, snapshot: structuredClone(task.state) });
+        return task;
+      });
 
-      await taskSetType(h.ctx, issue, 'bugfix');
+      const state = await taskSetType(h.ctx, issue, 'bugfix');
 
-      expect(before).toEqual(snapshot);
+      expect(state.stages.planning?.ready).toBeUndefined();
+      expect(reads.length).toBeGreaterThan(0);
+      expect(reads[0].snapshot.stages.planning?.ready).toEqual(READY);
+      for (const { state: read, snapshot } of reads) expect(read).toEqual(snapshot);
     });
 
     it('keeps the block of a task that was pulled, and says nothing', async () => {

@@ -159,8 +159,9 @@ const wipLimit = z.number().int().min(1).optional();
 
 /**
  * The most `max_touch` can be set to. The checked block is stored in the task's state comment, which
- * GitHub limits to 65,536 characters; a touch list is at most 50 entries of at most 300 characters,
- * 15,000 in all, which leaves the state comment far below that limit.
+ * GitHub limits to 65,536 characters. A full record (30 acceptance items of 500 characters, 50 touch
+ * entries of 300) is about 32,000 characters, and about 62,000 in the worst case of characters that
+ * JSON must escape: still under that limit.
  */
 const MAX_TOUCH_LIMIT = 50;
 
