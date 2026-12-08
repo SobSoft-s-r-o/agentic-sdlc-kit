@@ -70,6 +70,7 @@ Make Kanban's commitment point real. A task can be filed to a backlog without st
 - Design and plan corrected to match the fix wave.
 - Quality gate on `ef10a17` green (80 files, 5133 tests); PR #41 opened (`Scope: final`, `Targets: npm`); `sdlc review handoff 40 --pr 41`.
 - Owner, 2026-12-08: close the `task set-type` route in this PR. Ruling: a task that was not pulled, moved from a type without a commitment point into one with it, whose kept phase would be after `planning`, goes back to the new type's first phase, In progress, waiting on the agent, with a warning. Commits `6198ba8` (code and tests), `20c6e62` (skill, guide, CHANGELOG), `1f1bef2` (review round: the exemption follows the old type's commitment point, so custom types with another phase order are covered; four more tests; no hardcoded type list). Review (`sdlc-reviewer`): spec met, no Critical or Important.
+- PR review on PR #41 (automated reviewer, on `ef10a17`): the write-back after a lost pull race used the second scan's comment as the expected one but wrote the state from before the pull, so a change another writer made between the pull's write and the second scan was erased. Fixed in `598df50`: the task is put back to Ready only while the scanned state is still exactly what the pull wrote; otherwise nothing is written and the command says the task stays pulled, In progress over its limit, tell the owner.
 
 ## Open
 
@@ -84,5 +85,5 @@ Make Kanban's commitment point real. A task can be filed to a backlog without st
 
 ## Next
 
-- Set-type fix: review, gate, push to PR #41, update the PR body, then wait for the owner.
+- Wait for the owner's review and merge of PR #41.
 - After the merge: `sdlc worktree finish 40` from the main checkout; the release to npm is the owner's.
