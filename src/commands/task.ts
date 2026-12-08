@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { applyEvent, newTask, TransitionError } from '../core/stateMachine.js';
+import { applyEvent, beforeCommitment, newTask, TransitionError } from '../core/stateMachine.js';
 import { typeRegistry } from '../config/schema.js';
 import { normalizeCommentUrl, recordedRefs, validateOwnerComment } from '../core/approvals.js';
 import { pullLosers, readyQueue, WIP_COLUMN_LABELS, wipCounts } from '../core/flow.js';
@@ -131,6 +131,10 @@ const weakensEnd = (from: EndsOn, to: EndsOn): boolean =>
  * the phase to the new type's first when the new type has no such phase. Not for done tasks, nor
  * for one awaiting deployment. A Ready task whose type changes goes back to In progress, waiting on
  * the agent (its preparation starts again under the new type); a task in Backlog stays in Backlog.
+ * A task that was not pulled, whose old type has no commitment point, moved to a type with one while
+ * its phase is past `planning` there, would reach implementation without a plan approval and
+ * the pull: it goes back to the new type's first phase, In progress, waiting on the agent, with a
+ * warning. A pulled task, and one whose old type has a commitment point, are not touched.
  * A change that weakens how the task ends (`weakensEnd`) needs, in enforce mode, an owner's
  * `/approve type <new-id>` comment newer than the task's last change and not recorded before;
  * observe mode allows it without one, with a warning. The approval used (or `unverified`) is
@@ -189,6 +193,22 @@ export async function taskSetType(
   // A Ready task whose type changes starts its preparation again under the new type, so it is no longer
   // Ready. A task in Backlog stays there. This write does not go through the state machine, so the rule is here.
   if (state.status === 'ready' && state.type !== type.id) {
+    next.status = 'in_progress';
+    next.waitingOn = 'agent';
+  }
+  // A type change cannot carry a task past the commitment point without a plan approval and the pull: it starts over.
+  if (
+    type.commitment === true &&
+    from?.commitment !== true &&
+    state.pulledAt === undefined &&
+    type.phases.includes(state.phase) &&
+    !beforeCommitment({ phase: state.phase }, type)
+  ) {
+    ctx.err?.(
+      `warning: "${type.id}" tasks are pulled into implementation and #${issue} was not pulled: ` +
+        `its phase goes back from "${state.phase}" to "${type.phases[0]}"; publish its plan for the owner's approval, then pull it`,
+    );
+    next.phase = type.phases[0];
     next.status = 'in_progress';
     next.waitingOn = 'agent';
   }

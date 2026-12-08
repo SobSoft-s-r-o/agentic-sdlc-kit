@@ -27,6 +27,7 @@ import {
 import { loadConfig, typeRegistry, type Config } from '../../src/config/schema.js';
 import { ApprovalRefusedError } from '../../src/core/approvals.js';
 import { editsAllowed } from '../../src/core/edits.js';
+import { holdsSlot } from '../../src/core/flow.js';
 import { STATE_MARKER } from '../../src/core/stateComment.js';
 import { renderStageSummary } from '../../src/core/summary.js';
 import { reconcile } from '../../src/engine/reconcile.js';
@@ -937,6 +938,110 @@ describe('taskSetType', () => {
     const h = setup(flowCfg);
     const issue = await newTask(h, 'feature');
     expect((await taskSetType(h.ctx, issue, 'bugfix'))).toMatchObject({ status: 'in_progress', waitingOn: 'agent' });
+  });
+
+  describe('a type with a commitment point cannot be reached past it without the pull', () => {
+    const seedAt = (
+      h: Harness,
+      issue: number,
+      type: string,
+      state: Partial<TaskState>,
+    ): void =>
+      h.tracker.seedTask({
+        ...newTaskState({ issue, type: BUILTIN_TYPES.find(t => t.id === type)!, summary: 's', now: BEFORE }),
+        ...state,
+      });
+    const warning = (type: string, issue: number, from: string, to: string): string =>
+      `warning: "${type}" tasks are pulled into implementation and #${issue} was not pulled: ` +
+      `its phase goes back from "${from}" to "${to}"; publish its plan for the owner's approval, then pull it`;
+
+    it('sends a spike task walked to delivery back to intake, In progress, and warns', async () => {
+      const h = setup(flowCfg);
+      const issue = await newTask(h, 'spike');
+      await stageStart(h.ctx, issue, 'exploration');
+      await stageStart(h.ctx, issue, 'delivery');
+
+      const state = await taskSetType(h.ctx, issue, 'feature');
+
+      const expected = { type: 'feature', phase: 'intake', status: 'in_progress', waitingOn: 'agent' };
+      expect(state).toMatchObject(expected);
+      const stored = await stateOf(h.tracker, issue);
+      expect(stored).toMatchObject(expected);
+      expect(h.tracker.fields.get(issue)).toMatchObject({ type: 'Feature', status: 'In progress' });
+      expect(h.err).toEqual([warning('feature', issue, 'delivery', 'intake')]);
+      // The route to implementation is closed: the task has to be planned, approved and pulled.
+      await expect(stageStart(h.ctx, issue, 'implementation')).rejects.toThrow(/has not been pulled/);
+      expect(holdsSlot(stored, typeRegistry(flowCfg).get('feature'))).toBe(false);
+    });
+
+    it('does the same for a Paused spike task that waits on the owner at delivery', async () => {
+      const h = setup(flowCfg);
+      seedAt(h, 5, 'spike', { phase: 'delivery', status: 'paused', waitingOn: 'owner' });
+
+      const state = await taskSetType(h.ctx, 5, 'feature');
+
+      expect(state).toMatchObject({ type: 'feature', phase: 'intake', status: 'in_progress', waitingOn: 'agent' });
+      expect(await stateOf(h.tracker, 5)).toMatchObject({
+        type: 'feature',
+        phase: 'intake',
+        status: 'in_progress',
+        waitingOn: 'agent',
+      });
+      expect(h.err).toEqual([warning('feature', 5, 'delivery', 'intake')]);
+    });
+
+    it('sends an artifact task at review back to intake and warns', async () => {
+      const h = setup(flowCfg);
+      seedAt(h, 5, 'artifact', { phase: 'review', status: 'in_progress', waitingOn: 'agent' });
+
+      const state = await taskSetType(h.ctx, 5, 'feature');
+
+      expect(state).toMatchObject({ type: 'feature', phase: 'intake', status: 'in_progress', waitingOn: 'agent' });
+      expect(h.err).toEqual([warning('feature', 5, 'review', 'intake')]);
+    });
+
+    it('resets a phase the new type does not list by the existing rule, without the warning', async () => {
+      const h = setup(flowCfg);
+      const issue = await newTask(h, 'analysis');
+      await stageStart(h.ctx, issue, 'analysis');
+
+      expect(await taskSetType(h.ctx, issue, 'feature')).toMatchObject({ type: 'feature', phase: 'intake' });
+      expect(h.err).toEqual([]);
+    });
+
+    it('changes nothing without a flow block: no type has a commitment point', async () => {
+      const h = setup();
+      const issue = await newTask(h, 'spike');
+      await stageStart(h.ctx, issue, 'exploration');
+      await stageStart(h.ctx, issue, 'delivery');
+
+      expect(await taskSetType(h.ctx, issue, 'feature')).toMatchObject({ type: 'feature', phase: 'delivery' });
+      expect((await stateOf(h.tracker, issue)).phase).toBe('delivery');
+      expect(h.err).toEqual([]);
+    });
+
+    it('leaves a task that was pulled where it is', async () => {
+      const h = setup(flowCfg);
+      seedAt(h, 5, 'spike', {
+        phase: 'delivery',
+        status: 'in_progress',
+        waitingOn: 'agent',
+        pulledAt: BEFORE,
+      });
+
+      expect(await taskSetType(h.ctx, 5, 'feature')).toMatchObject({ type: 'feature', phase: 'delivery' });
+      expect((await stateOf(h.tracker, 5)).phase).toBe('delivery');
+      expect(h.err).toEqual([]);
+    });
+
+    it('leaves a task whose old type has a commitment point where it is: its work began before flow was turned on', async () => {
+      const h = setup(flowCfg);
+      seedAt(h, 5, 'feature', { phase: 'implementation', status: 'in_progress', waitingOn: 'agent' });
+
+      expect(await taskSetType(h.ctx, 5, 'bugfix')).toMatchObject({ type: 'bugfix', phase: 'implementation' });
+      expect((await stateOf(h.tracker, 5)).phase).toBe('implementation');
+      expect(h.err).toEqual([]);
+    });
   });
 
   describe('a change that weakens how the task ends', () => {
