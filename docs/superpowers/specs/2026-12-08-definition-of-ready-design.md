@@ -137,3 +137,9 @@ The state schema stays `1`, because the field is optional. An older `sdlc` reads
 - How the block is found in the markdown (a small fence scanner is enough; no markdown library).
 - Whether `ready.ts` also exports a helper for step 3 to match paths against `touch`. That is not needed now, so YAGNI.
 - Test layout, following the existing files (`tests/core/`, `tests/commands/`).
+
+## Corrections during implementation (2026-12-08)
+
+- `flow.ready.max_touch` has a maximum of 50. A full record is then about 32,000 characters, and about 62,000 in the worst case of characters JSON must escape, which stays under GitHub's 65,536-character limit for the one state comment (Task 2 review).
+- A bare `sdlc task pull` that finds only Ready tasks without a block says `No Ready task has a checked plan: publish its plan again (see sdlc status).`. `--json` then adds `uncheckedReady` (Task 3 review).
+- Every hint that told the agent to pull a Ready task now says to publish the plan again when the block is missing. This covers the edit guard, the approval and prompt-hook hint, the session-start hint and the `phase_started` refusal (Task 4 review).

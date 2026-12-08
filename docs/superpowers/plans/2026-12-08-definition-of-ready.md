@@ -253,3 +253,10 @@ These settle what the spec leaves open. All of them are mine.
 - [ ] **Step 2: Regenerate the goldens.** Run `UPDATE_GOLDEN=1 npx vitest run tests/render`, then `git status --short tests/golden`. Expected: only paths under `tests/golden/instructions/flow/` changed.
 - [ ] **Step 3: Run the quality gate.** Run `npm run typecheck && npm test && npm run build`. Expected: all exit 0.
 - [ ] **Step 4: Commit.** `docs: the Ready block in the instructions, skill, guide and changelog (#42)`
+
+## Corrections (during execution, 2026-12-08)
+
+- **Task order:** the `stagePublish` wiring and its tests moved from Task 3 into Task 2. Once the state machine requires the record, Task 2 could not end green without it.
+- **Task 1:** the fence scanner follows CommonMark for the closing fence too (indent of at most 3 spaces), and a backtick fence whose info string contains a backtick is not a fence. A drive-letter path (`C:/x`) is refused as absolute. YAML uses `parseDocument`: every error and warning becomes a problem, nothing is written to stderr, and an unresolved alias gets the hint `(quote an entry that starts with *)`.
+- **Task 3:** `flow.ready.max_touch` has a maximum of 50. `carriesReady(type, phase)` is the one predicate for "this publish carries a Ready record".
+- **Task 4:** the bare-pull message for unchecked Ready tasks and `uncheckedReady` in `--json`. `lacksReadyBlock(state, type)` and `noReadyBlockHint(issue)` live in `src/core/stateMachine.ts`. The approval, session-start and `phase_started` hints use them.
