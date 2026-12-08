@@ -136,7 +136,7 @@ A pull is refused, with nothing written, while a column that has a limit is full
 - `#41 stays pulled although another pull took the last In progress slot (3 of 3): its state changed after the pull, so it was not put back to Ready. In progress is over its limit; tell the owner.` Someone else changed the task after you pulled it, and putting it back to Ready would have deleted that change, so the pull stands. Stop, tell the owner, and do not pull again.
 - `warning: #41 is pulled, but the board was not updated (...); run "sdlc reconcile"`. The pull stands. Run `sdlc reconcile`, and do not pull again.
 
-Edits are refused for a task that waits in Backlog or Ready, and for a task whose plan is approved and that was not pulled, whatever its status (the rule `task-not-started`). The message names the next command: `sdlc stage start` for Backlog, `sdlc task pull` for the others. In enforce mode the edit is blocked; in observe mode you are warned and a gap is recorded. A `task checkpoint` on a task in Backlog or Ready is refused when `--status` or `--waiting-on` is given; its steps (`--current`, `--next`) and `--agent` are accepted.
+Edits are refused for a task that waits in Backlog or Ready, and for a task whose plan is approved and that was not pulled, whatever its status (the rule `task-not-started`). The message names the next command: `sdlc stage start` for Backlog, `sdlc task pull` for the others, or `sdlc stage publish <issue> planning` when the plan has no checked Ready block. In enforce mode the edit is blocked; in observe mode you are warned and a gap is recorded. A `task checkpoint` on a task in Backlog or Ready is refused when `--status` or `--waiting-on` is given; its steps (`--current`, `--next`) and `--agent` are accepted.
 
 `task pull` is never queued for `sdlc sync`: when GitHub is unreachable it fails, so run it again when GitHub is back.
 
@@ -146,16 +146,15 @@ The plan of a type that has a `planning` phase carries exactly one fenced block 
 
 ```sdlc-ready
 acceptance:
-  - a plan without the block is refused when it is published
-  - the block is stored with the plan revision
+  - multiply(a, b) returns the product of two numbers
+  - the function is exported from the package
 touch:
-  - src/core/ready.ts
-  - src/commands/stage.ts
-  - tests/core/**
-tests: [unit, integration]
+  - src/multiply.ts
+  - tests/multiply.test.ts
+tests: [unit]
 targets: [web]
 risk: low
-size: M
+size: S
 ```
 
 All six fields are required. Unknown keys are refused, strings are trimmed and a value of another type is refused, never coerced.
@@ -166,10 +165,10 @@ All six fields are required. Unknown keys are refused, strings are trimmed and a
 | `touch` | 1 or more repository-relative paths or globs, at most `flow.ready.max_touch` (default 20, at most 50), each at most 300 characters, no duplicates. Not empty, not absolute, no `..` segment, no backslash, no leading `./` |
 | `tests` | 1 or more of `unit`, `integration`, `e2e`, no duplicates |
 | `targets` | names of targets in `sdlc.config.yaml`, no duplicates. Empty only for a type that needs no target, such as `tooling` |
-| `risk` | `low`, `medium` or `high` |
-| `size` | `S` or `M`; `L` is refused, split the task |
+| `risk` | `low`, `medium` or `high`, matched exactly, case included |
+| `size` | `S` or `M`, matched exactly, case included; `L` is refused, split the task |
 
-No block, more than one block, YAML that does not parse, or a field that breaks a rule refuses the publish. The error lists every problem at once, says that nothing was posted, and leaves the task as it was:
+No block, more than one block, YAML that does not parse, or a field that breaks a rule refuses the publish. The error lists every problem it finds in the fields, says that nothing was posted, and leaves the task as it was:
 
 ```
 #41: the plan's sdlc-ready block is not valid; nothing was posted:
@@ -180,7 +179,7 @@ Split the task: file the rest with "sdlc task new --backlog" and narrow this pla
 
 The last line comes with size `L` or too many `touch` entries. File the rest of the work with `sdlc task new --backlog`, narrow the plan, and publish it again. With no block at all the one problem is `no sdlc-ready block found: add one fenced block with the info string "sdlc-ready" to the plan`.
 
-A plan approved before `flow` was turned on has no block, so its task is Ready without a commitment. `sdlc status` ends its line with `plan not checked: publish it again` (a task with a checked block ends with `size M, risk low`), a bare `task pull` passes over it and a pull by name is refused. Publish the plan again with a block and wait for the owner's approval.
+A plan approved before the block existed, or approved before `flow` was turned on, has no block. If its task is Ready, `sdlc status` ends its line with `plan not checked: publish it again` (a task with a checked block ends with `size M, risk low`), and a bare `task pull` passes over it. In every case a pull by name is refused. Publish the plan again with a block and wait for the owner's approval.
 
 ## 4. Evidence before review
 

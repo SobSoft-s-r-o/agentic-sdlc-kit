@@ -96,13 +96,13 @@ All six fields are required:
 | `touch` | 1 or more repository-relative paths or globs, at most [`flow.ready.max_touch`](configuration.md#flow) (default 20), each at most 300 characters, no duplicates. Not absolute, no `..` segment, no backslash, no leading `./` |
 | `tests` | 1 or more of `unit`, `integration`, `e2e`, no duplicates |
 | `targets` | names of targets in `sdlc.config.yaml`. Empty only for a task type that needs no target, such as `tooling` |
-| `risk` | `low`, `medium` or `high` |
-| `size` | `S` or `M`. `L` is refused |
+| `risk` | `low`, `medium` or `high`, matched exactly, case included |
+| `size` | `S` or `M`, matched exactly, case included. `L` is refused |
 
-The check sits at the publish, before you are asked. `sdlc stage publish 3 planning` reads the block first and refuses a plan with no block, more than one block, YAML that does not parse, or a field that breaks a rule. It lists every problem at once, says that nothing was posted, and leaves the task as it was, so you are never asked to approve a plan that failed the check. For a plan that is too big it reads:
+The check sits at the publish, before you are asked. `sdlc stage publish 3 planning` reads the block first and refuses a plan with no block, more than one block, YAML that does not parse, or a field that breaks a rule. It lists every problem it finds in the fields, says that nothing was posted, and leaves the task as it was, so you are never asked to approve a plan that failed the check. For a plan that is too big it reads:
 
 ```text
-#7: the plan's sdlc-ready block is not valid; nothing was posted:
+#3: the plan's sdlc-ready block is not valid; nothing was posted:
   - touch has 25 entries, more than flow.ready.max_touch (20)
   - size: L is too large for one task
 Split the task: file the rest with "sdlc task new --backlog" and narrow this plan.
