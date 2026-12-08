@@ -127,7 +127,7 @@ sdlc task pull [<issue>] [--agent <name>]
 - `task set-type` to another type also drops the plan's checked block from a task that was not pulled, with `warning: #41's Ready block was checked against "feature": publish its plan again`; a pulled task keeps it. A reopened task loses its block with its approvals. In both cases publish the plan again.
 - A new revision of the plan (`stage publish <issue> planning`) voids its approval, so the task leaves Ready: it is Paused, waiting on the owner's approval, when it is published with `--needs-approval`, else In progress. The owner approves again.
 
-A pull is refused, with nothing written, while a column that has a limit is full, and for a task whose plan has no checked Ready block. Never start implementation another way: not with `stage start`, not with `review handoff`. Both are refused for a task that is at `planning` or earlier and was not pulled. What each message means:
+A pull is refused, with nothing written, while a column that has a limit is full, and for a task whose plan has no checked Ready block. Never start implementation another way: not with `stage start`, not with `review handoff`. Both are refused for a task that is at `planning` or earlier and was not pulled. When its approved plan has no checked Ready block, the refusal says to publish the plan again instead of naming the pull. What each message means:
 
 - `#41 has no checked Ready block in its plan: publish the plan again (sdlc stage publish 41 planning --file <f> --needs-approval) and get the owner's approval`. A pull by name of a task whose plan has no checked block, such as one approved before `flow` was turned on. Publish the plan again with a block, wait for the owner's approval, then pull.
 - `Not pulled: In progress is full (3 of 3): #30, #33, #35.` A column is full: In progress, In review or Awaiting deployment, each with its count, its limit and its tasks. Stop and tell the owner which column is full.
@@ -142,7 +142,7 @@ Edits are refused for a task that waits in Backlog or Ready, and for a task whos
 
 ### The Ready block of a plan
 
-The plan of a type that has a `planning` phase carries exactly one fenced block with the info string `sdlc-ready`. Its content is YAML. Every publish of `planning` is checked, with or without `--needs-approval`, before anything is posted. The checked block is stored with the plan revision, and the owner sees it in the posted comment. Only a top-level fence counts: a block quoted inside a longer fence does not.
+The plan of a type that has a `planning` phase carries exactly one fenced block with the info string `sdlc-ready`. Its content is YAML. Every publish of `planning` is checked, with or without `--needs-approval`, before anything is posted. The checked block is stored with the plan revision, and the posted comment ends with a `#### Checked Ready block` section: the stored record as YAML, rendered by `sdlc`, so the owner sees exactly what was checked. Only a top-level fence counts: a block quoted inside a longer fence does not.
 
 ```sdlc-ready
 acceptance:
@@ -157,12 +157,12 @@ risk: low
 size: S
 ```
 
-All six fields are required. Unknown keys are refused, strings are trimmed and a value of another type is refused, never coerced.
+All six fields are required. Unknown keys are refused, strings are trimmed and a value of another type is refused, never coerced. No string may contain a control character (line breaks and tabs included), a format character (zero-width characters, bidi marks), U+2028, U+2029 or a lone surrogate. The block may have at most 16,384 characters and 300 lines, and the checked record at most 16,000 characters as JSON; a longer one asks for a split.
 
 | Field | Rule |
 |---|---|
 | `acceptance` | 1 to 30 non-empty strings, each at most 500 characters |
-| `touch` | 1 or more repository-relative paths or globs, at most `flow.ready.max_touch` (default 20, at most 50), each at most 300 characters, no duplicates. Not empty, not absolute, no `..` segment, no backslash, no leading `./` |
+| `touch` | 1 or more repository-relative paths or globs, at most `flow.ready.max_touch` (default 20, at most 50), each at most 300 characters, no duplicates. Not empty, not absolute, no `..`, `.` or empty segment, no backslash, no leading `./`, no `:` in the first segment, no trailing `.` or space, at most two `**` segments. A glob uses only `*`, `?` and whole-segment `**`: no `!`, braces, brackets or trailing `/`. Not an entry that matches every file, such as `*`, `**`, `**/*` or `.` |
 | `tests` | 1 or more of `unit`, `integration`, `e2e`, no duplicates |
 | `targets` | names of targets in `sdlc.config.yaml`, no duplicates. Empty only for a type that needs no target, such as `tooling` |
 | `risk` | `low`, `medium` or `high`, matched exactly, case included |
@@ -172,12 +172,13 @@ No block, more than one block, YAML that does not parse, or a field that breaks 
 
 ```
 #41: the plan's sdlc-ready block is not valid; nothing was posted:
+  - touch[2]: "**" matches every file; name a directory or file
   - touch has 25 entries, more than flow.ready.max_touch (20)
   - size: L is too large for one task
 Split the task: file the rest with "sdlc task new --backlog" and narrow this plan.
 ```
 
-The last line comes with size `L` or too many `touch` entries. File the rest of the work with `sdlc task new --backlog`, narrow the plan, and publish it again. With no block at all the one problem is `no sdlc-ready block found: add one fenced block with the info string "sdlc-ready" to the plan`.
+A problem quotes a value on one line, cut to 80 characters, and at most 20 problems are listed, then `… and <n> more`. The last line comes with size `L`, too many `touch` entries, or a block or record that is too long. File the rest of the work with `sdlc task new --backlog`, narrow the plan, and publish it again. With no block at all the one problem is `no sdlc-ready block found: add one fenced block with the info string "sdlc-ready" to the plan`.
 
 A plan approved before the block existed, or approved before `flow` was turned on, has no block. If its task is Ready, `sdlc status` ends its line with `plan not checked: publish it again` (a task with a checked block ends with `size M, risk low`), and a bare `task pull` passes over it. In every case a pull by name is refused. Publish the plan again with a block and wait for the owner's approval.
 
