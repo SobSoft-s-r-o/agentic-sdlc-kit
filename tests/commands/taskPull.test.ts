@@ -18,7 +18,7 @@ import { FakeTracker } from '../support/fakeTracker.js';
 
 const cfg = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
 /** The opt-in Kanban flow, with the given work-in-progress limits (none by default). */
-const flowCfg = (wip: FlowConfig['wip'] = {}): Config => ({ ...cfg, flow: { wip } });
+const flowCfg = (wip: FlowConfig['wip'] = {}): Config => ({ ...cfg, flow: { wip, ready: { maxTouch: 20 } } });
 /** The command clock runs from 2026-06-01; the tracker's own clock sits before it. */
 const BEFORE = '2026-05-01T00:00:00.000Z';
 const EARLIER = '2026-05-31T00:00:00.000Z';

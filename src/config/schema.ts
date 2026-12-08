@@ -3,6 +3,7 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { changedInHereDocument, changedInQuotes } from '../core/gate.js';
 import { compileGlob, GlobError } from '../core/glob.js';
+import { DEFAULT_MAX_TOUCH } from '../core/ready.js';
 import { buildTypeRegistry, ConfigError } from '../core/taskTypes.js';
 import type {
   EndsOn,
@@ -158,9 +159,10 @@ const wipLimit = z.number().int().min(1).optional();
 
 const RawFlowSchema = z.strictObject({
   wip: z.strictObject({ in_progress: wipLimit, in_review: wipLimit, awaiting_deployment: wipLimit }).prefault({}),
+  ready: z.strictObject({ max_touch: z.number().int().positive().optional() }).optional(),
 });
 
-/** Only the limits that are set are kept, so a limit that is missing stays missing. */
+/** Only the limits that are set are kept, so a limit that is missing stays missing; `ready.maxTouch` always has a value. */
 function toFlowConfig(raw: z.output<typeof RawFlowSchema>): FlowConfig {
   const { in_progress, in_review, awaiting_deployment } = raw.wip;
   return {
@@ -169,6 +171,7 @@ function toFlowConfig(raw: z.output<typeof RawFlowSchema>): FlowConfig {
       ...(in_review !== undefined && { inReview: in_review }),
       ...(awaiting_deployment !== undefined && { awaitingDeployment: awaiting_deployment }),
     },
+    ready: { maxTouch: raw.ready?.max_touch ?? DEFAULT_MAX_TOUCH },
   };
 }
 

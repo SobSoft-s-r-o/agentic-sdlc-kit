@@ -93,7 +93,7 @@ describe('sessionContext', () => {
   });
 
   describe('a Ready task', () => {
-    const flow = cfg('enforce', { flow: { wip: {} } });
+    const flow = cfg('enforce', { flow: { wip: {}, ready: { maxTouch: 20 } } });
     const ready = task({ state: { ...state, status: 'ready', waitingOn: 'none' } });
     const hint = '#5 is Ready: pull it with `sdlc task pull 5`.';
 

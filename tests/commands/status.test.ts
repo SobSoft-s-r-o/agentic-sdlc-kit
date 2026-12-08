@@ -436,7 +436,7 @@ describe('describeStatus: the backlog, the Ready queue and the limits', () => {
   });
 
   describe('of a real report', () => {
-    const flow: Config = { ...cfg, flow: { wip: { inProgress: 2, inReview: 5 } } };
+    const flow: Config = { ...cfg, flow: { wip: { inProgress: 2, inReview: 5 }, ready: { maxTouch: 20 } } };
 
     it('prints the queue in pull order and the limits, and carries wip in the JSON', async () => {
       const h = setup(flow);

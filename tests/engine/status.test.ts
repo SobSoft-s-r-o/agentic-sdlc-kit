@@ -92,7 +92,7 @@ describe('statusReport', () => {
   });
 
   describe('with the flow config', () => {
-    const limited: Config = { ...cfg, flow: { wip: { inProgress: 2, inReview: 3 } } };
+    const limited: Config = { ...cfg, flow: { wip: { inProgress: 2, inReview: 3 }, ready: { maxTouch: 20 } } };
     /** A task whose plan was approved `approvedAgo` days ago: Ready, waiting on no one. */
     const ready = (issue: number, approvedAgo: number, type = 'feature'): TaskState =>
       task(issue, type, {
@@ -151,7 +151,7 @@ describe('statusReport', () => {
     });
 
     it('has no wip key when flow sets no limit, though the Ready group is still in pull order', async () => {
-      const h = setup({ ...cfg, flow: { wip: {} } });
+      const h = setup({ ...cfg, flow: { wip: {}, ready: { maxTouch: 20 } } });
       h.tracker.seedTask(ready(41, 3));
       h.tracker.seedTask(ready(42, 10));
 

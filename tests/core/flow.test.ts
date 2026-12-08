@@ -163,7 +163,7 @@ describe('holdsSlot', () => {
 
 describe('wipCounts', () => {
   it('gives the three columns in order with their limits and tasks, issues ascending', () => {
-    const flow: FlowConfig = { wip: { inProgress: 3 } };
+    const flow: FlowConfig = { wip: { inProgress: 3 }, ready: { maxTouch: 20 } };
     const inReview = { ...pulled(12, 10), status: 'in_review' as const, phase: 'review' as const };
     const tasks = [item(pulled(33, 11)), item(inReview), item(pulled(30, 10))];
 
@@ -182,6 +182,7 @@ describe('wipCounts', () => {
 
     const counts = wipCounts([item(reviewed), item(waiting), item(unknown)], types(analysis, typeDef('feature')), {
       wip: { inReview: 2, awaitingDeployment: 1 },
+      ready: { maxTouch: 20 },
     });
 
     expect(counts).toEqual([
@@ -196,14 +197,14 @@ describe('wipCounts', () => {
     const moved = { ...pulled(8, 10), type: 'analysis', phase: 'intake' as const };
     const started = { ...inFlight(9), type: 'analysis', phase: 'analysis' as const };
 
-    const counts = wipCounts([item(started), item(moved)], types(analysis, typeDef('feature')), { wip: { inProgress: 1 } });
+    const counts = wipCounts([item(started), item(moved)], types(analysis, typeDef('feature')), { wip: { inProgress: 1 }, ready: { maxTouch: 20 } });
 
     expect(counts[0]).toEqual({ column: 'inProgress', count: 1, limit: 1, issues: [8] });
   });
 
   it('leaves a task of an unknown type out of In progress, and a Ready or backlog task', () => {
     const lost = { ...pulled(8, 10), type: 'gone' };
-    const counts = wipCounts([item(lost), item(ready(9, 5))], ALL, { wip: {} });
+    const counts = wipCounts([item(lost), item(ready(9, 5))], ALL, { wip: {}, ready: { maxTouch: 20 } });
     expect(counts.map(c => [c.column, c.count])).toEqual([
       ['inProgress', 0],
       ['inReview', 0],

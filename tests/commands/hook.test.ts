@@ -1491,7 +1491,7 @@ describe('runHook prompt: owner approvals', () => {
   it('tells the agent to pull the task the approval made Ready, on a config with flow', async () => {
     tracker.seedTask(publishedPlan());
 
-    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE), cfg: { ...enforce, flow: { wip: {} } } });
+    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE), cfg: { ...enforce, flow: { wip: {}, ready: { maxTouch: 20 } } } });
 
     expect(result.stderr).toEqual([]);
     expect(contextLines(result.stdout)).toEqual([
@@ -1503,7 +1503,7 @@ describe('runHook prompt: owner approvals', () => {
   it('adds no hint when the approval does not make the task Ready, on a config with flow', async () => {
     tracker.seedTask(publishedStage('brainstorming'));
 
-    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE), cfg: { ...enforce, flow: { wip: {} } } });
+    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE), cfg: { ...enforce, flow: { wip: {}, ready: { maxTouch: 20 } } } });
 
     expect(contextLines(result.stdout)).toEqual(["sdlc: recorded the owner's approve for #5 (brainstorming) from this prompt."]);
   });

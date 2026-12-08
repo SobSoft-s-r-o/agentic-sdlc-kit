@@ -39,7 +39,7 @@ import { FakeTracker } from '../support/fakeTracker.js';
 const cfg = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
 const enforceCfg: Config = { ...cfg, mode: 'enforce' };
 /** The opt-in Kanban flow, with no limits: filing to the backlog needs the block. */
-const flowCfg: Config = { ...cfg, flow: { wip: {} } };
+const flowCfg: Config = { ...cfg, flow: { wip: {}, ready: { maxTouch: 20 } } };
 const OWNER = 'shop-owner';
 /** The command clock runs from 2026-06-01; owner comments are placed clearly before or after it. */
 const BEFORE = '2026-05-01T00:00:00.000Z';

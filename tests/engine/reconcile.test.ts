@@ -1441,7 +1441,7 @@ describe('the sdlc:partial label on PRs', () => {
 
 describe('the sdlc:backlog label on the issue of a task', () => {
   const BACKLOG = 'sdlc:backlog';
-  const flowCfg: Config = { ...cfg, flow: { wip: {} } };
+  const flowCfg: Config = { ...cfg, flow: { wip: {}, ready: { maxTouch: 20 } } };
   const LABELS = ['sdlc:task', 'type:feature'];
 
   /** Task 1 filed in the backlog, its issue carrying `labels`. */
