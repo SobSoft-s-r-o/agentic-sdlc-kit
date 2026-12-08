@@ -722,7 +722,7 @@ describe('stagePublish', () => {
     const SPLIT = 'Split the task: file the rest with "sdlc task new --backlog" and narrow this plan.';
     const withMaxTouch = (maxTouch: number): Config => ({ ...flowCfg, flow: { wip: {}, ready: { maxTouch } } });
 
-    /** What publishing `markdown` as the plan of a task of `type` throws; the state and the comments must be as before. */
+    /** What publishing `markdown` as the plan of task `issue` throws; the state and the comments must be as before. */
     async function refusedPlan(h: Harness, issue: number, markdown: string): Promise<Error> {
       const before = await stateOf(h.tracker, issue);
       const writes = h.tracker.writes;
@@ -1044,17 +1044,19 @@ describe('taskSetType', () => {
     expect(h.tracker.fields.get(issue)).toMatchObject({ type: 'Tooling', status: 'In progress', waitingOn: 'Agent' });
   });
 
-  it('keeps a Ready task waiting for the pull after its type changes: no edits until it is pulled by name', async () => {
+  it('keeps the plan approval after its type changes but not the block: no edits, and no pull until the plan is published again', async () => {
     const h = setup(flowCfg);
     const issue = await newTask(h, 'feature');
     await stageStart(h.ctx, issue, 'planning');
     await stagePublish(h.ctx, issue, 'planning', { file: await summaryFile(READY_PLAN), needsApproval: true });
     await approve(h.ctx, issue, { action: 'approve', unverified: true });
+    expect((await stateOf(h.tracker, issue)).stages.planning?.ready).toEqual(READY);
 
     const changed = await taskSetType(h.ctx, issue, 'bugfix');
 
     expect(changed).toMatchObject({ type: 'bugfix', status: 'in_progress', phase: 'planning' });
     expect(changed.stages.planning?.approval).toBeDefined();
+    expect(changed.stages.planning?.ready).toBeUndefined();
     expect(changed.pulledAt).toBeUndefined();
     const bugfix = typeRegistry(flowCfg).get('bugfix')!;
     expect(editsAllowed(await stateOf(h.tracker, issue), bugfix)).toEqual({
@@ -1063,12 +1065,130 @@ describe('taskSetType', () => {
       text: `#${issue} has an approved plan and has not been pulled; pull it with \`sdlc task pull ${issue}\` before changing files for it`,
     });
 
+    // The approval alone is no commitment: the plan has to be published again, which checks its block.
+    const writes = h.tracker.writes;
+    await expect(taskPull(h.ctx, { issue })).rejects.toThrow(
+      `#${issue} has no checked Ready block in its plan: publish the plan again (sdlc stage publish ${issue} planning --file <f> --needs-approval) and get the owner's approval`,
+    );
+    expect(h.tracker.writes).toBe(writes);
+
+    await stagePublish(h.ctx, issue, 'planning', { file: await summaryFile(READY_PLAN), needsApproval: true });
+    await approve(h.ctx, issue, { action: 'approve', unverified: true });
     expect(await taskPull(h.ctx, { issue })).toMatchObject({ pulled: issue });
 
     const pulled = await stateOf(h.tracker, issue);
     expect(pulled).toMatchObject({ type: 'bugfix', status: 'in_progress', phase: 'implementation' });
     expect(pulled.pulledAt).toBeDefined();
+    expect(pulled.stages.planning?.ready).toEqual(READY);
     expect(editsAllowed(pulled, bugfix)).toEqual({ allowed: true });
+  });
+
+  describe('the Ready block of the plan when the type changes (Decision 9)', () => {
+    const blockWarning = (issue: number, from: string): string =>
+      `warning: #${issue}'s Ready block was checked against "${from}": publish its plan again`;
+
+    /** A feature task whose plan, with its block, is published, and approved when `approved`. */
+    async function plannedFeature(h: Harness, approved: boolean): Promise<number> {
+      const issue = await newTask(h, 'feature');
+      await stageStart(h.ctx, issue, 'planning');
+      await stagePublish(h.ctx, issue, 'planning', { file: await summaryFile(READY_PLAN), needsApproval: true });
+      if (approved) await approve(h.ctx, issue, { action: 'approve', unverified: true });
+      expect((await stateOf(h.tracker, issue)).stages.planning?.ready).toEqual(READY);
+      return issue;
+    }
+
+    it('drops the block of a Ready task that was not pulled, from the result and from the stored state, and warns', async () => {
+      const h = setup(flowCfg);
+      const issue = await plannedFeature(h, true);
+
+      const state = await taskSetType(h.ctx, issue, 'bugfix');
+
+      expect(state.stages.planning?.ready).toBeUndefined();
+      expect((await stateOf(h.tracker, issue)).stages.planning).not.toHaveProperty('ready');
+      expect(h.err).toEqual([blockWarning(issue, 'feature')]);
+    });
+
+    it('drops the block of a task that waits for the owner to approve its plan, and warns', async () => {
+      const h = setup(flowCfg);
+      const issue = await plannedFeature(h, false);
+
+      const state = await taskSetType(h.ctx, issue, 'bugfix');
+
+      expect(state).toMatchObject({ type: 'bugfix', status: 'paused', waitingOn: 'owner' });
+      expect(state.stages.planning).toMatchObject({ revision: 1 });
+      expect(state.stages.planning?.ready).toBeUndefined();
+      expect(h.err).toEqual([blockWarning(issue, 'feature')]);
+    });
+
+    it('drops the block when the new type has no commitment point, too', async () => {
+      const h = setup(flowCfg);
+      const issue = await plannedFeature(h, true);
+
+      const state = await taskSetType(h.ctx, issue, 'analysis');
+
+      expect(state.stages.planning?.ready).toBeUndefined();
+      expect(h.err).toContain(blockWarning(issue, 'feature'));
+    });
+
+    it('does not change the stages of the state it was given', async () => {
+      const h = setup(flowCfg);
+      const issue = await plannedFeature(h, true);
+      const before = (await h.tracker.getTask(issue)).state;
+      const snapshot = structuredClone(before);
+
+      await taskSetType(h.ctx, issue, 'bugfix');
+
+      expect(before).toEqual(snapshot);
+    });
+
+    it('keeps the block of a task that was pulled, and says nothing', async () => {
+      const h = setup(flowCfg);
+      const issue = await plannedFeature(h, true);
+      await taskPull(h.ctx, { issue });
+
+      const state = await taskSetType(h.ctx, issue, 'bugfix');
+
+      expect(state).toMatchObject({ type: 'bugfix', phase: 'implementation' });
+      expect(state.pulledAt).toBeDefined();
+      expect(state.stages.planning?.ready).toEqual(READY);
+      expect((await stateOf(h.tracker, issue)).stages.planning?.ready).toEqual(READY);
+      expect(h.err).toEqual([]);
+    });
+
+    it('keeps the block when the type is not changed, and says nothing', async () => {
+      const h = setup(flowCfg);
+      const issue = await plannedFeature(h, true);
+
+      const state = await taskSetType(h.ctx, issue, 'feature');
+
+      expect(state).toMatchObject({ type: 'feature', status: 'ready' });
+      expect(state.stages.planning?.ready).toEqual(READY);
+      expect((await stateOf(h.tracker, issue)).stages.planning?.ready).toEqual(READY);
+      expect(h.err).toEqual([]);
+    });
+
+    it('says nothing when the task has no block to drop', async () => {
+      const h = setup(flowCfg);
+      const issue = await newTask(h, 'feature');
+      await stageStart(h.ctx, issue, 'brainstorming');
+
+      await taskSetType(h.ctx, issue, 'bugfix');
+
+      expect(h.err).toEqual([]);
+    });
+
+    it('says nothing without flow, where no plan has a block', async () => {
+      const h = setup();
+      const issue = await newTask(h, 'feature');
+      await stageStart(h.ctx, issue, 'planning');
+      await stagePublish(h.ctx, issue, 'planning', { file: await summaryFile(), needsApproval: true });
+
+      const state = await taskSetType(h.ctx, issue, 'bugfix');
+
+      expect(state.stages.planning).toBeDefined();
+      expect(state.stages.planning).not.toHaveProperty('ready');
+      expect(h.err).toEqual([]);
+    });
   });
 
   it('leaves a task in the backlog in the backlog, with its label', async () => {

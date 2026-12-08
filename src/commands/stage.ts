@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import type { Command } from 'commander';
 import { checkReadyBlock } from '../core/ready.js';
 import { renderStageSummary } from '../core/summary.js';
-import { applyEvent } from '../core/stateMachine.js';
+import { applyEvent, carriesReady } from '../core/stateMachine.js';
 import type { Phase, ReadyRecord, TaskEvent, TaskState, TaskTypeDef } from '../core/types.js';
 import type { PostedComment } from '../tracker/types.js';
 import {
@@ -45,7 +45,7 @@ function checkedReady(
   markdown: string,
 ): ReadyRecord | undefined {
   const { flow } = ctx.cfg;
-  if (flow === undefined || phase !== 'planning' || type.commitment !== true) return undefined;
+  if (flow === undefined || !carriesReady(type, phase)) return undefined;
   const check = checkReadyBlock(markdown, {
     targets: ctx.cfg.targets.map(target => target.name),
     targetsRequired: type.targetsRequired,

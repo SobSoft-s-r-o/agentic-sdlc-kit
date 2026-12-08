@@ -13,6 +13,7 @@ import { statusReport, type StatusReport, type TaskSummary } from '../../src/eng
 import { GAPS_FILE, OUTBOX_FILE } from '../../src/hooks/localLog.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 import { createTestRepo } from '../support/gitRepo.js';
+import { READY } from '../support/ready.js';
 
 const cfg = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
 const types = typeRegistry(cfg);
@@ -446,7 +447,9 @@ describe('describeStatus: the backlog, the Ready queue and the limits', () => {
           status: 'ready',
           phase: 'planning',
           waitingOn: 'none',
-          stages: { planning: { revision: 1, publishedAt: ago(approvedAgo + 1), approval: approval(ago(approvedAgo)) } },
+          stages: {
+            planning: { revision: 1, publishedAt: ago(approvedAgo + 1), approval: approval(ago(approvedAgo)), ready: READY },
+          },
         });
       h.tracker.seedTask(ready(21, 2), { title: 'Newer plan' });
       h.tracker.seedTask(ready(22, 9), { title: 'Older plan' });

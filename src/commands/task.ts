@@ -136,6 +136,9 @@ const weakensEnd = (from: EndsOn, to: EndsOn): boolean =>
  * to the new type's first phase, In progress, waiting on the agent, with a warning. Not touched: a
  * pulled task, and one that was already past the commitment point in its old type (work begun
  * before `flow` was turned on). An old type that is unknown counts as having none.
+ * The plan's checked Ready block belongs to the type it was checked against (its size, risk and
+ * targets follow the type's rules): a task that was not pulled loses it when its type changes, with
+ * a warning, and its plan must be published again before it can be pulled. A pulled task keeps it.
  * A change that weakens how the task ends (`weakensEnd`) needs, in enforce mode, an owner's
  * `/approve type <new-id>` comment newer than the task's last change and not recorded before;
  * observe mode allows it without one, with a warning. The approval used (or `unverified`) is
@@ -196,6 +199,14 @@ export async function taskSetType(
   if (state.status === 'ready' && state.type !== type.id) {
     next.status = 'in_progress';
     next.waitingOn = 'agent';
+  }
+  // The block was checked against the old type's rules. A task that was not pulled has to publish its plan again, so
+  // the block goes; a pulled task is past the commitment and keeps it. The stage is copied, as `state` is not ours to change.
+  const planning = state.stages.planning;
+  if (state.type !== type.id && state.pulledAt === undefined && planning?.ready !== undefined) {
+    const { ready: _checked, ...unchecked } = planning;
+    next.stages = { ...state.stages, planning: unchecked };
+    ctx.err?.(`warning: #${issue}'s Ready block was checked against "${state.type}": publish its plan again`);
   }
   // A type change cannot carry a task past the commitment point without a plan approval and the pull: it starts over.
   // Only work that was already past the commitment point in its old type (begun before `flow`) is left alone.
@@ -299,10 +310,13 @@ const PULL_NEEDS_FLOW = 'task pull needs a "flow" block in sdlc.config.yaml';
 export type PullResult = { pulled: number; state: TaskState } | { pulled: null };
 
 /**
- * Moves a Ready task into implementation: the commitment point. The task is the named issue, which
- * must be Ready (or a task whose plan was approved before `flow` was configured), else the Ready
- * task whose plan was approved first; `{ pulled: null }` when none is. Refused, with nothing written,
- * while a column that has a work-in-progress limit has reached it. Needs a `flow` block.
+ * Moves a Ready task into implementation: the commitment point. The task is the named issue, else
+ * the Ready task whose plan was approved first and carries a checked Ready block; `{ pulled: null }`
+ * when none does. A task needs that block to be pulled, named or not: a plan approved before `flow`
+ * was configured has none, so it must be published again, which checks its block, and approved again.
+ * A Ready task without a block is never chosen when no issue is named, and a named pull of it is
+ * refused. Refused, with nothing written, while a column that has a work-in-progress limit has
+ * reached it. Needs a `flow` block.
  *
  * One scan of the open tasks decides. Two agents can pull at the same moment and both see a free
  * slot, so with an In progress limit the tasks are read once more after the write: when more tasks

@@ -157,9 +157,16 @@ function toQualityConfig(raw: z.output<typeof RawQualitySchema>): QualityConfig 
 /** A work-in-progress limit: a whole number of at least 1; leaving it out means no limit. */
 const wipLimit = z.number().int().min(1).optional();
 
+/**
+ * The most `max_touch` can be set to. The checked block is stored in the task's state comment, which
+ * GitHub limits to 65,536 characters; a touch list is at most 50 entries of at most 300 characters,
+ * 15,000 in all, which leaves the state comment far below that limit.
+ */
+const MAX_TOUCH_LIMIT = 50;
+
 const RawFlowSchema = z.strictObject({
   wip: z.strictObject({ in_progress: wipLimit, in_review: wipLimit, awaiting_deployment: wipLimit }).prefault({}),
-  ready: z.strictObject({ max_touch: z.number().int().positive().optional() }).optional(),
+  ready: z.strictObject({ max_touch: z.number().int().min(1).max(MAX_TOUCH_LIMIT).optional() }).optional(),
 });
 
 /** Only the limits that are set are kept, so a limit that is missing stays missing; `ready.maxTouch` always has a value. */

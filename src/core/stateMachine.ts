@@ -46,6 +46,15 @@ export function newTask(input: {
 }
 
 /**
+ * Whether the stage `phase` of a task of `type` carries a checked Ready block: the `planning` phase
+ * of a type with a commitment point (which only exists with `flow`). The plan of such a type is
+ * checked when it is published, and the checked record is stored with the revision.
+ */
+export function carriesReady(type: TaskTypeDef, phase: Phase): boolean {
+  return phase === 'planning' && type.commitment === true;
+}
+
+/**
  * True while the task's phase is in the type's list and not after `planning`: the work the
  * commitment point stands in front of. False for a type without `planning`, and for a phase the
  * type does not list (it counts as past the commitment point).
@@ -268,8 +277,9 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
         throw new TransitionError(`phase "${event.phase}" is not part of task type "${type.id}"`);
       }
       // The plan of a type with a commitment point carries the checked Ready block: the stage stores it, and a pull needs it.
-      const storesReady = event.phase === 'planning' && type.commitment === true;
-      if (storesReady && event.ready === undefined) {
+      const { ready } = event;
+      const storesReady = carriesReady(type, event.phase);
+      if (storesReady && ready === undefined) {
         throw new TransitionError(
           `the plan of #${state.issue} needs its checked sdlc-ready block: publish it with "sdlc stage publish ${state.issue} planning", which checks the block`,
         );
@@ -279,7 +289,7 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       next.stages[event.phase] = {
         revision,
         publishedAt: now,
-        ...(storesReady && { ready: structuredClone(event.ready!) }),
+        ...(storesReady && ready !== undefined && { ready: structuredClone(ready) }),
       };
       if (event.needsApproval) {
         next.status = 'paused';

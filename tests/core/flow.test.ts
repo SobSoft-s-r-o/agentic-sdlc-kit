@@ -251,6 +251,16 @@ describe('readyQueue', () => {
     expect(readyQueue(tasks, types(analysis, typeDef('feature'))).map(t => t.issue)).toEqual([53]);
   });
 
+  it('leaves out a Ready task whose approved plan has no checked block, and ranks the checked ones as before (Review Focus 4)', () => {
+    // Approved first, before `flow`: no block, so it is not a commitment and a bare pull must go past it.
+    const unchecked = ready(40, 3);
+    delete unchecked.stages.planning!.ready;
+    expect(unchecked).toMatchObject({ status: 'ready' });
+    const tasks = [item(ready(42, 20)), item(unchecked), item(ready(41, 10))];
+    expect(readyQueue(tasks, ALL).map(t => t.issue)).toEqual([41, 42]);
+    expect(readyQueue([item(unchecked)], ALL)).toEqual([]);
+  });
+
   it('returns the items it was given, not copies, and leaves the input untouched', () => {
     const first = { ...item(ready(2, 20)), title: 'two' };
     const second = { ...item(ready(1, 10)), title: 'one' };

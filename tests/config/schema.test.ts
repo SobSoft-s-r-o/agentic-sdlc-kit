@@ -983,6 +983,12 @@ describe('flow section', () => {
     expect(issues.map(i => i.path)).toEqual(['flow.ready.max_touch']);
   });
 
+  it('accepts max_touch of 50 and refuses 51, so the state comment stays under the limit of GitHub comments', () => {
+    expect(loadConfigFromString(withSections('\nflow:\n  ready:\n    max_touch: 50\n')).flow?.ready.maxTouch).toBe(50);
+    const issues = issuesOf(withSections('\nflow:\n  ready:\n    max_touch: 51\n'));
+    expect(issues.map(i => i.path)).toEqual(['flow.ready.max_touch']);
+  });
+
   it('refuses an unknown key under ready, naming it', () => {
     const issues = issuesOf(withSections('\nflow:\n  ready:\n    other: 1\n'));
     expect(issues.map(i => i.path)).toEqual(['flow.ready']);

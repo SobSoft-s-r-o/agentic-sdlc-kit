@@ -3,6 +3,7 @@ import {
   applyEvent,
   awaitsPull,
   beforeCommitment,
+  carriesReady,
   MAX_GAPS,
   MAX_GATES,
   newTask,
@@ -2019,6 +2020,20 @@ describe('the commitment point', () => {
 describe('the Ready block of a plan', () => {
   const feature = typeDef('feature');
   const withCommitment = committed('feature');
+
+  describe('carriesReady', () => {
+    it('is true for the planning phase of a type with a commitment point only', () => {
+      expect(carriesReady(withCommitment, 'planning')).toBe(true);
+      for (const phase of ['intake', 'brainstorming', 'implementation', 'review', 'delivery'] as const) {
+        expect(carriesReady(withCommitment, phase), phase).toBe(false);
+      }
+    });
+
+    it('is false for a type without a commitment point, which is every type without `flow`', () => {
+      expect(carriesReady(feature, 'planning')).toBe(false);
+      expect(carriesReady({ ...feature, commitment: false }, 'planning')).toBe(false);
+    });
+  });
   const publish = (ready?: ReadyRecord, needsApproval = true): TaskEvent => ({
     kind: 'stage_published',
     phase: 'planning',

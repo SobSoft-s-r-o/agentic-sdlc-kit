@@ -88,14 +88,37 @@ async function readyTask(h: Harness, type = 'feature'): Promise<number> {
 const featureDef = BUILTIN_TYPES.find(t => t.id === 'feature')!;
 
 /** Adds a task that was pulled and is in implementation; `overrides` make it something else (in review, awaiting deployment). */
+const seedState = (issue: number, overrides: Partial<TaskState> = {}): TaskState => ({
+  ...newTaskState({ issue, type: featureDef, summary: `Task ${issue}`, now: BEFORE }),
+  phase: 'implementation',
+  status: 'in_progress',
+  waitingOn: 'agent',
+  pulledAt: BEFORE,
+  ...overrides,
+});
+
 function seed(h: Harness, issue: number, overrides: Partial<TaskState> = {}): void {
+  h.tracker.seedTask(seedState(issue, overrides));
+}
+
+/**
+ * A Ready task whose plan was approved at `approvedAt` with no checked block: the state an earlier kit
+ * version wrote, or a plan approved before `flow`. It is Ready and awaits the pull, but is no commitment.
+ */
+function seedUncheckedReady(h: Harness, issue: number, approvedAt: string): void {
+  const { pulledAt: _pulledAt, ...fresh } = seedState(issue);
   h.tracker.seedTask({
-    ...newTaskState({ issue, type: featureDef, summary: `Task ${issue}`, now: BEFORE }),
-    phase: 'implementation',
-    status: 'in_progress',
-    waitingOn: 'agent',
-    pulledAt: BEFORE,
-    ...overrides,
+    ...fresh,
+    phase: 'planning',
+    status: 'ready',
+    waitingOn: 'none',
+    stages: {
+      planning: {
+        revision: 1,
+        publishedAt: BEFORE,
+        approval: { source: 'comment', ref: `https://github.test/c/${issue}`, by: 'shop-owner', at: approvedAt },
+      },
+    },
   });
 }
 
@@ -218,6 +241,37 @@ describe('taskPull', () => {
       const state = await stateOf(h.tracker, issue);
       expect(state).toMatchObject({ status: 'in_progress', phase: 'planning' });
       expect(state.pulledAt).toBeUndefined();
+      expect(h.tracker.writes).toBe(writes);
+    });
+
+    it('that is Ready with an approval but no checked block is not chosen: a bare pull takes the next checked task (Review Focus 4)', async () => {
+      const h = setup();
+      // Approved long before the checked one, so it would be first in the queue if the block did not count.
+      seedUncheckedReady(h, 1, BEFORE);
+      const checked = await readyTask(h);
+      expect(checked).toBe(2);
+      expect(await stateOf(h.tracker, 1)).toMatchObject({ status: 'ready' });
+
+      expect(await taskPull(h.ctx, {})).toMatchObject({ pulled: checked });
+
+      expect(await stateOf(h.tracker, checked)).toMatchObject({ status: 'in_progress', phase: 'implementation' });
+      expect(await stateOf(h.tracker, 1)).toMatchObject({ status: 'ready', phase: 'planning' });
+      // Nothing else is Ready that has a block: the next bare pull finds no task, and leaves the unchecked one alone.
+      expect(await taskPull(h.ctx, {})).toEqual({ pulled: null });
+      expect((await stateOf(h.tracker, 1)).pulledAt).toBeUndefined();
+    });
+
+    it('that is Ready with an approval but no checked block is refused when named, and nothing is written', async () => {
+      const h = setup();
+      seedUncheckedReady(h, 1, BEFORE);
+      const writes = h.tracker.writes;
+
+      await expect(taskPull(h.ctx, { issue: 1 })).rejects.toThrow(
+        '#1 has no checked Ready block in its plan: publish the plan again (sdlc stage publish 1 planning --file <f> --needs-approval) and get the owner\'s approval',
+      );
+
+      expect(await stateOf(h.tracker, 1)).toMatchObject({ status: 'ready', phase: 'planning' });
+      expect((await stateOf(h.tracker, 1)).pulledAt).toBeUndefined();
       expect(h.tracker.writes).toBe(writes);
     });
   });
