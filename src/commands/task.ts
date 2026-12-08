@@ -538,7 +538,7 @@ export function registerTaskCommand(program: Command, makeContext: ContextFactor
   task
     .command('pull')
     .description('Pull the next Ready task into implementation, or the one named, unless a work-in-progress limit is reached')
-    .argument('[issue]', 'issue number; without it the Ready task whose plan was approved first')
+    .argument('[issue]', 'issue number; without it the Ready task with a checked plan approved first')
     .option('--agent <text>', 'agent that takes the task, e.g. claude/developer')
     .option('--json', 'print machine-readable JSON')
     .action(async (issue: string | undefined, options: { agent?: string; json?: boolean }) => {

@@ -98,15 +98,15 @@ The terminal view of the same board. It is read-only and creates nothing:
 
 It lists tasks by status, what waits on you, what is stale (awaiting deployment, or paused on the agent, for longer than `--stale-days`, default 7), issues that are not tracked, what `reconcile` would change, what waits for `sdlc sync`, and worktrees that no live task needs. Ask your agent "what is the status?" and it answers from this, without creating a task.
 
-With a `flow` block, Backlog comes first among the groups, and Ready lists the tasks in pull order: the task whose plan was approved first is at the top, and `sdlc task pull` takes from the top. When `flow` sets a limit, the Ready heading reads `Ready, in pull order (2)`, and a block follows the groups:
+With a `flow` block, Backlog comes first among the groups, and Ready lists the tasks in pull order: the task with a checked plan that was approved first is at the top, and `sdlc task pull` takes from the top. A Ready line ends with the size and risk of the plan's Ready block (`size M, risk low`). A Ready task whose plan has no checked block comes after the others and ends with `plan not checked: publish it again`: a pull passes over it until the agent publishes its plan again and you approve it. When `flow` sets a limit, the Ready heading reads `Ready, in pull order (2)`, and a block follows the groups:
 
 ```text
 Backlog (2)
   #44 Export to CSV (feature, Intake, 3d)
   #45 Login redirect loops (bugfix, Intake, 1d)
 Ready, in pull order (2)
-  #41 Add search (feature, Planning, 2d)
-  #43 Dark mode (feature, Planning, 0d)
+  #41 Add search (feature, Planning, 2d, size M, risk low)
+  #43 Dark mode (feature, Planning, 0d, plan not checked: publish it again)
 In progress (4)
   ...
 
@@ -118,6 +118,6 @@ Work in progress
 
 The block lists only the columns that have a limit, and appears as soon as one limit is set, also when no task is tracked. A column at its limit reads `full`, and one over it reads `over the limit` (`4 of 3, over the limit`). The In progress group counts every task with that status, preparation included. Its limit counts only work past planning: a task that was pulled (it keeps its slot if its type is changed later), or that was already past planning when `flow` was turned on, that is In progress, Blocked or Paused and whose final PR is not merged. In review and Awaiting deployment count every task with that status. Without a limit the Ready group is still in pull order, but its heading stays `Ready (2)` and there is no block.
 
-`sdlc status --json` has `byStatus.backlog`, and with a limit a `wip` list: the column, its count, its limit and its tasks.
+`sdlc status --json` has `byStatus.backlog`, and with a limit a `wip` list: the column, its count, its limit and its tasks. A task summary has the optional fields `size` and `risk` when the task's plan has a stored Ready block, whatever the task's status.
 
 Next: [Control and safety](control-and-safety.md)

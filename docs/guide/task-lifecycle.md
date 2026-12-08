@@ -71,11 +71,58 @@ Then the same happens for the plan:
 
 Only a login listed under `owners` counts. In `enforce`, a comment from a login listed under `agents`, or from the PR's author, is refused; in `observe` it is recorded as unverified. An edited comment never counts. An approval must be newer than what it approves. Publishing a phase again creates a new revision and voids its earlier approval.
 
-With a `flow` block, your approval of the plan makes the task **Ready**, not In progress, for a task type with a `planning` phase. Ready means the plan is approved and nothing has been started. `sdlc approve` and the prompt hook tell the agent so with `#3 is Ready: pull it with "sdlc task pull 3"`, and a new session on the task's branch is told the same. Publishing the plan again voids its approval and takes the task out of Ready.
+With a `flow` block, a plan reaches you only with a **Ready block**: a short piece of YAML that says what will be done and where, in a form `sdlc` can read. The agent puts it in the plan as a fenced block with the info string `sdlc-ready`:
+
+````markdown
+```sdlc-ready
+acceptance:
+  - multiply(a, b) returns the product of two numbers
+  - the function is exported from the package
+touch:
+  - src/multiply.ts
+  - tests/multiply.test.ts
+tests: [unit]
+targets: [web]
+risk: low
+size: S
+```
+````
+
+All six fields are required:
+
+| Field | Rule |
+|---|---|
+| `acceptance` | 1 to 30 non-empty strings, each at most 500 characters |
+| `touch` | 1 or more repository-relative paths or globs, at most [`flow.ready.max_touch`](configuration.md#flow) (default 20), each at most 300 characters, no duplicates. Not absolute, no `..` segment, no backslash, no leading `./` |
+| `tests` | 1 or more of `unit`, `integration`, `e2e`, no duplicates |
+| `targets` | names of targets in `sdlc.config.yaml`. Empty only for a task type that needs no target, such as `tooling` |
+| `risk` | `low`, `medium` or `high` |
+| `size` | `S` or `M`. `L` is refused |
+
+The check sits at the publish, before you are asked. `sdlc stage publish 3 planning` reads the block first and refuses a plan with no block, more than one block, YAML that does not parse, or a field that breaks a rule. It lists every problem at once, says that nothing was posted, and leaves the task as it was, so you are never asked to approve a plan that failed the check. For a plan that is too big it reads:
+
+```text
+#7: the plan's sdlc-ready block is not valid; nothing was posted:
+  - touch has 25 entries, more than flow.ready.max_touch (20)
+  - size: L is too large for one task
+Split the task: file the rest with "sdlc task new --backlog" and narrow this plan.
+```
+
+A plan of size `L`, or with more `touch` entries than `max_touch`, is too big for one task. The agent files the rest of the work in the Backlog, narrows the plan and publishes it again, so a task that is too big never becomes Ready. Every publish of `planning` is checked, with or without `--needs-approval`, in `observe` as well as `enforce`: this is a check of the data, not a hook. The comment on the issue shows the block exactly as it was checked, and the checked block is stored with the plan.
+
+Your approval of the plan then makes the task **Ready**, not In progress, for a task type with a `planning` phase. Ready means the plan is approved and nothing has been started. `sdlc approve` and the prompt hook tell the agent so with `#3 is Ready: pull it with "sdlc task pull 3"`, and a new session on the task's branch is told the same. Publishing the plan again voids its approval and takes the task out of Ready. `sdlc status` ends the line of a Ready task with its `size M, risk low`, so you see what a pull would commit to.
 
 ## 4. Implement, verify, hand over
 
-With a `flow` block one step comes first: the agent pulls the task. `sdlc task pull 3` takes a Ready task into implementation: it becomes In progress, waiting on the agent. Without a number, `sdlc task pull` takes the Ready task whose plan was approved first. That is what "take the next task" means. While a task is at `planning` or earlier and was not pulled, `stage start` into a later phase and `review handoff` are refused, so a pull is the only way in. Once its plan is approved, no `stage start` works until the pull, whatever status the task has: publish the plan again if it has to change. Changing the type does not get around this: `sdlc task set-type` sends a task that was not pulled back to the new type's first phase, with a warning, when the new type has a commitment point and the task's phase is past `planning` there (a spike at `delivery` moved to `feature`, say). It then needs its plan approved and a pull like any other. Work that was already past `planning` in its old type, begun before `flow` was turned on, keeps its phase.
+With a `flow` block one step comes first: the agent pulls the task. `sdlc task pull 3` takes a Ready task into implementation: it becomes In progress, waiting on the agent. Without a number, `sdlc task pull` takes the Ready task with a checked plan that was approved first. That is what "take the next task" means. While a task is at `planning` or earlier and was not pulled, `stage start` into a later phase and `review handoff` are refused, so a pull is the only way in. Once its plan is approved, no `stage start` works until the pull, whatever status the task has: publish the plan again if it has to change. Changing the type does not get around this: `sdlc task set-type` sends a task that was not pulled back to the new type's first phase, with a warning, when the new type has a commitment point and the task's phase is past `planning` there (a spike at `delivery` moved to `feature`, say). It then needs its plan approved and a pull like any other. A task that was not pulled also loses the checked block of its plan when its type changes, with a warning, because the block was checked against the old type (`targets: []` is valid for `tooling`, not for `feature`): its plan is published again. A reopened task loses its block too. Work that was already past `planning` in its old type, begun before `flow` was turned on, keeps its phase.
+
+A task whose plan has no checked block cannot be pulled. Its plan was published before `flow` was turned on, or by an older `sdlc`. If the task is Ready, `sdlc status` ends its line with `plan not checked: publish it again`, and a bare `sdlc task pull` passes over it, so it does not hold up the queue. When it is the only Ready task, the command says `No Ready task has a checked plan: publish its plan again (see sdlc status).` and exits 0. A pull of any such task by name is refused:
+
+```text
+#3 has no checked Ready block in its plan: publish the plan again (sdlc stage publish 3 planning --file <f> --needs-approval) and get the owner's approval
+```
+
+The agent publishes the plan again with a block, and you approve it again. The notices that tell the agent a task is Ready, the session start and the edit guard give the same advice, in place of `pull it with "sdlc task pull 3"`.
 
 A pull can be refused. The agent then stops and tells you, and the task stays Ready:
 
