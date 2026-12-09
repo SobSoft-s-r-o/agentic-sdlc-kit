@@ -17,6 +17,7 @@ After this change, the owner confirms a release once, by merging a release PR th
 2. **Unfinished groups on `main` (A):** tasks merge to `main` as soon as their own gates pass. A group member that is merged while its group is unfinished must leave its code inert: not wired in, or behind a switch that is off. `sdlc release plan` checks this before a release. No group branches, no releases cut from an older commit.
 3. **After the release PR merges (1):** the tag is created automatically, and the release follows from it. The owner's merge of the release PR is the only confirmation.
 4. **Approach (I):** the logic lives in `sdlc` commands, tested in code. A new `deployment-manager` role runs them and never deploys.
+5. **Groups need `flow` (a):** the group commands refuse without a `flow` block. This repository has none today; the owner adds it to `sdlc.config.yaml` once a release that brings `flow` is installed.
 
 ## How the code works today (facts the design builds on)
 
