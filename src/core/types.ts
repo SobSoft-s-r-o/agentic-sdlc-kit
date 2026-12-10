@@ -123,6 +123,10 @@ export interface ReadyRecord {
   targets: string[];
   risk: 'low' | 'medium' | 'high';
   size: 'S' | 'M';
+  /** The feature group the task belongs to: an open `sdlc:group` issue of which the task is a sub-issue. Set with `inert`. */
+  group?: number;
+  /** Whether the task, once merged, leaves its code inert; set exactly when `group` is. */
+  inert?: boolean;
 }
 
 export interface StageRecord {

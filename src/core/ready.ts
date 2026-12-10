@@ -226,7 +226,19 @@ function readySchema(rules: ReadyRules) {
         message: 'L is too large for one task',
         params: { split: true },
       }),
-  });
+    // The feature group of the task, as an issue number; whether the group is a real one is checked against the tracker.
+    group: z.number('must be an issue number').int('must be an issue number').positive('must be an issue number').optional(),
+    inert: z.boolean('must be true or false').optional(),
+  })
+    // The two keys go together. The messages stand under the path `inert`, so each reads `inert: ...`.
+    .superRefine((block, ctx) => {
+      if (block.group !== undefined && block.inert === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['inert'], message: 'required when group is set' });
+      }
+      if (block.group === undefined && block.inert !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['inert'], message: 'only allowed with group' });
+      }
+    });
 }
 
 /** `touch[2]` or `size`: where an issue is, the way an author finds it in the block. */

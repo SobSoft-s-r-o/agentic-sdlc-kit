@@ -14,6 +14,7 @@ import {
   type CommandContext,
 } from '../../src/commands/context.js';
 import { evidenceAdd, registerEvidenceCommand } from '../../src/commands/evidence.js';
+import { groupAdd, groupNew } from '../../src/commands/group.js';
 import { registerReviewCommand, reviewHandoff } from '../../src/commands/review.js';
 import { registerStageCommand, stagePublish, stageStart } from '../../src/commands/stage.js';
 import {
@@ -917,6 +918,194 @@ describe('stagePublish', () => {
       const issue = await newTask(h, 'analysis');
       const state = await stagePublish(h.ctx, issue, 'analysis', { file: await summaryFile('Findings'), needsApproval: false });
       expect(state.stages.analysis?.revision).toBe(1);
+    });
+
+    describe('the group keys of the block', () => {
+      /** A group (#1) and a feature task (#2); the task is a sub-issue of the group unless `linked` is false. */
+      async function groupWithTask(h: Harness, linked = true): Promise<{ group: number; issue: number }> {
+        const { number: group } = await groupNew(h.ctx, { title: 'Search overhaul', summary: 'All search work' });
+        const issue = await newTask(h);
+        if (linked) await groupAdd(h.ctx, { group, issue });
+        return { group, issue };
+      }
+      /** Another feature task, a sub-issue of `group`. */
+      async function anotherMember(h: Harness, group: number): Promise<number> {
+        const issue = await newTask(h);
+        await groupAdd(h.ctx, { group, issue });
+        return issue;
+      }
+      const planOf = (record: object): string => `Plan.\n\n${readyBlock({ ...READY, ...record })}\n`;
+      const publish = async (h: Harness, issue: number, markdown: string) =>
+        stagePublish(h.ctx, issue, 'planning', { file: await summaryFile(markdown), needsApproval: true });
+      const HEAD = (issue: number): string => `#${issue}: the plan's sdlc-ready block is not valid; nothing was posted:`;
+
+      it('posts a plan that names its group and stores both keys, and shows them in the checked section', async () => {
+        const h = setup(flowCfg);
+        const { group, issue } = await groupWithTask(h);
+        const state = await publish(h, issue, planOf({ group, inert: true }));
+
+        expect(state.stages.planning?.ready).toEqual({ ...READY, group, inert: true });
+        expect((await stateOf(h.tracker, issue)).stages.planning?.ready).toEqual({ ...READY, group, inert: true });
+        const [comment] = visibleComments(h.tracker, issue);
+        expect(comment!.body).toContain(`group: #${group}`);
+        expect(comment!.body).toContain('inert: yes');
+      });
+
+      it('refuses a plan that names a group the task is not a sub-issue of, naming sdlc group add', async () => {
+        const h = setup(flowCfg);
+        const { group, issue } = await groupWithTask(h, false);
+        const error = await refusedPlan(h, issue, planOf({ group, inert: true }));
+        expect(error).not.toBeInstanceOf(TransitionError);
+        expect(error.message.split('\n')).toEqual([
+          HEAD(issue),
+          `  - group: #${issue} is not a sub-issue of group #${group}; run "sdlc group add ${group} ${issue}" or name the group it belongs to`,
+        ]);
+        expect(visibleComments(h.tracker, issue)).toHaveLength(0);
+      });
+
+      it('refuses a plan that names a group the task has not joined, when it is in another group', async () => {
+        const h = setup(flowCfg);
+        const { group: first, issue } = await groupWithTask(h);
+        const { number: second } = await groupNew(h.ctx, { title: 'Other work', summary: 'Other' });
+        const error = await refusedPlan(h, issue, planOf({ group: second, inert: true }));
+        expect(error.message.split('\n')).toEqual([
+          HEAD(issue),
+          `  - group: #${issue} is a sub-issue of #${first}, not of group #${second}; name group ${first}, or take it out of #${first} and run "sdlc group add ${second} ${issue}"`,
+        ]);
+      });
+
+      it('refuses a plan that names an issue that is not a feature group', async () => {
+        const h = setup(flowCfg);
+        const other = await newTask(h);
+        const issue = await newTask(h);
+        const error = await refusedPlan(h, issue, planOf({ group: other, inert: true }));
+        expect(error.message.split('\n')).toEqual([
+          HEAD(issue),
+          `  - group: #${other} is not a feature group (an issue labelled "sdlc:group")`,
+        ]);
+      });
+
+      it('refuses a plan that names a group that does not exist', async () => {
+        const h = setup(flowCfg);
+        const issue = await newTask(h);
+        const error = await refusedPlan(h, issue, planOf({ group: 99, inert: false }));
+        expect(error.message).toContain('  - group: #99 is not a feature group');
+      });
+
+      it('refuses a plan that names a closed group', async () => {
+        const h = setup(flowCfg);
+        const { group, issue } = await groupWithTask(h);
+        issueOf(h.tracker, group).open = false;
+        const error = await refusedPlan(h, issue, planOf({ group, inert: true }));
+        expect(error.message.split('\n')).toEqual([HEAD(issue), `  - group: #${group} is closed`]);
+      });
+
+      it('refuses a plan with no group key when the task is a sub-issue of a group, naming the group', async () => {
+        const h = setup(flowCfg);
+        const { group, issue } = await groupWithTask(h);
+        const error = await refusedPlan(h, issue, READY_PLAN);
+        expect(error.message.split('\n')).toEqual([
+          HEAD(issue),
+          `  - group: #${issue} is a sub-issue of group #${group}; add "group: ${group}" and "inert: true" or "inert: false" to the block`,
+        ]);
+      });
+
+      it('posts a plan with no group key when the task is a sub-issue of an issue that is not a group', async () => {
+        const h = setup(flowCfg);
+        const epic = await h.tracker.createIssue('Epic', 'Not a feature group', []);
+        const issue = await newTask(h);
+        h.tracker.parents.set(issue, epic.number);
+        const state = await publish(h, issue, READY_PLAN);
+        expect(state.stages.planning?.ready).toEqual(READY);
+      });
+
+      it('refuses a second member with inert false, naming the first', async () => {
+        const h = setup(flowCfg);
+        const { group, issue: wiring } = await groupWithTask(h);
+        await publish(h, wiring, planOf({ group, inert: false }));
+        const second = await anotherMember(h, group);
+
+        const error = await refusedPlan(h, second, planOf({ group, inert: false }));
+        expect(error.message.split('\n')).toEqual([
+          HEAD(second),
+          `  - inert: #${wiring} already has "inert: false" in group #${group}; only one member wires the group in`,
+        ]);
+
+        const state = await publish(h, second, planOf({ group, inert: true }));
+        expect(state.stages.planning?.ready).toMatchObject({ group, inert: true });
+      });
+
+      it('lets the member that has inert false publish its plan again', async () => {
+        const h = setup(flowCfg);
+        const { group, issue } = await groupWithTask(h);
+        await publish(h, issue, planOf({ group, inert: false }));
+        const state = await publish(h, issue, planOf({ group, inert: false, risk: 'high' }));
+        expect(state.stages.planning).toMatchObject({ revision: 2, ready: { group, inert: false, risk: 'high' } });
+      });
+
+      it('lets a member say inert false when the others say true, and when a sub-issue is not a task', async () => {
+        const h = setup(flowCfg);
+        const { group, issue } = await groupWithTask(h);
+        const other = await anotherMember(h, group);
+        await publish(h, other, planOf({ group, inert: true }));
+        const plain = await h.tracker.createIssue('Plain issue', 'Not a task', []);
+        h.tracker.parents.set(plain.number, group);
+
+        const state = await publish(h, issue, planOf({ group, inert: false }));
+        expect(state.stages.planning?.ready).toMatchObject({ group, inert: false });
+      });
+
+      it('lists every problem of the membership at once', async () => {
+        const h = setup(flowCfg);
+        const { group, issue: wiring } = await groupWithTask(h);
+        await publish(h, wiring, planOf({ group, inert: false }));
+        const second = await newTask(h);
+        // Not a member of the group, and the group already has its wiring member.
+        const error = await refusedPlan(h, second, planOf({ group, inert: false }));
+        const [head, ...problems] = error.message.split('\n');
+        expect(head).toBe(HEAD(second));
+        expect(problems).toHaveLength(2);
+        expect(problems[0]).toContain(`sdlc group add ${group} ${second}`);
+        expect(problems[1]).toContain(`#${wiring} already has "inert: false"`);
+      });
+
+      it('does not read the tracker when the block is not valid in itself, and lists only the problems of the block', async () => {
+        const h = setup(flowCfg);
+        const { group, issue } = await groupWithTask(h, false);
+        h.tracker.failNext('getParent');
+        const error = await refusedPlan(h, issue, planOf({ group, inert: true, risk: 'severe' }));
+        expect(error.message.split('\n')).toHaveLength(2);
+        expect(error.message).toContain('risk: ');
+        expect(error.message).not.toContain('getParent');
+      });
+
+      it('refuses a group without inert by the rules of the block alone, before reading the tracker', async () => {
+        const h = setup(flowCfg);
+        const issue = await newTask(h);
+        h.tracker.failNext('getParent');
+        const error = await refusedPlan(h, issue, planOf({ group: 5 }));
+        expect(error.message.split('\n')).toEqual([HEAD(issue), '  - inert: required when group is set']);
+      });
+
+      it('says which tracker call failed, and posts nothing, when the group cannot be read', async () => {
+        const h = setup(flowCfg);
+        const { group, issue } = await groupWithTask(h);
+        h.tracker.failNext('listGroups');
+        const error = await refusedPlan(h, issue, planOf({ group, inert: true }));
+        expect(error.message).toMatch(new RegExp(`listGroups failed.*the state was not changed`));
+
+        h.tracker.failNext('getParent');
+        const again = await refusedPlan(h, issue, READY_PLAN);
+        expect(again.message).toMatch(new RegExp(`getParent failed for #${issue}.*the state was not changed`));
+      });
+
+      it('does not read the tracker for the group of a plan when `flow` is not configured', async () => {
+        const h = setup(cfg);
+        const issue = await newTask(h);
+        h.tracker.failNext('getParent');
+        const state = await publish(h, issue, planOf({ group: 5, inert: true }));
+        expect(state.stages.planning).not.toHaveProperty('ready');
+      });
     });
   });
 

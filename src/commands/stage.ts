@@ -4,14 +4,16 @@ import { checkReadyBlock } from '../core/ready.js';
 import { renderStageSummary } from '../core/summary.js';
 import { applyEvent, carriesReady } from '../core/stateMachine.js';
 import type { Phase, ReadyRecord, TaskEvent, TaskState, TaskTypeDef } from '../core/types.js';
-import type { PostedComment } from '../tracker/types.js';
+import { GROUP_LABEL, NoStateCommentError, type PostedComment } from '../tracker/types.js';
 import {
+  CommandError,
   commit,
   loadTask,
   persist,
   describeState,
   parseIssueNumber,
   parsePhase,
+  reasonOf,
   runCommand,
   trackerStep,
   type CommandContext,
@@ -31,19 +33,94 @@ async function readSummary(file: string): Promise<string> {
   }
 }
 
+/** What a failed read of the tracker leaves: nothing was posted and the state is as it was. */
+const READ_HINT = 'the state was not changed';
+
+/** The stored `inert` of member `member` of a group: its checked Ready record, or `undefined` when it has none or is no task. */
+async function storedInert(ctx: CommandContext, member: number): Promise<boolean | undefined> {
+  try {
+    return (await ctx.tracker.getTask(member)).state.stages.planning?.ready?.inert;
+  } catch (error) {
+    // A sub-issue without a state comment is not a task: it has no Ready record to conflict with.
+    if (error instanceof NoStateCommentError) return undefined;
+    throw new CommandError(`getTask failed for #${member}: ${reasonOf(error)} (${READ_HINT})`, 'getTask', { cause: error });
+  }
+}
+
+/**
+ * The problems of the feature group a plan names, or of the group it leaves out: empty when it is fine.
+ * Reads the tracker, so it runs after the pure check of the block, only for a record that passed it.
+ * - `group` set: it must be an issue labelled `sdlc:group`, open, and the task must be its sub-issue.
+ * - `group` unset: the task must not be a sub-issue of a group (a parent that is not a group is no matter).
+ * - `inert: false`: no other member of the group may have `inert: false` in its stored Ready record.
+ * Every number in a problem is an issue number, never text of the author's. A failed read of the tracker throws.
+ */
+export async function checkGroupMembership(ctx: CommandContext, issue: number, record: ReadyRecord): Promise<string[]> {
+  const parent = await trackerStep('getParent', issue, () => ctx.tracker.getParent(issue), READ_HINT);
+  const { group } = record;
+  if (group === undefined && parent === undefined) return [];
+  const groups = await trackerStep('listGroups', undefined, () => ctx.tracker.listGroups(), READ_HINT);
+  const isGroup = (number: number): boolean => groups.some(candidate => candidate.number === number);
+
+  if (group === undefined) {
+    return isGroup(parent!)
+      ? [`group: #${issue} is a sub-issue of group #${parent}; add "group: ${parent}" and "inert: true" or "inert: false" to the block`]
+      : [];
+  }
+
+  const problems: string[] = [];
+  const found = groups.find(candidate => candidate.number === group);
+  if (found === undefined) {
+    return [`group: #${group} is not a feature group (an issue labelled "${GROUP_LABEL}")`];
+  }
+  if (!found.open) problems.push(`group: #${group} is closed`);
+  if (parent === undefined) {
+    problems.push(`group: #${issue} is not a sub-issue of group #${group}; run "sdlc group add ${group} ${issue}" or name the group it belongs to`);
+  } else if (parent !== group) {
+    problems.push(
+      isGroup(parent)
+        ? `group: #${issue} is a sub-issue of #${parent}, not of group #${group}; name group ${parent}, or take it out of #${parent} and run "sdlc group add ${group} ${issue}"`
+        : `group: #${issue} is a sub-issue of #${parent}, which is not a group, and a task has one parent; take it out of #${parent} before "sdlc group add ${group} ${issue}"`,
+    );
+  }
+
+  if (record.inert === false) {
+    const members = await trackerStep('listSubIssues', group, () => ctx.tracker.listSubIssues(group), READ_HINT);
+    for (const member of members) {
+      if (member === issue || (await storedInert(ctx, member)) !== false) continue;
+      problems.push(`inert: #${member} already has "inert: false" in group #${group}; only one member wires the group in`);
+      break;
+    }
+  }
+  return problems;
+}
+
+/** The refusal of a plan whose block is not valid: a plain `Error` that lists every problem. */
+function notValid(issue: number, problems: readonly string[], split: boolean): Error {
+  return new Error(
+    [
+      `#${issue}: the plan's sdlc-ready block is not valid; nothing was posted:`,
+      ...problems.map(problem => `  - ${problem}`),
+      ...(split ? ['Split the task: file the rest with "sdlc task new --backlog" and narrow this plan.'] : []),
+    ].join('\n'),
+  );
+}
+
 /**
  * The checked Ready record of the plan in `markdown`, for the phase that carries one: `planning` of a
  * type with a commitment point, which only exists with `flow`. `undefined` for every other publish.
  * A plan whose block is not valid throws a plain `Error` that lists every problem: nothing was posted
  * and the state is untouched, and it is not a state transition, so it is never `TransitionError`.
+ * The group the block names is checked after the block itself, against the tracker, and its problems
+ * come in the same error.
  */
-function checkedReady(
+async function checkedReady(
   ctx: CommandContext,
   issue: number,
   phase: Phase,
   type: TaskTypeDef,
   markdown: string,
-): ReadyRecord | undefined {
+): Promise<ReadyRecord | undefined> {
   const { flow } = ctx.cfg;
   if (flow === undefined || !carriesReady(type, phase)) return undefined;
   const check = checkReadyBlock(markdown, {
@@ -51,14 +128,10 @@ function checkedReady(
     targetsRequired: type.targetsRequired,
     maxTouch: flow.ready.maxTouch,
   });
-  if (check.ok) return check.record;
-  throw new Error(
-    [
-      `#${issue}: the plan's sdlc-ready block is not valid; nothing was posted:`,
-      ...check.problems.map(problem => `  - ${problem}`),
-      ...(check.split ? ['Split the task: file the rest with "sdlc task new --backlog" and narrow this plan.'] : []),
-    ].join('\n'),
-  );
+  if (!check.ok) throw notValid(issue, check.problems, check.split);
+  const problems = await checkGroupMembership(ctx, issue, check.record);
+  if (problems.length > 0) throw notValid(issue, problems, false);
+  return check.record;
 }
 
 /**
@@ -100,8 +173,8 @@ export async function stagePublish(
 ): Promise<TaskState> {
   const markdown = await readSummary(input.file);
   const loaded = await loadTask(ctx, issue);
-  // The plan's Ready block is checked first, before the state machine sees the event and before anything is posted.
-  const ready = checkedReady(ctx, issue, phase, loaded.type, markdown);
+  // The plan's Ready block and its group are checked first, before the state machine sees the event and before anything is posted.
+  const ready = await checkedReady(ctx, issue, phase, loaded.type, markdown);
   const event: TaskEvent = {
     kind: 'stage_published',
     phase,

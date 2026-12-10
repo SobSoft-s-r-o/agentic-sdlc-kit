@@ -834,3 +834,69 @@ describe('checkReadyBlock: test levels', () => {
     ]);
   });
 });
+
+describe('checkReadyBlock: group and inert', () => {
+  it('accepts a group with inert true or false and stores both keys', () => {
+    expect(check(plan({ group: ' 7', inert: ' true' }))).toEqual({
+      ok: true,
+      record: { ...EXPECTED, group: 7, inert: true },
+    });
+    expect(check(plan({ group: ' 7', inert: ' false' }))).toEqual({
+      ok: true,
+      record: { ...EXPECTED, group: 7, inert: false },
+    });
+  });
+
+  it('stores neither key when the block names neither', () => {
+    const result = check(plan());
+    expect(result).toEqual({ ok: true, record: EXPECTED });
+    if (!result.ok) return;
+    expect(Object.keys(result.record)).not.toContain('group');
+    expect(Object.keys(result.record)).not.toContain('inert');
+  });
+
+  it('refuses a group without inert, naming the key', () => {
+    expect(problemsOf(plan({ group: ' 7' }))).toEqual(['inert: required when group is set']);
+  });
+
+  it('refuses inert without a group, naming the key', () => {
+    expect(problemsOf(plan({ inert: ' true' }))).toEqual(['inert: only allowed with group']);
+    expect(problemsOf(plan({ inert: ' false' }))).toEqual(['inert: only allowed with group']);
+  });
+
+  it.each([
+    ['0', ' 0'],
+    ['a negative number', ' -3'],
+    ['a fraction', ' 7.5'],
+    ['a string', ' "7"'],
+    ['null', ' null'],
+    ['a list', ' [7]'],
+    ['true', ' true'],
+  ])('refuses a group that is %s, naming the key', (_label, value) => {
+    const problems = problemsOf(plan({ group: value, inert: ' true' }));
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/^group: /);
+  });
+
+  it.each([
+    ['a string', ' "true"'],
+    ['yes', ' yes'],
+    ['a number', ' 1'],
+    ['null', ' null'],
+  ])('refuses an inert that is %s, naming the key', (_label, value) => {
+    const problems = problemsOf(plan({ group: ' 7', inert: value }));
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/^inert: /);
+  });
+
+  it('lists a group fault together with the other faults of the block', () => {
+    const problems = problemsOf(plan({ group: ' 0', inert: ' true', risk: ' severe' }));
+    expect(problems.some(p => p.startsWith('group: '))).toBe(true);
+    expect(problems.some(p => p.startsWith('risk: '))).toBe(true);
+  });
+
+  it('does not ask for a split on a group fault', () => {
+    const result = check(plan({ group: ' 7' }));
+    expect(result).toMatchObject({ ok: false, split: false });
+  });
+});
