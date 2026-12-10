@@ -1,0 +1,203 @@
+# Tags a merged release PR and starts the release (batched releases, #44).
+# `sdlc release candidate` opens a PR from `release/v<version>` into main. When the owner merges it, this workflow creates
+# the tag `v<version>` at the merge commit and dispatches `release.yml` on that tag. A tag created with the job token
+# starts no workflow of its own, but a `workflow_dispatch` sent with the same token does; so the dispatch is what starts
+# the release, and `release.yml` keeps publishing under the name npm trusts. Pushing a `v*` tag by hand still works.
+#
+# It tags only when all of this holds, and otherwise creates nothing, comments on the PR why, and fails:
+#   - the PR was merged, its head branch starts with `release/v`, and the head is in this repository (not a fork);
+#   - the head branch is exactly `release/v<major>.<minor>.<patch>`;
+#   - package.json at the merge commit says that version;
+#   - the PR body has exactly one `Base: <40-hex sha>` line, and the merge commit's first parent is that commit. When main
+#     moved after the candidate was built, the merge would ship tasks the PR does not list, so the owner has `sdlc release
+#     candidate` run again.
+# A tag that already exists is never moved: the job fails.
+#
+# This job can write to the repository, so it runs no repository code and checks nothing out: it reads package.json and
+# the merge commit through the API, and uses only `gh` and `jq` of the runner with the job token. Text of the PR (the head
+# branch, the body) is untrusted: it reaches the shell only through `env:`, never through `${{ }}` in a script, and the
+# version and the sha are checked against a strict pattern before they are used.
+#
+# Open check, before the first release goes this way: npm trusted publishing must accept a `workflow_dispatch` run of
+# release.yml (it checks the repository and the workflow file). If it does not, the tag has to be pushed with a token the
+# owner stores (`SDLC_RELEASE_TOKEN`, not configured), and this workflow changes.
+# Actions would be pinned to a full commit SHA (the tag in the comment); this workflow uses none.
+name: release-tag
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions: {}
+
+# One run per pull request; a run in progress is never cancelled, as a tag half made is worse than a late one.
+concurrency:
+  group: release-tag-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    # Every PR to main closes through here; this guard keeps the job to a merged release PR of this repository, so a fork
+    # that names its branch release/v9.9.9 gets neither a tag nor a token with write access.
+    if: >-
+      github.event.pull_request.merged == true &&
+      startsWith(github.event.pull_request.head.ref, 'release/v') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # The tag ref.
+      contents: write
+      # `gh workflow run`.
+      actions: write
+      # The comment that says why nothing was tagged.
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+    steps:
+      # Every check below stops with `refuse`: it leaves the reason for the last step, prints an error annotation and exits 1.
+      - name: Read the version from the head branch
+        id: head
+        run: |
+          set -euo pipefail
+          refuse() {
+            printf '%s\n' "$1" > "$RUNNER_TEMP/refusal.txt"
+            echo "::error::$1"
+            exit 1
+          }
+          re='^release/v([0-9]+\.[0-9]+\.[0-9]+)$'
+          if [[ ! "$HEAD_REF" =~ $re ]]; then
+            refuse "The head branch is not named release/v<major>.<minor>.<patch>, so no version can be read from it. Nothing was tagged."
+          fi
+          version="${BASH_REMATCH[1]}"
+          sha_re='^[0-9a-f]{40}$'
+          if [[ ! "$MERGE_SHA" =~ $sha_re ]]; then
+            refuse "GitHub gave no merge commit for this pull request. Nothing was tagged."
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # The body is the only step that reads it, so a long body is only ever in the environment of this one step.
+      - name: Read the Base commit from the pull request body
+        id: base
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          refuse() {
+            printf '%s\n' "$1" > "$RUNNER_TEMP/refusal.txt"
+            echo "::error::$1"
+            exit 1
+          }
+          # A body edited on the web has CRLF line ends.
+          body="$(printf '%s\n' "$PR_BODY" | tr -d '\r')"
+          count="$(printf '%s\n' "$body" | grep -c '^Base: ' || true)"
+          if [ "$count" != 1 ]; then
+            refuse "The pull request body must have exactly one line that starts with \"Base: \"; it has $count. Nothing was tagged."
+          fi
+          line="$(printf '%s\n' "$body" | grep '^Base: ')"
+          re='^Base: ([0-9a-f]{40})$'
+          if [[ ! "$line" =~ $re ]]; then
+            refuse "The \"Base:\" line of the pull request body is not \"Base: \" and the 40 lowercase hex characters of a commit. Nothing was tagged."
+          fi
+          echo "base=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+
+      # package.json is read at the merge commit through the API: no checkout, so no file of the pull request is run or trusted.
+      - name: Check the version file at the merge commit
+        id: version
+        env:
+          VERSION: ${{ steps.head.outputs.version }}
+        run: |
+          set -euo pipefail
+          refuse() {
+            printf '%s\n' "$1" > "$RUNNER_TEMP/refusal.txt"
+            echo "::error::$1"
+            exit 1
+          }
+          if ! content="$(gh api "repos/$GH_REPO/contents/package.json?ref=$MERGE_SHA" --jq .content)"; then
+            refuse "package.json could not be read at the merge commit. Nothing was tagged."
+          fi
+          if ! found="$(printf '%s\n' "$content" | base64 --decode | jq -r '.version // empty')"; then
+            refuse "package.json at the merge commit could not be read as JSON. Nothing was tagged."
+          fi
+          if [ "$found" != "$VERSION" ]; then
+            refuse "package.json at the merge commit does not say version $VERSION, which the head branch names. Nothing was tagged."
+          fi
+
+      - name: Check the merge commit sits on the Base commit
+        id: parent
+        env:
+          BASE_SHA: ${{ steps.base.outputs.base }}
+        run: |
+          set -euo pipefail
+          refuse() {
+            printf '%s\n' "$1" > "$RUNNER_TEMP/refusal.txt"
+            echo "::error::$1"
+            exit 1
+          }
+          if ! parent="$(gh api "repos/$GH_REPO/commits/$MERGE_SHA" --jq '.parents[0].sha')"; then
+            refuse "The merge commit could not be read. Nothing was tagged."
+          fi
+          if [ "$parent" != "$BASE_SHA" ]; then
+            refuse "The first parent of the merge commit is $parent, not $BASE_SHA, the commit the release candidate was built from, so the default branch moved after the candidate was built. Nothing was tagged. The owner should have sdlc release candidate run again: it builds a new candidate on the current default branch."
+          fi
+
+      # The tag is created, never moved: the call fails when the ref exists.
+      - name: Create the tag
+        id: tag
+        env:
+          VERSION: ${{ steps.head.outputs.version }}
+        run: |
+          set -euo pipefail
+          refuse() {
+            printf '%s\n' "$1" > "$RUNNER_TEMP/refusal.txt"
+            echo "::error::$1"
+            exit 1
+          }
+          tag="v$VERSION"
+          if out="$(gh api "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$tag" -f "sha=$MERGE_SHA" 2>&1)"; then
+            echo "Tagged $tag at $MERGE_SHA."
+          else
+            printf '%s\n' "$out"
+            case "$out" in
+              *'Reference already exists'*)
+                refuse "The tag $tag already exists. A tag is never moved, so nothing was changed and the release was not started." ;;
+              *)
+                refuse "The tag $tag could not be created; the log of the run has GitHub's answer. Nothing was tagged." ;;
+            esac
+          fi
+
+      - name: Start the release workflow on the tag
+        id: start
+        env:
+          VERSION: ${{ steps.head.outputs.version }}
+        run: |
+          set -euo pipefail
+          refuse() {
+            printf '%s\n' "$1" > "$RUNNER_TEMP/refusal.txt"
+            echo "::error::$1"
+            exit 1
+          }
+          tag="v$VERSION"
+          if ! gh workflow run release.yml --ref "$tag"; then
+            refuse "The tag $tag was created, but starting the release workflow failed. The owner can start it with: gh workflow run release.yml --ref $tag"
+          fi
+          echo "Started release.yml on $tag."
+
+      - name: Tell the pull request why the release did not start
+        id: comment
+        if: failure()
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/refusal.txt"
+          if [ -s "$file" ]; then
+            reason="$(cat "$file")"
+          else
+            reason="A step failed before it could say why; the log of the run has the error."
+          fi
+          body="$(printf 'The release tag job for this pull request stopped. %s\n\nWorkflow run: %s/%s/actions/runs/%s' "$reason" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")"
+          gh api "repos/$GH_REPO/issues/$PR_NUMBER/comments" -f "body=$body"

@@ -1,6 +1,10 @@
 # Publishes the package to npm when a version tag (v*) is pushed.
 # Trusted publishing (OIDC): npm trusts this workflow file, so no npm token is stored in the repository.
 #
+# `workflow_dispatch`: release-tag.yml tags a merged release PR and dispatches this workflow on that tag, because a tag
+# created with the job token starts no workflow. A run dispatched on the tag ref sees the same GITHUB_REF_NAME as a pushed
+# tag, so the jobs below are the same for both; a run dispatched on a branch fails the tag check of the first job.
+#
 # Later releases: bump the version in package.json, then push the tag v<version>. The tag must match package.json.
 # A version with a hyphen in it (0.4.0-rc.1) is published under the dist-tag `next`; any other version under the default tag.
 #
@@ -30,6 +34,7 @@ name: release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
