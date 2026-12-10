@@ -27,6 +27,7 @@ import { GIT_TIMEOUT_MS, registerHookCommand, type HookContext } from './command
 import { registerInitCommand } from './commands/init.js';
 import type { InstallContext, InstallContextFactory } from './commands/install.js';
 import { registerReconcileCommand } from './commands/reconcile.js';
+import { registerReleaseCommand } from './commands/release.js';
 import { registerReviewCommand } from './commands/review.js';
 import { runShellCommand } from './commands/shell.js';
 import { registerStageCommand } from './commands/stage.js';
@@ -406,6 +407,7 @@ export function buildProgram(deps: CliDeps = {}): Command {
   registerDeployCommand(program, makeContext);
   registerGroupCommand(program, makeContext);
   registerReconcileCommand(program, makeContext);
+  registerReleaseCommand(program, makeContext);
   registerStatusCommand(program, makeContext);
   registerSyncCommand(program, makeSyncContext);
   registerWorktreeCommand(program, makeWorktreeContext);

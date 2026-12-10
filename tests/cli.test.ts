@@ -18,7 +18,7 @@ const cliPath = join(root, 'dist', 'cli.js');
 const version = (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string }).version;
 const validConfig = join(root, 'tests', 'fixtures', 'config', 'valid.yaml');
 
-const COMMANDS = ['task', 'stage', 'evidence', 'review', 'gate', 'approve', 'deploy', 'group', 'reconcile', 'status', 'sync', 'board', 'config', 'githook', 'hook', 'init', 'upgrade', 'uninstall', 'doctor'];
+const COMMANDS = ['task', 'stage', 'evidence', 'review', 'gate', 'approve', 'deploy', 'group', 'reconcile', 'release', 'status', 'sync', 'board', 'config', 'githook', 'hook', 'init', 'upgrade', 'uninstall', 'doctor'];
 
 let dir: string;
 // The spawned CLI is the built `dist/cli.js`; `tests/support/globalBuild.ts` builds it once before the run.
