@@ -30,6 +30,7 @@ interface Step {
 }
 interface Job {
   if?: string;
+  environment?: string;
   'runs-on'?: string;
   'timeout-minutes'?: number;
   permissions?: Record<string, string>;
@@ -64,6 +65,7 @@ const REPOSITORY = 'acme/kit';
 const MERGE_SHA = '1234567890abcdef1234567890abcdef12345678';
 const BASE_SHA = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 const MOVED_SHA = 'cccccccccccccccccccccccccccccccccccccccc';
+const PR_NUMBER = 7;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The evaluator for the job's guard and for `${{ }}` in env values
@@ -82,7 +84,7 @@ const pullRequest = (over: Partial<PullRequest> = {}): PullRequest => ({
   headRef: 'release/v1.2.3',
   headRepo: REPOSITORY,
   body: ['Release: v1.2.3', `Base: ${BASE_SHA}`, 'Includes #1, #2'].join('\n'),
-  number: 7,
+  number: PR_NUMBER,
   mergeSha: MERGE_SHA,
   ...over,
 });
@@ -130,13 +132,27 @@ interface World {
   /** The merge commit's first parent; undefined makes the read fail. */
   parent?: string;
   tag?: 'free' | 'exists' | 'fails';
+  /** Whether a branch named like the tag exists; any answer but a 404 is a failure to check. */
+  branch?: 'absent' | 'exists' | 'fails';
+  /** The commit an existing tag points at; undefined makes reading it fail. */
+  tagSha?: string;
   dispatch?: 'works' | 'fails';
 }
-const goodWorld = (over: World = {}): World => ({ packageJson: '{"name":"kit","version":"1.2.3"}\n', parent: BASE_SHA, tag: 'free', dispatch: 'works', ...over });
+const goodWorld = (over: World = {}): World => ({
+  packageJson: '{"name":"kit","version":"1.2.3"}\n',
+  parent: BASE_SHA,
+  tag: 'free',
+  branch: 'absent',
+  tagSha: MOVED_SHA,
+  dispatch: 'works',
+  ...over,
+});
 
 /** `gh` as a shell function: it logs the call and answers from `FAKE_*`. A call it does not know fails loudly. */
 const FAKE_GH = `gh() {
   printf 'gh %s\\n' "$*" >> "$GH_LOG"
+  # A step that calls gh must have been given the job token in its own env.
+  if [ -z "\${GH_TOKEN+x}" ]; then echo "gh: no credential in the environment of this step" >&2; return 4; fi
   case "$1 $2" in
     "api repos/${REPOSITORY}/contents/package.json?ref="*)
       if [ -z "\${FAKE_CONTENTS+x}" ]; then echo "gh: Not Found (HTTP 404)" >&2; return 1; fi
@@ -144,9 +160,17 @@ const FAKE_GH = `gh() {
     "api repos/${REPOSITORY}/commits/"*)
       if [ -z "\${FAKE_PARENT+x}" ]; then echo "gh: Not Found (HTTP 404)" >&2; return 1; fi
       printf '%s\\n' "$FAKE_PARENT" ;;
+    "api repos/${REPOSITORY}/git/ref/heads/"*)
+      if [ "$FAKE_BRANCH" = exists ]; then echo '{}'; return 0; fi
+      if [ "$FAKE_BRANCH" = fails ]; then echo "gh: Server Error (HTTP 500)" >&2; return 1; fi
+      echo "gh: Not Found (HTTP 404)" >&2; return 1 ;;
+    "api repos/${REPOSITORY}/git/ref/tags/"*)
+      if [ -z "\${FAKE_TAG_SHA+x}" ]; then echo "gh: Server Error (HTTP 500)" >&2; return 1; fi
+      printf '%s\\n' "$FAKE_TAG_SHA" ;;
     "api repos/${REPOSITORY}/git/refs")
       if [ "$FAKE_TAG" = exists ]; then echo "gh: Reference already exists (HTTP 422)" >&2; return 1; fi
       if [ "$FAKE_TAG" = fails ]; then echo "gh: Server Error (HTTP 500)" >&2; return 1; fi
+      printf '%s\\n' "$*" >> "$CREATED_LOG"
       echo '{}' ;;
     "workflow run")
       if [ "$FAKE_DISPATCH" = fails ]; then echo "gh: Resource not accessible by integration (HTTP 403)" >&2; return 1; fi ;;
@@ -169,13 +193,16 @@ interface JobRun {
   calls: string;
   /** What the refusal helper left for the comment step. */
   refusal: string;
+  /** The tag refs the fake GitHub really created (a refused create leaves nothing here). */
+  created: string;
   /** The `GITHUB_OUTPUT` values of the steps, as `steps.<id>.outputs.<name>`. */
   outputs: Record<string, string>;
 }
-/** Whether the job created a tag ref, and whether it started a workflow. */
-const tagged = (run: JobRun): boolean => run.calls.includes('git/refs');
+/** Whether the job asked GitHub to create a tag ref, whether one was created, and whether it started a workflow. */
+const tagTried = (run: JobRun): boolean => run.calls.includes('git/refs');
+const tagged = (run: JobRun): boolean => run.created !== '';
 const dispatched = (run: JobRun): boolean => run.calls.includes('gh workflow run');
-const commented = (run: JobRun): boolean => run.calls.includes(`/issues/${7}/comments`);
+const commented = (run: JobRun): boolean => run.calls.includes(`/issues/${PR_NUMBER}/comments`);
 const stepStatus = (run: JobRun, step: string): number | null | undefined => run.results.find(result => result.step === step)?.status;
 
 const hasBash = spawnSync('bash', ['-c', 'true']).status === 0;
@@ -183,7 +210,7 @@ const hasJq = spawnSync('jq', ['--version']).status === 0;
 
 /** Runs the job as the runner would for one closed pull request, in a scratch directory that holds only flat files. */
 const runJob = (pr: PullRequest, world: World = goodWorld()): JobRun => {
-  if (tagJob.if !== undefined && !guardHolds(tagJob.if, pr)) return { ran: false, results: [], calls: '', refusal: '', outputs: {} };
+  if (tagJob.if !== undefined && !guardHolds(tagJob.if, pr)) return { ran: false, results: [], calls: '', refusal: '', created: '', outputs: {} };
   const dir = mkdtempSync(join(tmpdir(), 'release-tag-'));
   try {
     const outputs: Record<string, string> = {};
@@ -205,12 +232,15 @@ const runJob = (pr: PullRequest, world: World = goodWorld()): JobRun => {
         GITHUB_REPOSITORY: REPOSITORY,
         GITHUB_RUN_ID: '4242',
         GH_LOG: join(dir, 'gh.log'),
+        CREATED_LOG: join(dir, 'created.log'),
+        FAKE_BRANCH: world.branch ?? 'absent',
         FAKE_TAG: world.tag ?? 'free',
         FAKE_DISPATCH: world.dispatch ?? 'works',
         ...resolved,
       };
       if (world.packageJson !== undefined) env['FAKE_CONTENTS'] = Buffer.from(world.packageJson).toString('base64').replace(/(.{60})/g, '$1\n');
       if (world.parent !== undefined) env['FAKE_PARENT'] = world.parent;
+      if (world.tagSha !== undefined) env['FAKE_TAG_SHA'] = world.tagSha;
       // The runner's default shell for `run:` is `bash -e {0}`; `set -euo pipefail` in the script is the script's own.
       const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', `${FAKE_GH}${step.run ?? ''}`], { env, cwd: dir, encoding: 'utf8' });
       results.push({ step: step.id ?? step.name ?? `step-${index}`, status: result.status, output: `${result.stdout}${result.stderr}` });
@@ -223,7 +253,7 @@ const runJob = (pr: PullRequest, world: World = goodWorld()): JobRun => {
       }
     });
     const read = (name: string): string => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf8') : '');
-    return { ran: true, results, calls: read('gh.log'), refusal: read('refusal.txt'), outputs };
+    return { ran: true, results, calls: read('gh.log'), refusal: read('refusal.txt'), created: read('created.log'), outputs };
   } finally {
     // The scratch directory is flat: its files go one by one, then the empty directory.
     for (const name of readdirSync(dir)) unlinkSync(join(dir, name));
@@ -256,8 +286,13 @@ describe('release-tag.yml', () => {
     expect(tag.concurrency?.['cancel-in-progress']).toBe(false);
   });
 
-  it('uses the job token and no secret, and names the pushed-tag workflow it starts', () => {
-    expect(tagJob.env?.['GH_TOKEN']).toBe('${{ github.token }}');
+  it('gives the job token only to the steps that call gh, and uses no secret', () => {
+    expect(tagJob.env).not.toHaveProperty('GH_TOKEN');
+    for (const step of tagJob.steps) {
+      const callsGh = /\bgh (?:api|workflow) /.test(step.run ?? '');
+      expect(step.env?.['GH_TOKEN'], step.id).toBe(callsGh ? '${{ github.token }}' : undefined);
+    }
+    expect(tagJob.steps.filter(step => step.env?.['GH_TOKEN'] !== undefined).map(step => step.id)).toEqual(['version', 'parent', 'tag', 'start', 'comment']);
     expect(tagCode).not.toMatch(/secrets\./);
     expect(tagCode).not.toContain('SDLC_RELEASE_TOKEN');
     expect(tagCode).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN/);
@@ -291,7 +326,7 @@ describe('release-tag.yml', () => {
       expect(run.ran).toBe(expected);
       if (!expected) {
         // Skipped: not one step ran, so nothing was tagged and nothing was started.
-        expect(run).toEqual({ ran: false, results: [], calls: '', refusal: '', outputs: {} });
+        expect(run).toEqual({ ran: false, results: [], calls: '', refusal: '', created: '', outputs: {} });
       }
     });
   });
@@ -325,11 +360,17 @@ describe('release-tag.yml', () => {
       expect(text).toContain('repos/$GH_REPO/git/refs');
       expect(text).toContain('ref=refs/tags/$tag');
       expect(text).toContain('sha=$MERGE_SHA');
-      expect(text).toContain('gh workflow run release.yml --ref "$tag"');
+      // The dispatch names the full ref, so a branch of the same name cannot be taken for the tag.
+      expect(text).toContain('gh workflow run release.yml --ref "refs/tags/$tag"');
+      expect(text).not.toContain('--ref "$tag"');
+      // Reads before the write: a branch of that name, and the commit an existing tag points at.
+      expect(text).toContain('repos/$GH_REPO/git/ref/heads/$tag');
+      expect(text).toContain('repos/$GH_REPO/git/ref/tags/$tag');
       expect(text).toContain('repos/$GH_REPO/issues/$PR_NUMBER/comments');
       // The tag is created, never moved or deleted.
       expect(text).not.toMatch(/-X\s*(?:PATCH|PUT|DELETE)|--method|--force|force=/);
       expect(text).not.toMatch(/git\/refs\/tags/);
+      expect(text.match(/gh api [^\n]*git\/refs"/g)).toHaveLength(1);
     });
 
     it('never puts an event field into a script: untrusted text reaches the shell only through env', () => {
@@ -361,7 +402,8 @@ describe('release-tag.yml', () => {
 
     it('checks the head branch with the strict version regex, and the Base line with a strict 40-hex regex', () => {
       const head = steps.find(step => step.id === 'head')?.run ?? '';
-      expect(head).toContain("^release/v([0-9]+\\.[0-9]+\\.[0-9]+)$");
+      // No leading zero in any part: each is 0 or starts with 1-9.
+      expect(head).toContain('^release/v((0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*))$');
       const base = steps.find(step => step.id === 'base')?.run ?? '';
       expect(base).toContain("^Base: ([0-9a-f]{40})$");
       expect(base).toContain("'^Base: '");
@@ -374,10 +416,15 @@ describe('release-tag.yml', () => {
       expect(steps.find(step => step.id === 'parent')?.env?.['BASE_SHA']).toBe('${{ steps.base.outputs.base }}');
     });
 
-    it('refuses a tag that exists, without moving it', () => {
+    it('refuses a tag that exists at another commit, without moving it, and a branch of the same name', () => {
       const script = steps.find(step => step.id === 'tag')?.run ?? '';
       expect(script).toContain('Reference already exists');
       expect(script).toContain('never moved');
+      expect(script).toContain('a tag of the same name would be ambiguous');
+      // The branch is looked up before the tag is created.
+      expect(script.indexOf('git/ref/heads/')).toBeGreaterThan(-1);
+      expect(script.indexOf('git/ref/heads/')).toBeLessThan(script.indexOf('git/refs"'));
+      expect(script).toContain('HTTP 404');
     });
   });
 });
@@ -396,11 +443,24 @@ describe.skipIf(!hasBash || !hasJq)('release-tag.yml, run against a fake gh', ()
     expect(calls).toEqual([
       `gh api repos/${REPOSITORY}/contents/package.json?ref=${MERGE_SHA} --jq .content`,
       `gh api repos/${REPOSITORY}/commits/${MERGE_SHA} --jq .parents[0].sha`,
+      `gh api repos/${REPOSITORY}/git/ref/heads/v1.2.3`,
       `gh api repos/${REPOSITORY}/git/refs -f ref=refs/tags/v1.2.3 -f sha=${MERGE_SHA}`,
-      'gh workflow run release.yml --ref v1.2.3',
+      'gh workflow run release.yml --ref refs/tags/v1.2.3',
     ]);
+    expect(tagged(run)).toBe(true);
     expect(commented(run)).toBe(false);
     expect(run.refusal).toBe('');
+  });
+
+  it.each([
+    ['all zeros', '0.0.1'],
+    ['two-digit parts', '10.20.30'],
+    ['a zero minor and patch', '2.0.0'],
+  ])('tags a version with %s', (_what, version) => {
+    const run = runJob(pullRequest({ headRef: `release/v${version}` }), goodWorld({ packageJson: JSON.stringify({ version }) }));
+    expect(run.results.map(result => result.status)).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(run.created).toContain(`ref=refs/tags/v${version} `);
+    expect(run.calls).toContain(`gh workflow run release.yml --ref refs/tags/v${version}`);
   });
 
   describe('the head branch', () => {
@@ -412,6 +472,10 @@ describe.skipIf(!hasBash || !hasJq)('release-tag.yml, run against a fake gh', ()
       ['a suffix', 'release/v1.2.3x'],
       ['a prefix before release', 'Release/v1.2.3'],
       ['a capital V', 'release/V1.2.3'],
+      ['a leading zero in the major part', 'release/v00.0.1'],
+      ['a leading zero in the major part of 01.2.3', 'release/v01.2.3'],
+      ['a leading zero in the minor part', 'release/v1.02.3'],
+      ['a leading zero in the patch part', 'release/v1.2.03'],
       ['no digits', 'release/vNEXT'],
       ['a command substitution', 'release/v1.2.3$(touch pwned)'],
       ['a semicolon', 'release/v1.2.3;echo pwned'],
@@ -421,7 +485,7 @@ describe.skipIf(!hasBash || !hasJq)('release-tag.yml, run against a fake gh', ()
       expect(run.ran).toBe(true);
       expect(stepStatus(run, 'head')).toBe(1);
       expect(run.results.map(result => result.step)).toEqual(['head', 'comment']);
-      expect(tagged(run)).toBe(false);
+      expect(tagTried(run)).toBe(false);
       expect(dispatched(run)).toBe(false);
       expect(commented(run)).toBe(true);
       expect(run.refusal).toContain('release/v<major>.<minor>.<patch>');
@@ -430,10 +494,19 @@ describe.skipIf(!hasBash || !hasJq)('release-tag.yml, run against a fake gh', ()
       expect(run.results.map(result => result.output).join('\n')).not.toContain('pwned');
     });
 
-    it('refuses a pull request that has no merge commit', () => {
-      const run = runJob(pullRequest({ mergeSha: '' }));
+    it.each([
+      ['no merge commit', ''],
+      ['an upper-case sha', MERGE_SHA.toUpperCase()],
+      ['a short sha', MERGE_SHA.slice(0, 7)],
+      ['a 41-character sha', `${MERGE_SHA}0`],
+      ['a sha with a path in it', `${MERGE_SHA.slice(0, 30)}/../x`],
+    ])('refuses a pull request with %s as its merge commit: nothing is read, tagged or started', (_what, mergeSha) => {
+      const run = runJob(pullRequest({ mergeSha }));
       expect(stepStatus(run, 'head')).toBe(1);
-      expect(tagged(run)).toBe(false);
+      expect(run.results.map(result => result.step)).toEqual(['head', 'comment']);
+      expect(run.calls).not.toContain('contents/package.json');
+      expect(tagTried(run)).toBe(false);
+      expect(dispatched(run)).toBe(false);
       expect(commented(run)).toBe(true);
     });
   });
@@ -458,7 +531,7 @@ describe.skipIf(!hasBash || !hasJq)('release-tag.yml, run against a fake gh', ()
       const run = runJob(pullRequest({ body: text }));
       expect(stepStatus(run, 'base')).toBe(1);
       expect(run.results.map(result => result.step)).toEqual(['head', 'base', 'comment']);
-      expect(tagged(run)).toBe(false);
+      expect(tagTried(run)).toBe(false);
       expect(dispatched(run)).toBe(false);
       expect(commented(run)).toBe(true);
       expect(run.refusal).toContain('Base');
@@ -488,7 +561,7 @@ describe.skipIf(!hasBash || !hasJq)('release-tag.yml, run against a fake gh', ()
       const run = runJob(pullRequest(), goodWorld({ packageJson }));
       expect(stepStatus(run, 'version')).toBe(1);
       expect(run.results.map(result => result.step)).toEqual(['head', 'base', 'version', 'comment']);
-      expect(tagged(run)).toBe(false);
+      expect(tagTried(run)).toBe(false);
       expect(dispatched(run)).toBe(false);
       expect(commented(run)).toBe(true);
       expect(run.refusal).toContain('package.json');
@@ -497,7 +570,7 @@ describe.skipIf(!hasBash || !hasJq)('release-tag.yml, run against a fake gh', ()
     it('refuses when package.json cannot be read at the merge commit', () => {
       const run = runJob(pullRequest(), goodWorld({ packageJson: undefined }));
       expect(stepStatus(run, 'version')).toBe(1);
-      expect(tagged(run)).toBe(false);
+      expect(tagTried(run)).toBe(false);
       expect(commented(run)).toBe(true);
     });
 
@@ -513,7 +586,7 @@ describe.skipIf(!hasBash || !hasJq)('release-tag.yml, run against a fake gh', ()
       expect(run.ran).toBe(true);
       expect(stepStatus(run, 'parent')).toBe(1);
       expect(run.results.map(result => result.step)).toEqual(['head', 'base', 'version', 'parent', 'comment']);
-      expect(tagged(run)).toBe(false);
+      expect(tagTried(run)).toBe(false);
       expect(dispatched(run)).toBe(false);
       expect(commented(run)).toBe(true);
       expect(run.refusal).toContain('sdlc release candidate');
@@ -531,7 +604,7 @@ describe.skipIf(!hasBash || !hasJq)('release-tag.yml, run against a fake gh', ()
     it('refuses when the merge commit cannot be read', () => {
       const run = runJob(pullRequest(), goodWorld({ parent: undefined }));
       expect(stepStatus(run, 'parent')).toBe(1);
-      expect(tagged(run)).toBe(false);
+      expect(tagTried(run)).toBe(false);
       expect(commented(run)).toBe(true);
     });
 
@@ -542,14 +615,78 @@ describe.skipIf(!hasBash || !hasJq)('release-tag.yml, run against a fake gh', ()
   });
 
   describe('the tag and the dispatch', () => {
-    it('refuses a tag that exists: it is not moved, the release is not started, and the pull request is told', () => {
-      const run = runJob(pullRequest(), goodWorld({ tag: 'exists' }));
+    it('refuses a tag that exists at another commit: it is not moved, the release is not started, and the pull request is told', () => {
+      const run = runJob(pullRequest(), goodWorld({ tag: 'exists', tagSha: MOVED_SHA }));
       expect(stepStatus(run, 'tag')).toBe(1);
       expect(run.results.map(result => result.step)).toEqual(['head', 'base', 'version', 'parent', 'tag', 'comment']);
+      expect(tagged(run)).toBe(false);
       expect(dispatched(run)).toBe(false);
       expect(commented(run)).toBe(true);
       expect(run.refusal).toContain('v1.2.3 already exists');
       expect(run.refusal).toContain('never moved');
+      // It read the tag, and wrote nothing else.
+      expect(run.calls).toContain(`gh api repos/${REPOSITORY}/git/ref/tags/v1.2.3 --jq .object.sha`);
+    });
+
+    it('refuses a tag that exists when the commit it points at cannot be read: it is not moved and nothing is started', () => {
+      const run = runJob(pullRequest(), goodWorld({ tag: 'exists', tagSha: undefined }));
+      expect(stepStatus(run, 'tag')).toBe(1);
+      expect(tagged(run)).toBe(false);
+      expect(dispatched(run)).toBe(false);
+      expect(commented(run)).toBe(true);
+      expect(run.refusal).toContain('never moved');
+    });
+
+    describe('a retry after an earlier run of the same merge made the tag', () => {
+      it('goes on to the dispatch when the tag already points at the merge commit, without touching the tag, and without a comment', () => {
+        const run = runJob(pullRequest(), goodWorld({ tag: 'exists', tagSha: MERGE_SHA }));
+        expect(run.results.map(result => result.status)).toEqual([0, 0, 0, 0, 0, 0]);
+        expect(run.results.map(result => result.step)).toEqual(['head', 'base', 'version', 'parent', 'tag', 'start']);
+        // The create was tried and refused; the tag was not written again, and nothing was moved.
+        expect(tagged(run)).toBe(false);
+        expect(dispatched(run)).toBe(true);
+        expect(run.calls).toContain('gh workflow run release.yml --ref refs/tags/v1.2.3');
+        expect(commented(run)).toBe(false);
+        expect(run.refusal).toBe('');
+      });
+
+      it('still refuses an existing tag at the merge commit of another pull request', () => {
+        const run = runJob(pullRequest({ mergeSha: MOVED_SHA }), goodWorld({ tag: 'exists', tagSha: MERGE_SHA, parent: BASE_SHA }));
+        expect(stepStatus(run, 'tag')).toBe(1);
+        expect(dispatched(run)).toBe(false);
+        expect(commented(run)).toBe(true);
+      });
+    });
+
+    describe('a branch named like the tag', () => {
+      it('refuses: nothing is created or started, and the pull request is told why', () => {
+        const run = runJob(pullRequest(), goodWorld({ branch: 'exists' }));
+        expect(stepStatus(run, 'tag')).toBe(1);
+        expect(run.results.map(result => result.step)).toEqual(['head', 'base', 'version', 'parent', 'tag', 'comment']);
+        expect(tagTried(run)).toBe(false);
+        expect(dispatched(run)).toBe(false);
+        expect(commented(run)).toBe(true);
+        expect(run.refusal).toContain('A branch named v1.2.3 exists; a tag of the same name would be ambiguous');
+      });
+
+      it('refuses when the lookup fails for any reason but a 404: it cannot tell that there is none', () => {
+        const run = runJob(pullRequest(), goodWorld({ branch: 'fails' }));
+        expect(stepStatus(run, 'tag')).toBe(1);
+        expect(tagTried(run)).toBe(false);
+        expect(dispatched(run)).toBe(false);
+        expect(commented(run)).toBe(true);
+        expect(run.refusal).toContain('could not be checked');
+      });
+
+      it('is looked up before the tag is created, and a 404 lets the job go on', () => {
+        const run = runJob(pullRequest(), goodWorld({ branch: 'absent' }));
+        const calls = run.calls.split('\n');
+        const branchAt = calls.findIndex(call => call.includes('git/ref/heads/v1.2.3'));
+        const createAt = calls.findIndex(call => call.includes('git/refs -f'));
+        expect(branchAt).toBeGreaterThan(-1);
+        expect(createAt).toBeGreaterThan(branchAt);
+        expect(tagged(run)).toBe(true);
+      });
     });
 
     it('fails, and says so, when GitHub refuses the tag for another reason', () => {
@@ -559,6 +696,8 @@ describe.skipIf(!hasBash || !hasJq)('release-tag.yml, run against a fake gh', ()
       expect(commented(run)).toBe(true);
       expect(run.refusal).toContain('could not be created');
       expect(run.refusal).not.toContain('already exists');
+      // The existing-tag path (which reads the tag) was not taken.
+      expect(run.calls).not.toContain('git/ref/tags/');
     });
 
     it('fails, and names the command that starts the release, when the dispatch fails after the tag was made', () => {
@@ -566,13 +705,13 @@ describe.skipIf(!hasBash || !hasJq)('release-tag.yml, run against a fake gh', ()
       expect(tagged(run)).toBe(true);
       expect(stepStatus(run, 'start')).toBe(1);
       expect(commented(run)).toBe(true);
-      expect(run.refusal).toContain('gh workflow run release.yml --ref v1.2.3');
+      expect(run.refusal).toContain('gh workflow run release.yml --ref refs/tags/v1.2.3');
     });
 
-    it('starts release.yml on the tag ref, not on a branch', () => {
+    it('starts release.yml on the full tag ref, never on a bare name that a branch could take', () => {
       const run = runJob(pullRequest());
-      expect(run.calls).toContain('gh workflow run release.yml --ref v1.2.3');
-      expect(run.calls).not.toMatch(/--ref (?:main|release\/)/);
+      expect(run.calls).toContain('gh workflow run release.yml --ref refs/tags/v1.2.3');
+      expect(run.calls).not.toMatch(/--ref (?!refs\/tags\/)/);
     });
   });
 
@@ -580,7 +719,7 @@ describe.skipIf(!hasBash || !hasJq)('release-tag.yml, run against a fake gh', ()
     it('says why, with the reason the failing step left and a link to the run, and runs only after a failure', () => {
       const run = runJob(pullRequest({ headRef: 'release/v1.2.3-rc.1' }));
       expect(run.results[run.results.length - 1]?.step).toBe('comment');
-      expect(run.calls).toContain(`gh api repos/${REPOSITORY}/issues/7/comments -f body=`);
+      expect(run.calls).toContain(`gh api repos/${REPOSITORY}/issues/${PR_NUMBER}/comments -f body=`);
       expect(run.calls).toContain(run.refusal.trim());
     });
 
@@ -602,19 +741,63 @@ describe('release.yml', () => {
     expect(releaseText).toMatch(/^on:\n {2}push:\n {4}tags: \['v\*'\]\n {2}workflow_dispatch:\n/m);
   });
 
-  it('explains the dispatch in its header comment', () => {
-    const header = releaseText.split('\nname: release')[0] ?? '';
+  // The header comment as running text: the leading `# ` of each line gone and the line breaks closed up.
+  const header = (releaseText.split('\nname: release')[0] ?? '').replace(/^# ?/gm, '').replace(/\s+/g, ' ');
+
+  it('explains the dispatch in its header comment, and that the tag check is a safety net, not access control', () => {
     expect(header).toContain('release-tag.yml');
     expect(header).toContain('workflow_dispatch');
+    expect(header).toContain('refs/tags/v<version>');
+    expect(header).toContain('safety net against a run on the wrong ref, not access control');
+    // What decides who may publish instead.
+    expect(header).toContain("`npm` environment's deployment rule (tags `v*`)");
+    expect(header).toContain('npm trusted-publisher entry naming that environment');
+    expect(header).toContain("repository's tag rules");
+    // The tag check is not presented as the thing that stops a run on a branch.
+    expect(header).not.toMatch(/fails the tag check/);
   });
 
-  it('keeps its jobs as they are, and no job reads the event: a dispatch run sees the same ref a pushed tag gives', () => {
+  it('keeps its three jobs, and no job reads the event: a dispatch run sees the same ref a pushed tag gives', () => {
     expect(Object.keys(release.jobs).sort()).toEqual(['github-release', 'publish', 'test']);
-    // The jobs read the tag from GITHUB_REF_NAME, which a dispatch on a tag ref sets as a push does.
+    // The jobs read the tag from GITHUB_REF_NAME and GITHUB_REF_TYPE, which a dispatch on a tag ref sets as a push does.
     const body = releaseText.slice(releaseText.indexOf('\njobs:'));
     expect(body).toContain('GITHUB_REF_NAME');
-    expect(body).not.toMatch(/github\.event|event_name|github\.ref\b|github\.head_ref/);
+    expect(body).not.toMatch(/github\.event|event_name|github\.ref\b|github\.head_ref|github\.ref_type/);
     expect(release.permissions).toEqual({ contents: 'read' });
+  });
+
+  it('runs publish and github-release in the environment npm, and the test job (which runs repository code) in none', () => {
+    expect(release.jobs['publish']?.environment).toBe('npm');
+    expect(release.jobs['github-release']?.environment).toBe('npm');
+    expect(release.jobs['test']?.environment).toBeUndefined();
+    // id-token: write is still on publish only, and contents: write on github-release only.
+    expect(release.jobs['publish']?.permissions).toEqual({ contents: 'read', 'id-token': 'write' });
+    expect(release.jobs['github-release']?.permissions).toEqual({ contents: 'write' });
+  });
+
+  describe('the tag check of the test job', () => {
+    const check = (release.jobs['test']?.steps ?? []).find(step => step.name === 'Check the tag matches package.json');
+    const script = check?.run ?? '';
+
+    it('refuses unless the ref type is tag, read from the env var GitHub sets, before it runs anything else', () => {
+      expect(script).toContain('"${GITHUB_REF_TYPE}" != "tag"');
+      expect(script).not.toContain('${{');
+      expect(script.indexOf('GITHUB_REF_TYPE')).toBeGreaterThan(-1);
+      expect(script.indexOf('GITHUB_REF_TYPE')).toBeLessThan(script.indexOf('node '));
+      expect(script).toContain('does not match package.json');
+    });
+
+    it.skipIf(!hasBash)('fails with an error annotation on a branch, even one named like the version, before it reads package.json', () => {
+      const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+        // No node on this PATH: a run that got past the ref type check would end with status 127, not 1.
+        env: { PATH: '/usr/bin:/bin', GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: 'v1.2.3' },
+        cwd: tmpdir(),
+        encoding: 'utf8',
+      });
+      expect(result.status).toBe(1);
+      expect(`${result.stdout}${result.stderr}`).toContain('::error::');
+      expect(`${result.stdout}${result.stderr}`).not.toContain('does not match package.json');
+    });
   });
 });
 
@@ -647,6 +830,38 @@ describe('CONTRIBUTING.md "Later releases"', () => {
     expect(section).toContain('Base:');
     expect(section).toContain('first parent');
     expect(section).toMatch(/nothing is tagged/i);
+    expect(section).toMatch(/branch named `v<version>`/);
+  });
+
+  it('says how to recover when the dispatch fails after the tag was made', () => {
+    expect(section).toContain('re-run the failed job');
+    expect(section).toContain('gh workflow run release.yml --ref refs/tags/v<version>');
+  });
+
+  describe('the owner setup before the first batched release', () => {
+    const at = section.indexOf('Owner setup before the first batched release');
+    const setup = at === -1 ? '' : section.slice(at);
+
+    it('is there, and says the tag check is a safety net and not access control', () => {
+      expect(at).toBeGreaterThan(-1);
+      expect(setup).toMatch(/safety net/);
+      expect(setup).toMatch(/not access control/);
+    });
+
+    it.each([
+      ['the environment npm with the deployment rule on tags v*', ['environment `npm`', 'selected tags', '`v*`', 'required reviewer']],
+      ['the npm trusted publisher re-registered with the environment', ['trusted publisher', 'environment `npm`', 'npm trust github']],
+      ['a ruleset that blocks updating and deleting v* tags', ['ruleset', 'updating and deleting', '`v*`']],
+      ['a protected main that requires a review', ['protected `main`', 'requires a review']],
+    ])('lists %s', (_what, terms) => {
+      for (const term of terms) expect(setup, term).toContain(term);
+    });
+
+    it('is a numbered list of four, followed by the open check and the SDLC_RELEASE_TOKEN fallback, which stay', () => {
+      expect(setup.match(/^\d\. /gm)).toHaveLength(4);
+      expect(setup).toContain('SDLC_RELEASE_TOKEN');
+      expect(setup).toContain('`workflow_dispatch` run of `release.yml`');
+    });
   });
 });
 
@@ -656,5 +871,13 @@ describe('CHANGELOG.md', () => {
     const unreleased = changelog.slice(changelog.indexOf('## [Unreleased]'), changelog.indexOf('\n## [', changelog.indexOf('## [Unreleased]') + 1));
     expect(unreleased).toContain('release-tag.yml');
     expect(unreleased).toContain('(#44)');
+  });
+
+  it('says that release.yml now runs publish and github-release in the environment npm and only on a tag', () => {
+    const changelog = read('CHANGELOG.md');
+    const unreleased = changelog.slice(changelog.indexOf('## [Unreleased]'), changelog.indexOf('\n## [', changelog.indexOf('## [Unreleased]') + 1));
+    expect(unreleased).toContain('environment `npm`');
+    expect(unreleased).toContain('refs/tags/v<version>');
+    expect(unreleased).not.toContain('gains a `workflow_dispatch` trigger and nothing else');
   });
 });

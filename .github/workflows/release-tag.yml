@@ -3,15 +3,18 @@
 # the tag `v<version>` at the merge commit and dispatches `release.yml` on that tag. A tag created with the job token
 # starts no workflow of its own, but a `workflow_dispatch` sent with the same token does; so the dispatch is what starts
 # the release, and `release.yml` keeps publishing under the name npm trusts. Pushing a `v*` tag by hand still works.
+# The dispatch names the full ref (refs/tags/v<version>), so a branch called v<version> cannot be taken for the tag.
 #
 # It tags only when all of this holds, and otherwise creates nothing, comments on the PR why, and fails:
 #   - the PR was merged, its head branch starts with `release/v`, and the head is in this repository (not a fork);
-#   - the head branch is exactly `release/v<major>.<minor>.<patch>`;
+#   - the head branch is exactly `release/v<major>.<minor>.<patch>`, with no leading zero in a part;
 #   - package.json at the merge commit says that version;
 #   - the PR body has exactly one `Base: <40-hex sha>` line, and the merge commit's first parent is that commit. When main
 #     moved after the candidate was built, the merge would ship tasks the PR does not list, so the owner has `sdlc release
 #     candidate` run again.
-# A tag that already exists is never moved: the job fails.
+# It also refuses when a branch named v<version> exists (a tag of the same name would be ambiguous). A tag is never moved:
+# one that exists at another commit fails the job, while one at the merge commit was made by an earlier run of this same
+# merge that failed at the dispatch, so a re-run of the job goes on to the dispatch.
 #
 # This job can write to the repository, so it runs no repository code and checks nothing out: it reads package.json and
 # the merge commit through the API, and uses only `gh` and `jq` of the runner with the job token. Text of the PR (the head
@@ -19,8 +22,11 @@
 # version and the sha are checked against a strict pattern before they are used.
 #
 # Open check, before the first release goes this way: npm trusted publishing must accept a `workflow_dispatch` run of
-# release.yml (it checks the repository and the workflow file). If it does not, the tag has to be pushed with a token the
-# owner stores (`SDLC_RELEASE_TOKEN`, not configured), and this workflow changes.
+# release.yml (it checks the repository, the workflow file and, once the owner registers it, the environment `npm` that the
+# publish job runs in). If it does not, the tag has to be pushed with a token the owner stores (`SDLC_RELEASE_TOKEN`, not
+# configured), and this workflow changes.
+# Who may publish is decided by the owner's settings (the environment `npm`, the npm trusted publisher, tag rules), not
+# by this workflow: see CONTRIBUTING.md, "Later releases".
 # Actions would be pinned to a full commit SHA (the tag in the comment); this workflow uses none.
 name: release-tag
 
@@ -53,8 +59,8 @@ jobs:
       actions: write
       # The comment that says why nothing was tagged.
       pull-requests: write
+    # The job token is given to the steps that call gh, one by one, and not to the others.
     env:
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
       MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
@@ -70,7 +76,8 @@ jobs:
             echo "::error::$1"
             exit 1
           }
-          re='^release/v([0-9]+\.[0-9]+\.[0-9]+)$'
+          # Each part is 0 or starts with 1-9: no leading zero.
+          re='^release/v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$'
           if [[ ! "$HEAD_REF" =~ $re ]]; then
             refuse "The head branch is not named release/v<major>.<minor>.<patch>, so no version can be read from it. Nothing was tagged."
           fi
@@ -110,6 +117,7 @@ jobs:
       - name: Check the version file at the merge commit
         id: version
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.head.outputs.version }}
         run: |
           set -euo pipefail
@@ -131,6 +139,7 @@ jobs:
       - name: Check the merge commit sits on the Base commit
         id: parent
         env:
+          GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ steps.base.outputs.base }}
         run: |
           set -euo pipefail
@@ -150,6 +159,7 @@ jobs:
       - name: Create the tag
         id: tag
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.head.outputs.version }}
         run: |
           set -euo pipefail
@@ -159,13 +169,32 @@ jobs:
             exit 1
           }
           tag="v$VERSION"
+          # A branch named like the tag would make the bare name v1.2.3 ambiguous for anything that does not say refs/tags/.
+          # Only a 404 says there is none; any other failure is a refusal, as the answer is not known.
+          if out="$(gh api "repos/$GH_REPO/git/ref/heads/$tag" 2>&1)"; then
+            refuse "A branch named $tag exists; a tag of the same name would be ambiguous. Nothing was tagged."
+          fi
+          case "$out" in
+            *'HTTP 404'*) ;;
+            *)
+              printf '%s\n' "$out"
+              refuse "Whether a branch named $tag exists could not be checked; the log of the run has GitHub's answer. Nothing was tagged." ;;
+          esac
           if out="$(gh api "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$tag" -f "sha=$MERGE_SHA" 2>&1)"; then
             echo "Tagged $tag at $MERGE_SHA."
           else
             printf '%s\n' "$out"
             case "$out" in
               *'Reference already exists'*)
-                refuse "The tag $tag already exists. A tag is never moved, so nothing was changed and the release was not started." ;;
+                # An earlier run of this same merge may have made the tag and then failed at the dispatch. A tag at the merge
+                # commit is that run's; a tag anywhere else is somebody else's, and is never moved.
+                if ! at="$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)"; then
+                  refuse "The tag $tag already exists and could not be read. A tag is never moved, so nothing was changed and the release was not started."
+                fi
+                if [ "$at" != "$MERGE_SHA" ]; then
+                  refuse "The tag $tag already exists and points at another commit. A tag is never moved, so nothing was changed and the release was not started."
+                fi
+                echo "The tag $tag already exists at the merge commit: an earlier run of this merge made it. Going on to start the release." ;;
               *)
                 refuse "The tag $tag could not be created; the log of the run has GitHub's answer. Nothing was tagged." ;;
             esac
@@ -174,6 +203,7 @@ jobs:
       - name: Start the release workflow on the tag
         id: start
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.head.outputs.version }}
         run: |
           set -euo pipefail
@@ -183,14 +213,17 @@ jobs:
             exit 1
           }
           tag="v$VERSION"
-          if ! gh workflow run release.yml --ref "$tag"; then
-            refuse "The tag $tag was created, but starting the release workflow failed. The owner can start it with: gh workflow run release.yml --ref $tag"
+          # The full ref: a branch of the same name cannot be taken for the tag.
+          if ! gh workflow run release.yml --ref "refs/tags/$tag"; then
+            refuse "The tag $tag was made, but starting the release workflow failed. Re-run the failed job (it finds the tag at the merge commit and starts the release), or start it with: gh workflow run release.yml --ref refs/tags/$tag"
           fi
-          echo "Started release.yml on $tag."
+          echo "Started release.yml on refs/tags/$tag."
 
       - name: Tell the pull request why the release did not start
         id: comment
         if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           file="$RUNNER_TEMP/refusal.txt"
