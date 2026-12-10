@@ -29,6 +29,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `sdlc task set-type` drops the checked block of a task that was not pulled when its type changes, with `warning: #41's Ready block was checked against "feature": publish its plan again`, because the block was checked against the old type's rules (`targets: []` is valid for `tooling`, not for `feature`). A reopened task loses its block together with its approvals. A pulled task keeps its block (#42).
 - The state schema stays `1`, and the block is an optional field of the planning stage (#42). An older `sdlc` reads a state that has a block without trouble, but when it publishes a plan it writes the stage without the block, so the task has no checked block and the pull check above refuses it until a current `sdlc` publishes the plan again. An older `sdlc` also refuses a config that sets `flow.ready`.
 
+### Fixed
+
+- A session started in a task worktree keeps its hooks after `sdlc worktree finish` removes that worktree, and is warned before it happens (#45).
+
 ## [0.5.2] - 2026-12-01
 
 A bug-fix release for `sdlc worktree finish`.

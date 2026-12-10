@@ -84,27 +84,27 @@
     {
       "path": ".claude/skills/accept/SKILL.md",
       "kind": "file",
-      "hash": "sha256:b0779dafcde37328254e90235fac0c6318d248b8a83abb75084294acf430a1b4"
+      "hash": "sha256:ba7c8305dabca99d20a046aad774e5abd4ade92097edb1e997048299891d61f0"
     },
     {
       "path": ".claude/skills/approve/SKILL.md",
       "kind": "file",
-      "hash": "sha256:dae14daaa7d56129d7a8fcb8043ed8d17462313c2173a7db89489b923077dee5"
+      "hash": "sha256:c73f3afe85a31f620cb249793523b16a0286c9caab39b4a38070ae8dd9060b1f"
     },
     {
       "path": ".claude/skills/cancel/SKILL.md",
       "kind": "file",
-      "hash": "sha256:559894581d7d6bc508ed63eb2e79f023c2f4a6cc63c9ba1674458b2a0d284496"
+      "hash": "sha256:103c6f7e879bdd3b81814e438cf4d0f47114ca4a81d245b1cf468f807a993a3a"
     },
     {
       "path": ".claude/skills/ran/SKILL.md",
       "kind": "file",
-      "hash": "sha256:c9edece9e7a493276477e6c94c8887c61c0061ff1c1e097d7f3c67cf87b116cd"
+      "hash": "sha256:6c535a5ef014ce7ee46b27f6cad84d5bea9d35e8cde0c4cb26f9f11c2f00ef4c"
     },
     {
       "path": ".claude/skills/sdlc-delivery/SKILL.md",
       "kind": "file",
-      "hash": "sha256:9a8b78da040c0ac124468e338a5d487cc6b85d120df8ad9f52f7d2299708c79d"
+      "hash": "sha256:4b05c72e9b403dd0207b7b7f90ab303e2e8f8d662028e8079591844a8c213251"
     },
     {
       "path": ".claude/skills/sdlc-orientation/SKILL.md",
@@ -166,7 +166,7 @@
     {
       "path": "CLAUDE.md",
       "kind": "md-block",
-      "hash": "sha256:2a45cad6efdbe20153e0cb4ea6e7bf5a19ddff71d11575eeaa9a11a172827949"
+      "hash": "sha256:086d821517f5764eeaf53892145ee1eeaf7227cccf0fa5690b9b98b5564b837b"
     }
   ]
 }
