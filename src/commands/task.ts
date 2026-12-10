@@ -27,7 +27,7 @@ import {
   type CommandContext,
   type ContextFactory,
 } from './context.js';
-import { groupAdd, requireGroups } from './group.js';
+import { groupAdd, requireGroups, requireOpenGroup } from './group.js';
 
 /** What `--backlog` is refused with when the config has no `flow` block: the board has no Backlog option then. */
 const BACKLOG_NEEDS_FLOW = '--backlog needs a "flow" block in sdlc.config.yaml; add it and run "sdlc board ensure"';
@@ -40,15 +40,21 @@ const BACKLOG_NEEDS_FLOW = '--backlog needs a "flow" block in sdlc.config.yaml; 
  * block in the config, and is refused before anything is created without one.
  *
  * With `group` (the number of a feature group, which needs a `flow` block too and is refused the
- * same way) the task is made a member of that group once it is tracked. A link that fails leaves
- * the task created and tracked, and the error says to run `sdlc group add <group> <issue>`.
+ * same way) the group is checked first, before anything is created: an issue that is not a feature
+ * group, or a closed group, is refused and nothing is created or changed. The task is made a member
+ * of that group once it is tracked. A link that fails then (the tracker refuses it, or the group
+ * changed since) leaves the task created and tracked, and the error says to run
+ * `sdlc group add <group> <issue>`.
  */
 export async function taskNew(
   ctx: CommandContext,
   input: { title?: string; summary?: string; type: string; body?: string; issue?: number; backlog?: boolean; group?: number },
 ): Promise<{ issue: number; url: string }> {
   if (input.backlog === true && ctx.cfg.flow === undefined) throw new Error(BACKLOG_NEEDS_FLOW);
-  if (input.group !== undefined) requireGroups(ctx.cfg);
+  if (input.group !== undefined) {
+    requireGroups(ctx.cfg);
+    await requireOpenGroup(ctx, input.group);
+  }
   const created =
     input.issue !== undefined ? await adoptIssue(ctx, { ...input, issue: input.issue }) : await createTrackedIssue(ctx, input);
   if (input.group !== undefined) await linkToGroup(ctx, input.group, created.issue);

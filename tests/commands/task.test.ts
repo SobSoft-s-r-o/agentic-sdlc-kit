@@ -119,6 +119,74 @@ describe('taskNew with a group (--group)', () => {
     );
   });
 
+  describe('when the group is not usable', () => {
+    it('refuses an issue that is not a feature group before creating anything', async () => {
+      const h = setup();
+      handMade(h, 9);
+
+      await expect(taskNew(h.ctx, { title: 'T', summary: 'S', type: 'feature', group: 9 })).rejects.toThrow(
+        '#9 is not a feature group',
+      );
+
+      expect(h.tracker.issues).toHaveLength(1);
+      expect(h.tracker.writes).toBe(0);
+      expect(h.tracker.parents.size).toBe(0);
+    });
+
+    it('refuses a number that is no issue at all before creating anything', async () => {
+      const h = setup();
+
+      await expect(taskNew(h.ctx, { title: 'T', summary: 'S', type: 'feature', group: 99 })).rejects.toThrow(
+        '#99 is not a feature group',
+      );
+
+      expect(h.tracker.issues).toEqual([]);
+      expect(h.tracker.writes).toBe(0);
+    });
+
+    it('refuses a closed group before creating anything', async () => {
+      const h = setup();
+      const group = await newGroup(h);
+      await h.tracker.setIssueOpen(group, false, 'completed');
+      const writes = h.tracker.writes;
+
+      await expect(taskNew(h.ctx, { title: 'T', summary: 'S', type: 'feature', group })).rejects.toThrow(
+        'feature group #1 is closed',
+      );
+
+      expect(h.tracker.issues).toHaveLength(1);
+      expect(h.tracker.writes).toBe(writes);
+    });
+
+    it('leaves an issue it was to adopt untouched: no labels, no state, not on the board', async () => {
+      const h = setup();
+      handMade(h, 7);
+      const writes = h.tracker.writes;
+
+      await expect(taskNew(h.ctx, { issue: 7, type: 'bugfix', group: 99 })).rejects.toThrow('#99 is not a feature group');
+
+      expect(h.tracker.issues[0]).toMatchObject({ number: 7, labels: ['bug'], onBoard: false });
+      expect(h.tracker.comments).toEqual([]);
+      expect(h.tracker.writes).toBe(writes);
+    });
+
+    it('creates nothing when the groups cannot be read, and says which call failed', async () => {
+      const h = setup();
+      const group = await newGroup(h);
+      h.tracker.failNext('listGroups');
+
+      await expect(taskNew(h.ctx, { title: 'T', summary: 'S', type: 'feature', group })).rejects.toThrow(/listGroups failed/);
+
+      expect(h.tracker.issues).toHaveLength(1);
+      await expect(taskNew(h.ctx, { title: 'T', summary: 'S', type: 'feature', group })).resolves.toMatchObject({ issue: 2 });
+    });
+
+    it('checks the group before the rest of the input', async () => {
+      const h = setup();
+      await expect(taskNew(h.ctx, { title: '', summary: '', type: 'nope', group: 99 })).rejects.toThrow('#99 is not a feature group');
+    });
+  });
+
   describe('when the link fails', () => {
     it('leaves the task created and tracked, and says how to link it', async () => {
       const h = setup();
@@ -145,24 +213,19 @@ describe('taskNew with a group (--group)', () => {
       ).rejects.toThrow(/#2 is tracked but is not in group #1: .*addSubIssue.*injected by failNext.*run "sdlc group add 1 2"/);
     });
 
-    it('does so when the issue is not a feature group', async () => {
-      const h = setup();
-      handMade(h, 9);
-
-      await expect(taskNew(h.ctx, { title: 'T', summary: 'S', type: 'feature', group: 9 })).rejects.toThrow(
-        /#9 is not a feature group.*run "sdlc group add 9 10"/,
-      );
-      expect((await h.tracker.getTask(10)).state.type).toBe('feature');
-      expect(h.tracker.parents.size).toBe(0);
-    });
-
-    it('does so when the group is closed', async () => {
+    it('does so when the group is closed after it was checked, naming the group', async () => {
       const h = setup();
       const group = await newGroup(h);
-      await h.tracker.setIssueOpen(group, false, 'completed');
+      const listGroups = h.tracker.listGroups.bind(h.tracker);
+      let reads = 0;
+      h.tracker.listGroups = async () => {
+        const groups = await listGroups();
+        // The pre-check sees an open group; the link then finds it closed.
+        return ++reads === 1 ? groups : groups.map(found => ({ ...found, open: false }));
+      };
 
       await expect(taskNew(h.ctx, { title: 'T', summary: 'S', type: 'feature', group })).rejects.toThrow(
-        /feature group #1 is closed.*run "sdlc group add 1 2"/,
+        /#2 is tracked but is not in group #1: feature group #1 is closed.*run "sdlc group add 1 2"/,
       );
       expect((await h.tracker.getTask(2)).state.type).toBe('feature');
     });
@@ -249,6 +312,18 @@ describe('task new --group on the command line', () => {
 
     expect(h.err).toEqual(['Invalid group number "abc" (expected a positive integer such as 12)']);
     expect(process.exitCode).toBe(1);
+    expect(h.tracker.issues).toEqual([]);
+  });
+
+  it('prints the group error and exits 1, creating nothing, when the group is not a feature group', async () => {
+    const h = setup();
+    const root = program(h);
+
+    await run(root, 'task', 'new', '--title', 'T', '--summary', 'S', '--type', 'feature', '--group', '99');
+
+    expect(h.err).toEqual(['#99 is not a feature group']);
+    expect(process.exitCode).toBe(1);
+    expect(h.out).toEqual([]);
     expect(h.tracker.issues).toEqual([]);
   });
 

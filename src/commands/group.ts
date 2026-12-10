@@ -58,6 +58,13 @@ async function findGroup(ctx: CommandContext, group: number): Promise<IssueInfo>
   return found;
 }
 
+/** The open feature group `group`; refuses an issue that is not a feature group, and a closed group. */
+export async function requireOpenGroup(ctx: CommandContext, group: number): Promise<IssueInfo> {
+  const found = await findGroup(ctx, group);
+  if (!found.open) throw new Error(`feature group #${group} is closed`);
+  return found;
+}
+
 /** The tracked task `issue`; refuses an issue that has no state comment. */
 async function findTask(ctx: CommandContext, issue: number): Promise<TrackedTask> {
   try {
@@ -77,8 +84,7 @@ async function findTask(ctx: CommandContext, issue: number): Promise<TrackedTask
 export async function groupAdd(ctx: CommandContext, input: { group: number; issue: number }): Promise<void> {
   requireGroups(ctx.cfg);
   const { group, issue } = input;
-  const found = await findGroup(ctx, group);
-  if (!found.open) throw new Error(`feature group #${group} is closed`);
+  await requireOpenGroup(ctx, group);
   const { state } = await findTask(ctx, issue);
   if (state.status === 'done') throw new Error(`#${issue} is ${state.outcome === 'cancelled' ? 'cancelled' : 'done'}`);
   await trackerStep('addSubIssue', issue, () => ctx.tracker.addSubIssue(group, issue));
