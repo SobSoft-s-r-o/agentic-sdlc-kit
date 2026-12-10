@@ -60,7 +60,7 @@ export interface ReconcileAction {
     | 'cancel_report'
     /** A feature group's issue closed: every member is done or cancelled, and at least one is done. `issue` is the group. */
     | 'group_closed'
-    /** A closed feature group reopened, with a comment, because a member is not done. `issue` is the group. */
+    /** A closed feature group reopened, and commented on, because a member is not done. `issue` is the group. */
     | 'group_reopened'
     /** The group's progress changed in this run; the detail is `<before> -> <after>`, as the board Status names them. `issue` is the group. */
     | 'group_status'
@@ -210,8 +210,9 @@ function runTracker(inner: Tracker, dryRun: boolean): Tracker {
  *    group, an issue labelled `sdlc:group`, is judged by the states its member tasks have after this run
  *    (the states that would be written, in a dry run). Groups and their sub-issues are read once. An open
  *    group whose members are all done or cancelled, at least one done, is closed (`group_closed`). A closed
- *    group with a member that is not done is reopened with a comment naming those members
- *    (`group_reopened`); a group with no member, or only cancelled ones, is not done and not reopened. The
+ *    group with a member that is not done is reopened, then commented on with the members that are not done
+ *    (`group_reopened`; a reopen that fails posts no comment, and a comment that fails after the reopen is an
+ *    `error` and is not retried, as the group is open); a group with no member, or only cancelled ones, is not done and not reopened. The
  *    Status of an open group on the board follows its progress (In progress, Awaiting deployment, Done);
  *    `group_status` is reported when this run changed the progress, and a board that is merely behind is
  *    repaired without a report, as for tasks. A closed group that stays closed is not touched. A sub-issue
@@ -781,11 +782,13 @@ async function reconcileGroup(
       if (!dryRun) await trackerStep('setIssueOpen', number, () => ctx.tracker.setIssueOpen(number, false, 'completed'));
       push('group_closed', 'group closed: every member is done or cancelled');
     } else if (reopening) {
-      if (!dryRun) {
-        await trackerStep('postComment', number, () => ctx.tracker.postComment(number, reopenComment(notDone)), 'the group was not reopened');
-        await trackerStep('setIssueOpen', number, () => ctx.tracker.setIssueOpen(number, true), 'the comment was posted; the group was not reopened');
-      }
+      // Reopen first: a reopen that keeps failing (a token that can comment but not reopen) must not post a comment on every run.
+      if (!dryRun) await trackerStep('setIssueOpen', number, () => ctx.tracker.setIssueOpen(number, true), 'the group was not reopened');
       push('group_reopened', `group reopened: not done: ${issueList(notDone)}`);
+      if (!dryRun) {
+        // The group is open now, so a later run does not reach this branch again: a comment that fails here is not retried.
+        await trackerStep('postComment', number, () => ctx.tracker.postComment(number, reopenComment(notDone)), 'the group was reopened without a comment');
+      }
     }
   } catch (error) {
     push('error', reasonOf(error));

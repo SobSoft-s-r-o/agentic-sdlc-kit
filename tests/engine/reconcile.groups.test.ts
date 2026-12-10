@@ -392,22 +392,58 @@ describe('reconcile: a group that is closed', () => {
     expect(visible(h, GROUP)).toEqual([]);
   });
 
-  it('posts nothing and stays closed when the comment cannot be posted, and retries next run', async () => {
+  it('reopens first and comments after, so a reopen that keeps failing never piles up comments', async () => {
     const h = setup();
     group(h, GROUP, { open: false });
     member(h, underway(11));
-    h.tracker.failNext('postComment');
+    h.tracker.failNext('setIssueOpen');
+    h.tracker.failNext('setIssueOpen');
+
+    const first = await reconcile(h.ctx, {});
+    const second = await reconcile(h.ctx, {});
+
+    for (const run of [first, second]) {
+      expect(run.errors).toBe(1);
+      expect(ofGroup(run.actions).at(-1)).toMatchObject({ issue: GROUP, kind: 'error' });
+      expect(kindsOf(run.actions)).not.toContain('group_reopened');
+    }
+    expect(visible(h, GROUP)).toEqual([]);
+    expect(issueOf(h, GROUP).open).toBe(false);
+  });
+
+  it('says in the error that the group was not reopened, and reopens it on the next run with the comment', async () => {
+    const h = setup();
+    group(h, GROUP, { open: false });
+    member(h, underway(11));
+    h.tracker.failNext('setIssueOpen');
 
     const failed = await reconcile(h.ctx, {});
 
-    expect(failed.errors).toBe(1);
-    expect(ofGroup(failed.actions).at(-1)).toMatchObject({ issue: GROUP, kind: 'error' });
-    expect(issueOf(h, GROUP).open).toBe(false);
+    expect(ofGroup(failed.actions).at(-1)!.detail).toBe(
+      'setIssueOpen failed for #7: FakeTracker.setIssueOpen failed (injected by failNext) (the group was not reopened)',
+    );
 
     const retried = await reconcile(h.ctx, {});
     expect(retried.errors).toBe(0);
     expect(kindsOf(retried.actions)).toEqual(['group_reopened']);
     expect(issueOf(h, GROUP).open).toBe(true);
+    expect(visible(h, GROUP)).toHaveLength(1);
+  });
+
+  it('keeps the group reopened and reports an error when the comment that follows the reopen cannot be posted', async () => {
+    const h = setup();
+    group(h, GROUP, { open: false });
+    member(h, underway(11));
+    h.tracker.failNext('postComment');
+
+    const result = await reconcile(h.ctx, {});
+
+    expect(result.errors).toBe(1);
+    expect(kindsOf(result.actions)).toEqual(['group_reopened', 'error']);
+    expect(ofGroup(result.actions).at(-1)!.detail).toContain('postComment');
+    expect(ofGroup(result.actions).at(-1)!.detail).toContain('without a comment');
+    expect(issueOf(h, GROUP).open).toBe(true);
+    expect(visible(h, GROUP)).toEqual([]);
   });
 });
 
