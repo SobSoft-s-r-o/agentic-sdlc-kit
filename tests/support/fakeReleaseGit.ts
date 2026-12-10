@@ -38,8 +38,13 @@ export class FakeReleaseGit {
   branch: Record<string, string> | undefined;
   /** A local branch of that name is left from an earlier run. */
   localBranch = false;
-  /** How many commits that local branch has that are not on the start point. */
-  localAhead = 0;
+  /**
+   * The commits that local branch has that are not on the start point, newest first, as
+   * `git log --format=%H%x00%P%x00%s` prints them: `[sha, parents, subject]`.
+   */
+  localCommits: [string, string, string][] = [];
+  /** Commits reachable from `origin/main` besides the base, for `merge-base --is-ancestor <sha> origin/main`. */
+  onDefault = new Set<string>();
   /** Linked worktrees besides the main checkout. */
   worktrees: string[] = [];
   /** The tags on origin, as `git ls-remote` lists them: name to the commit it points at. None by default. */
@@ -110,8 +115,11 @@ export class FakeReleaseGit {
     }
     if (line.startsWith('rev-parse --verify --quiet refs/heads/release/')) return this.localBranch ? ok(`${BASE}\n`) : fail(1);
     if (line === `worktree add --detach .worktrees/release ${BASE}`) return ok();
-    if (command === 'rev-list' && args[1] === '--count' && (args[2] ?? '').includes('..refs/heads/release/')) {
-      return ok(`${this.localAhead}\n`);
+    if (command === 'log' && args[1] === '--format=%H%x00%P%x00%s' && (args[2] ?? '').includes('..refs/heads/release/')) {
+      return ok(this.localCommits.map(commit => `${commit.join('\0')}\n`).join(''));
+    }
+    if (command === 'merge-base' && args[1] === '--is-ancestor' && args[3] === 'origin/main') {
+      return args[2] === BASE || this.onDefault.has(args[2] ?? '') ? ok() : fail(1);
     }
     if (line === 'worktree remove .worktrees/release') {
       return this.removeCode === 0 ? ok() : fail(this.removeCode, "fatal: '.worktrees/release' contains modified or untracked files");

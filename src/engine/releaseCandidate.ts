@@ -121,6 +121,24 @@ async function answer(git: GitRunner, args: string[]): Promise<string | undefine
   return text === '' ? undefined : text;
 }
 
+/**
+ * How many commits of `range` this command did not make and cannot make again: each one that is neither its own
+ * `release: v<version>` commit (one parent) nor a merge whose second parent is reachable from `remote` (the merge
+ * of `origin/<default>` it makes, conflicts settled or not).
+ */
+async function foreignCommits(git: GitRunner, range: string, version: string, remote: string): Promise<number> {
+  const log = await must(git, ['log', '--format=%H%x00%P%x00%s', range]);
+  let foreign = 0;
+  for (const line of log.split('\n').filter(entry => entry.trim() !== '')) {
+    const [, parentList = '', subject = ''] = line.split('\0');
+    const parents = parentList.split(' ').filter(Boolean);
+    if (parents.length === 1 && subject === `release: v${version}`) continue;
+    if (parents.length === 2 && (await git(['merge-base', '--is-ancestor', parents[1]!, remote])).code === 0) continue;
+    foreign += 1;
+  }
+  return foreign;
+}
+
 /** The git path of a config path: `./a` and `a` are one file. */
 const gitPath = (path: string): string => path.replace(/^(?:\.\/)+/, '');
 
@@ -199,7 +217,8 @@ async function releaseGate(
  *    so neither depends on the user's checkout. A version that is not the one the plan read is refused.
  * 3. The work is done in the linked worktree `.worktrees/release`, detached at the base: a new branch from the
  *    base, or the branch from `origin` with `origin/<default>` merged into it. A local branch of that name is reset
- *    to the start point only when it has no commit the start point lacks; otherwise the run is refused. A merge
+ *    to the start point only when every commit the start point lacks is one this command makes (`foreignCommits`):
+ *    its own `release: v<version>` commit, or a merge of `origin/<default>`; otherwise the run is refused. A merge
  *    that conflicts only in the two release files is settled with the content written anyway; any other conflict
  *    is aborted and refused.
  * 4. The version file gets the version; the changelog is rebuilt from the base's (`rebuildChangelog`), so a
@@ -265,14 +284,14 @@ export async function releaseCandidate(
   let committed = false;
   let gate: { gate: GateOutcome; summary: string };
   try {
-    // A local branch of that name is this command's own, left by a run that did not push it: it is reset, but
-    // only when that loses nothing. Commits on it that the start point lacks (a merge made by hand) are the owner's.
+    // A local branch of that name is this command's own, left by a run that did not push it (a failed push): it is
+    // reset, but only when that loses nothing this command cannot make again. Any other commit on it is the owner's.
     const start = onRemote ? `origin/${branch}` : base;
     if (onLocal) {
-      const ahead = Number((await must(wt, ['rev-list', '--count', `${start}..refs/heads/${branch}`])).trim());
-      if (!Number.isInteger(ahead) || ahead > 0) {
+      const foreign = await foreignCommits(wt, `${start}..refs/heads/${branch}`, version, remote);
+      if (foreign > 0) {
         throw new Error(
-          `the local branch ${branch} has ${ahead} commit(s) that are not on ${start}: ` +
+          `the local branch ${branch} has ${foreign} commit(s) that are not on ${start} and were not made by sdlc release candidate: ` +
             'push it or delete it yourself, then run sdlc release candidate again',
         );
       }

@@ -280,17 +280,32 @@ describe('releaseCandidate on a new release branch', () => {
     expect(h.git.lines('release')).toContain(`checkout -B release/v0.6.0 ${BASE}`);
   });
 
+  it('resets a local branch left by a run whose push failed: only its own release commit is on it', async () => {
+    const h = setup();
+    members(h);
+    h.git.localBranch = true;
+    h.git.localCommits = [['1'.repeat(40), BASE, 'release: v0.6.0']];
+
+    await h.candidate();
+
+    expect(h.git.lines('release')).toContain(`log --format=%H%x00%P%x00%s ${BASE}..refs/heads/release/v0.6.0`);
+    expect(h.git.lines('release')).toContain(`checkout -B release/v0.6.0 ${BASE}`);
+  });
+
   it('refuses a local branch with commits that are not on the start point, naming it and the count, and cleans up', async () => {
     const h = setup();
     members(h);
     h.git.localBranch = true;
-    h.git.localAhead = 2;
+    h.git.localCommits = [
+      ['1'.repeat(40), '2'.repeat(40), 'release: v0.6.0'],
+      ['2'.repeat(40), BASE, 'Fix a typo by hand'],
+    ];
 
     await expect(h.candidate()).rejects.toThrow(
-      /release\/v0\.6\.0 has 2 commit\(s\) that are not on .*: push it or delete it yourself, then run sdlc release candidate again/,
+      /release\/v0\.6\.0 has 1 commit\(s\) that are not on .*: push it or delete it yourself, then run sdlc release candidate again/,
     );
 
-    expect(h.git.lines('release')).toContain(`rev-list --count ${BASE}..refs/heads/release/v0.6.0`);
+    expect(h.git.lines('release')).toContain(`log --format=%H%x00%P%x00%s ${BASE}..refs/heads/release/v0.6.0`);
     expect(h.git.lines().some(line => line.startsWith('checkout'))).toBe(false);
     expect(h.git.lines().some(line => line.startsWith('push'))).toBe(false);
     expect(h.git.lines('main')).toContain('worktree remove .worktrees/release');
@@ -355,26 +370,51 @@ describe('releaseCandidate on a release branch that exists', () => {
     const h = setup();
     existing(h);
     h.git.localBranch = true;
-    h.git.localAhead = 0;
 
     await h.candidate();
 
     expect(h.git.lines('release')).toEqual(
       expect.arrayContaining([
-        'rev-list --count origin/release/v0.6.0..refs/heads/release/v0.6.0',
+        'log --format=%H%x00%P%x00%s origin/release/v0.6.0..refs/heads/release/v0.6.0',
         'checkout -B release/v0.6.0 origin/release/v0.6.0',
       ]),
     );
   });
 
-  it('refuses a local branch with a merge made by hand that was not pushed, as it would be lost', async () => {
+  it('resets a local branch whose only extra commits are its own release commit and a merge of origin/main', async () => {
     const h = setup();
     existing(h);
     h.git.localBranch = true;
-    h.git.localAhead = 1;
+    const mainBefore = '3'.repeat(40);
+    h.git.onDefault.add(mainBefore);
+    h.git.localCommits = [
+      ['1'.repeat(40), '2'.repeat(40), 'release: v0.6.0'],
+      ['2'.repeat(40), `${'e'.repeat(40)} ${mainBefore}`, "Merge remote-tracking branch 'origin/main' into release/v0.6.0"],
+    ];
+
+    await h.candidate();
+
+    expect(h.git.lines('release')).toContain(`merge-base --is-ancestor ${mainBefore} origin/main`);
+    expect(h.git.lines('release')).toContain('checkout -B release/v0.6.0 origin/release/v0.6.0');
+  });
+
+  it('refuses a local branch with a merge of a branch that is not on origin/main, as it would be lost', async () => {
+    const h = setup();
+    existing(h);
+    h.git.localBranch = true;
+    h.git.localCommits = [['2'.repeat(40), `${'e'.repeat(40)} ${'4'.repeat(40)}`, "Merge branch 'hotfix' into release/v0.6.0"]];
 
     await expect(h.candidate()).rejects.toThrow(/release\/v0\.6\.0 has 1 commit\(s\) that are not on origin\/release\/v0\.6\.0/);
     expect(h.git.lines().some(line => line.startsWith('checkout'))).toBe(false);
+  });
+
+  it('refuses a release commit of another version on the local branch', async () => {
+    const h = setup();
+    existing(h);
+    h.git.localBranch = true;
+    h.git.localCommits = [['1'.repeat(40), 'e'.repeat(40), 'release: v0.5.9']];
+
+    await expect(h.candidate()).rejects.toThrow(/has 1 commit\(s\) that are not on/);
   });
 
   it('updates the open PR of the branch instead of opening a second one', async () => {
