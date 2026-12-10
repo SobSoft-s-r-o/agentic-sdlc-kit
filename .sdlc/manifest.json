@@ -61,7 +61,7 @@
       "path": ".claude/settings.json",
       "kind": "json-keys",
       "key": "hooks/PreToolUse",
-      "hash": "sha256:b144d7c506465bf2e7af2fc434ef35afc5f530617bda6ef2b5d2b3abc3855d56",
+      "hash": "sha256:de60e20cfcd2837acc88b6ead5529e475290c854b44f37105f5555443eead857",
       "marker": ".sdlc/hooks/run.sh",
       "createdFile": true
     },
@@ -69,7 +69,7 @@
       "path": ".claude/settings.json",
       "kind": "json-keys",
       "key": "hooks/SessionStart",
-      "hash": "sha256:de377ba0f6740126124cac45b0b1e0dd458a2e4b2393f133b68f4ed7d5cf2996",
+      "hash": "sha256:407b5af36d4abaf79f94450a397c8c3ef7796323653274243a1e3fce83631363",
       "marker": ".sdlc/hooks/run.sh",
       "createdFile": true
     },
@@ -77,7 +77,7 @@
       "path": ".claude/settings.json",
       "kind": "json-keys",
       "key": "hooks/UserPromptSubmit",
-      "hash": "sha256:adbd88d4bfc6a5aa76d0e3b463d17acf9538ea31fcc912567e68ca53b2448f04",
+      "hash": "sha256:e7ba46c0630e732d663b2a0246daf7601ea603543e63f95c6962f07c021a4317",
       "marker": ".sdlc/hooks/run.sh",
       "createdFile": true
     },

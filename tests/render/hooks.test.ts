@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -19,6 +19,7 @@ import {
 } from '../../src/render/hooks.js';
 import { mergeChanges } from '../../src/render/plan.js';
 import { expectGolden } from '../support/golden.js';
+import { isolatedEnv } from '../support/gitRepo.js';
 import { memoryFs } from '../support/memoryFs.js';
 
 const HEADER = `version: 1
@@ -45,7 +46,7 @@ const entryOf = (change: JsonKeysChange, event: string) => {
 
 const cmd = (harness: 'claude' | 'codex' | 'gemini', event: 'session-start' | 'prompt' | 'pre-tool'): string =>
   harness === 'claude'
-    ? `"$(cd "\${CLAUDE_PROJECT_DIR:-.}" && git rev-parse --show-toplevel)/.sdlc/hooks/run.sh" claude ${event}`
+    ? `"$(d="\${CLAUDE_PROJECT_DIR:-.}"; while [ ! -d "$d" ]; do d=$(dirname "$d"); done; cd "$d" && git rev-parse --show-toplevel)/.sdlc/hooks/run.sh" claude ${event}`
     : `"$(git rev-parse --show-toplevel)/.sdlc/hooks/run.sh" ${harness} ${event}`;
 
 describe('constants', () => {
@@ -56,12 +57,58 @@ describe('constants', () => {
   });
 
   it('hookCommand resolves the launcher from the git root and passes the harness and event', () => {
-    // Claude: the git root of its project directory, so a session that left the repository still finds it.
-    expect(hookCommand('claude', 'session-start')).toBe(
-      '"$(cd "${CLAUDE_PROJECT_DIR:-.}" && git rev-parse --show-toplevel)/.sdlc/hooks/run.sh" claude session-start',
+    // Claude: the git root of its project directory, or of the nearest parent that still exists, so a
+    // session that left the repository, or whose folder was removed, still finds it.
+    expect(hookCommand('claude', 'prompt')).toBe(
+      '"$(d="${CLAUDE_PROJECT_DIR:-.}"; while [ ! -d "$d" ]; do d=$(dirname "$d"); done; cd "$d" && git rev-parse --show-toplevel)/.sdlc/hooks/run.sh" claude prompt',
     );
     expect(hookCommand('codex', 'prompt')).toBe('"$(git rev-parse --show-toplevel)/.sdlc/hooks/run.sh" codex prompt');
     expect(hookCommand('gemini', 'pre-tool')).toBe('"$(git rev-parse --show-toplevel)/.sdlc/hooks/run.sh" gemini pre-tool');
+  });
+});
+
+describe('the claude hook command, run under /bin/sh', () => {
+  let base: string;
+  let repo: string;
+  let env: NodeJS.ProcessEnv;
+  beforeEach(() => {
+    base = mkdtempSync(join(tmpdir(), 'sdlc-hook-root-'));
+    repo = join(base, 'my repo'); // a space in the path: the command must still quote it
+    mkdirSync(repo);
+    env = isolatedEnv(join(base, 'home'));
+    execFileSync('git', ['init', '-q'], { cwd: repo, env });
+  });
+  afterEach(() => {
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  /** What the `"$(...)"` part of the command prints: the root it would look for the launcher in. */
+  function resolvedRoot(cwd: string, projectDir: string | undefined): string {
+    const command = hookCommand('claude', 'prompt');
+    const substitution = command.slice(0, command.indexOf(`/${HOOK_LAUNCHER}"`)); // `"$(...)`, without the closing quote
+    const result = spawnSync('/bin/sh', ['-c', `printf %s ${substitution}"`], {
+      cwd,
+      env: projectDir === undefined ? env : { ...env, CLAUDE_PROJECT_DIR: projectDir },
+      encoding: 'utf8',
+    });
+    expect(result.stderr).toBe('');
+    return result.stdout;
+  }
+
+  it('finds the git root when CLAUDE_PROJECT_DIR was removed (a session in a worktree that worktree finish took away)', () => {
+    const gone = join(repo, '.worktrees', '42-gone', 'sub');
+
+    expect(resolvedRoot(base, gone)).toBe(realpathSync(repo));
+  });
+
+  it('finds the git root of a CLAUDE_PROJECT_DIR that exists, wherever the session has gone', () => {
+    mkdirSync(join(repo, 'sub'));
+
+    expect(resolvedRoot(base, join(repo, 'sub'))).toBe(realpathSync(repo));
+  });
+
+  it('uses the working directory when CLAUDE_PROJECT_DIR is not set', () => {
+    expect(resolvedRoot(repo, undefined)).toBe(realpathSync(repo));
   });
 });
 
@@ -74,6 +121,15 @@ describe('isKitHookItem', () => {
         expect(isKitHookItem(group(hookCommand(harness, event)))).toBe(true);
         expect(isKitHookItem(group(`"$(git rev-parse --show-toplevel)/.sdlc/hooks/run.sh" ${harness} ${event}`))).toBe(true);
       }
+    }
+  });
+
+  it('still owns the 0.5.x claude command, which did not walk up to an existing directory', () => {
+    for (const event of ['session-start', 'prompt', 'pre-tool'] as const) {
+      expect(
+        isKitHookItem(group(`"$(cd "\${CLAUDE_PROJECT_DIR:-.}" && git rev-parse --show-toplevel)/.sdlc/hooks/run.sh" claude ${event}`)),
+        event,
+      ).toBe(true);
     }
   });
 
