@@ -3,14 +3,15 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { CommandContext } from '../../src/commands/context.js';
 import { buildProgram } from '../../src/cli.js';
 import { describeReleasePlan, registerReleaseCommand } from '../../src/commands/release.js';
 import { loadConfig, typeRegistry, type Config } from '../../src/config/schema.js';
 import { newTask } from '../../src/core/stateMachine.js';
-import type { TaskState } from '../../src/core/types.js';
+import type { QualityConfig, TaskState } from '../../src/core/types.js';
+import type { ReleaseContext } from '../../src/engine/releaseCandidate.js';
 import type { ReleasePlan } from '../../src/engine/releasePlan.js';
 import { GROUP_LABEL } from '../../src/tracker/types.js';
+import { BASE, FakeReleaseGit, ROOT } from '../support/fakeReleaseGit.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -22,6 +23,14 @@ const releaseCfg: Config = {
   flow: { wip: {}, ready: { maxTouch: 20 } },
   release: { versionFile: 'package.json', changelog: 'CHANGELOG.md' },
   targets: [...baseCfg.targets, { name: 'npm', environment: 'npm', deploy: { via: 'release' }, paths: [] }],
+};
+
+const QUALITY: QualityConfig = {
+  always: [],
+  fullWhen: ['package.json'],
+  skip: [],
+  scopes: [],
+  gates: { task: ['unit'], release: ['unit', 'integration', 'e2e'] },
 };
 
 let exitCode: typeof process.exitCode;
@@ -40,20 +49,24 @@ function setup(config: Config = releaseCfg) {
   const out: unknown[] = [];
   const err: string[] = [];
   let tick = 0;
-  const ctx: CommandContext = {
+  const git = new FakeReleaseGit();
+  git.base = {
+    'package.json': JSON.stringify({ name: 'shop', version: '0.5.2' }),
+    'CHANGELOG.md': '# Changelog\n\n## [Unreleased]\n\n- Search (#1)\n',
+  };
+  const exits: number[] = [];
+  const ctx: ReleaseContext = {
     tracker,
     cfg: config,
     now: () => new Date(Date.UTC(2026, 5, 1, 0, 0, ++tick)).toISOString(),
     out: data => out.push(data),
     err: text => err.push(text),
+    root: ROOT,
+    git: git.runner('main'),
+    inDir: () => ({ git: git.runner('release'), runGate: async () => exits.shift() ?? 0 }),
+    writeFile: git.writeFile,
   };
-  const files: Record<string, string> = { 'package.json': JSON.stringify({ name: 'shop', version: '0.5.2' }) };
-  const readRepoFile = async (_ctx: CommandContext, path: string): Promise<string> => {
-    const text = files[path];
-    if (text === undefined) throw new Error(`ENOENT: ${path}`);
-    return text;
-  };
-  return { tracker, ctx, out, err, files, readRepoFile };
+  return { tracker, ctx, out, err, git, files: git.base, exits };
 }
 type Harness = ReturnType<typeof setup>;
 
@@ -83,9 +96,9 @@ function holdingGroup(h: Harness): void {
   }
 }
 
-function program(h: Harness, withReader = true): Command {
+function program(h: Harness): Command {
   const root = new Command().exitOverride();
-  registerReleaseCommand(root, () => h.ctx, withReader ? h.readRepoFile : undefined);
+  registerReleaseCommand(root, () => h.ctx);
   return root;
 }
 const run = (root: Command, ...args: string[]) => root.parseAsync(['node', 'sdlc', ...args]);
@@ -270,7 +283,7 @@ describe('sdlc release plan', () => {
 
     await run(program(h), 'release', 'plan', '--release-version', '1.0.0', '--json');
 
-    expect(JSON.parse(h.out[0] as string)).toMatchObject({ version: '1.0.0', reason: 'set with --version' });
+    expect(JSON.parse(h.out[0] as string)).toMatchObject({ version: '1.0.0', reason: 'set with --release-version' });
     expect(h.tracker.milestones.map(m => m.title)).toEqual(['v1.0.0']);
   });
 
@@ -307,33 +320,111 @@ describe('sdlc release plan', () => {
     expect(JSON.parse(h.out[0] as string)).toMatchObject({ error: 'release needs a release block in sdlc.config.yaml' });
   });
 
-  it('reads the version file relative to the root of the checkout, by default', async () => {
+  it('reads the version file from origin/<default branch> after a fetch, not from the checkout', async () => {
     const h = setup();
-    h.ctx.repoRoot = repoRoot;
     h.tracker.seedTask(awaiting(1, 'bugfix'));
-    const current = (JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version: string }).version;
 
-    await run(program(h, false), 'release', 'plan', '--json');
+    await run(program(h), 'release', 'plan', '--json');
 
-    expect(JSON.parse(h.out[0] as string)).toMatchObject({ current });
+    expect(JSON.parse(h.out[0] as string)).toMatchObject({ current: '0.5.2', version: '0.5.3' });
+    expect(h.git.lines('main')).toEqual(['fetch origin', 'show origin/main:package.json']);
   });
 
-  it('says which file it could not read when the version file is not there', async () => {
+  it('says which file it could not read when the version file is not on origin', async () => {
     const h = setup({ ...releaseCfg, release: { versionFile: 'no/such/VERSION', changelog: 'CHANGELOG.md' } });
-    h.ctx.repoRoot = repoRoot;
     h.tracker.seedTask(awaiting(1));
 
-    await run(program(h, false), 'release', 'plan');
+    await run(program(h), 'release', 'plan');
 
     expect(process.exitCode).toBe(1);
-    expect(h.err.join('\n')).toContain('cannot read the version file no/such/VERSION');
+    expect(h.err.join('\n')).toContain("cannot read the version file no/such/VERSION: fatal: path 'no/such/VERSION' does not exist");
+  });
+
+  it('says so when the fetch fails, reading nothing', async () => {
+    const h = setup();
+    h.tracker.seedTask(awaiting(1));
+    h.git.fetchCode = 128;
+
+    await run(program(h), 'release', 'plan');
+
+    expect(process.exitCode).toBe(1);
+    expect(h.err.join('\n')).toContain('git fetch origin failed');
+    expect(h.git.lines()).toEqual(['fetch origin']);
+  });
+});
+
+describe('sdlc release candidate', () => {
+  it('builds the candidate, prints the PR link and exits 0', async () => {
+    const h = setup();
+    h.tracker.seedTask(awaiting(1));
+
+    await run(program(h), 'release', 'candidate');
+
+    expect(process.exitCode).toBeUndefined();
+    expect(h.err).toEqual([]);
+    expect(h.out).toHaveLength(1);
+    const text = h.out[0] as string;
+    expect(text).toContain('Release v0.6.0: opened PR #2 https://github.test/pull/2');
+    expect(text).toContain(`built on release/v0.6.0 from ${BASE.slice(0, 12)}`);
+    expect(text).toContain('Gate: no release gate configured');
+    expect(h.git.lines('release')).toContain('push origin release/v0.6.0');
+    expect(h.tracker.prs).toHaveLength(1);
+  });
+
+  it('exits 1 when the release gate fails, with the PR opened all the same', async () => {
+    const h = setup({ ...releaseCfg, quality: QUALITY });
+    h.tracker.seedTask(awaiting(1));
+    h.exits.push(1);
+
+    await run(program(h), 'release', 'candidate', '--json');
+
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(h.out[0] as string)).toMatchObject({ gate: 'failed', version: '0.6.0', pr: { number: 2 } });
+    expect(h.tracker.prs[0]!.body).toContain('failed');
+  });
+
+  it('takes the version from --release-version', async () => {
+    const h = setup();
+    h.tracker.seedTask(awaiting(1));
+
+    await run(program(h), 'release', 'candidate', '--release-version', '2.0.0', '--json');
+
+    expect(JSON.parse(h.out[0] as string)).toMatchObject({ version: '2.0.0', branch: 'release/v2.0.0' });
+  });
+
+  it('refuses a held plan: message on stderr, exit 1, no branch work and no PR', async () => {
+    const h = setup();
+    h.tracker.seedTask(awaiting(1));
+    holdingGroup(h);
+
+    await run(program(h), 'release', 'candidate');
+
+    expect(process.exitCode).toBe(1);
+    expect(h.out).toEqual([]);
+    expect(h.err.join('\n')).toContain('the release is held: group #100 Search overhaul by #2');
+    expect(h.git.lines()).toEqual(['fetch origin', 'show origin/main:package.json']);
+    expect(h.tracker.prs).toEqual([]);
+  });
+
+  it('names the closed PR of an earlier version', async () => {
+    const h = setup();
+    h.tracker.seedTask(awaiting(1));
+    h.tracker.prs.push({ number: 9, url: 'https://github.test/pull/9', merged: false, baseRef: 'main', body: '', head: 'release/v0.5.3' });
+
+    await run(program(h), 'release', 'candidate');
+
+    expect(h.out[0]).toContain('Closed PR #9 of an earlier version; its branch is kept.');
   });
 });
 
 describe('through the sdlc program', () => {
   function sdlc(h: Harness): Command {
-    h.ctx.repoRoot = repoRoot;
-    const root = buildProgram({ makeContext: () => h.ctx, out: text => h.out.push(text), err: text => h.err.push(text) });
+    const root = buildProgram({
+      makeContext: () => h.ctx,
+      makeReleaseContext: () => h.ctx,
+      out: text => h.out.push(text),
+      err: text => h.err.push(text),
+    });
     return root.exitOverride().configureOutput({ writeOut: text => h.out.push(text), writeErr: text => h.err.push(text) });
   }
 

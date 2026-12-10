@@ -144,7 +144,7 @@ export function nextVersion(
     if (compareVersions(to, from) <= 0) {
       throw new ReleaseError(`version ${formatVersion(to)} must be greater than ${formatVersion(from)}`);
     }
-    return { version: formatVersion(to), reason: 'set with --version' };
+    return { version: formatVersion(to), reason: 'set with --release-version' };
   }
 
   if (types.length === 0) throw new ReleaseError('no task type to base a version bump on');

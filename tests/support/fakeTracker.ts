@@ -372,9 +372,15 @@ export class FakeTracker implements Tracker {
       .sort((a, b) => a.number - b.number);
   }
 
-  /** An open PR into `base` that is no task's, numbered after every issue and PR; nothing checks the branches. */
+  /**
+   * An open PR into `base` that is no task's, numbered after every issue and PR. Refused, as GitHub refuses it
+   * with 422, while an open PR from the same head into the same base exists; nothing else checks the branches.
+   */
   async createPr(input: { head: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }> {
     this.begin('createPr', true);
+    if (this.prs.some(pr => pr.head === input.head && pr.baseRef === input.base && !pr.merged && !pr.closed)) {
+      throw new Error(`FakeTracker: a pull request for ${input.head} into ${input.base} already exists`);
+    }
     const number = maxOf([...this.issues.map(i => i.number), ...this.prs.map(p => p.number)]) + 1;
     const url = `https://github.test/pull/${number}`;
     this.prs.push({

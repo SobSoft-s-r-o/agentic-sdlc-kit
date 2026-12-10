@@ -123,7 +123,7 @@ describe('nextVersion', () => {
   });
 
   it('takes an override that is greater than the current version', () => {
-    expect(nextVersion('0.5.2', ['bugfix'], '1.0.0')).toEqual({ version: '1.0.0', reason: 'set with --version' });
+    expect(nextVersion('0.5.2', ['bugfix'], '1.0.0')).toEqual({ version: '1.0.0', reason: 'set with --release-version' });
   });
 
   it('takes an override that is lower than the bump the types would give, as long as it is above the current version', () => {

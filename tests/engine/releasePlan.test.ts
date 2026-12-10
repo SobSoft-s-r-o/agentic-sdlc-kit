@@ -283,7 +283,7 @@ describe('the version', () => {
 
     expect(await plan(h, { write: false, version: '1.0.0' })).toMatchObject({
       version: '1.0.0',
-      reason: 'set with --version',
+      reason: 'set with --release-version',
     });
   });
 

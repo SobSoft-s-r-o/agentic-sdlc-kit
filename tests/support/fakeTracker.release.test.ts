@@ -218,6 +218,26 @@ describe('FakeTracker release PRs', () => {
     });
   });
 
+  it('refuses a second open PR with the same head and base, as GitHub does with 422, and creates nothing', async () => {
+    const tracker = new FakeTracker();
+    await tracker.createPr(input);
+
+    await expect(tracker.createPr({ ...input, title: 'Again' })).rejects.toThrow(
+      /a pull request for release\/v1\.3\.0 into main already exists/,
+    );
+    expect(tracker.prs).toHaveLength(1);
+  });
+
+  it('opens a PR from a head whose earlier PR was closed or merged, or into another base', async () => {
+    const tracker = new FakeTracker();
+    tracker.prs.push(releasePr(30, 'release/v1.3.0', { closed: true }), releasePr(31, 'release/v1.3.0', { merged: true }));
+
+    await tracker.createPr(input);
+    await tracker.createPr({ ...input, base: 'next' });
+
+    expect(tracker.prs).toHaveLength(4);
+  });
+
   it('numbers the next issue after a PR it created', async () => {
     const tracker = trackerWith(40);
     const { number } = await tracker.createPr(input);
