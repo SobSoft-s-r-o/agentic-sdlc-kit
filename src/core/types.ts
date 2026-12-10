@@ -52,6 +52,16 @@ export interface FlowConfig {
   ready: { maxTouch: number };
 }
 
+/**
+ * The `release` section: the files a release changes. Both paths are relative to the repository root.
+ * `versionFile` is `package.json` or a text file that holds only the version; `changelog` is a Keep a
+ * Changelog file with a `## [Unreleased]` section.
+ */
+export interface ReleaseConfig {
+  versionFile: string;
+  changelog: string;
+}
+
 /** How far a test run goes: unit tests, then integration tests, then end-to-end tests. */
 export type GateLevel = 'unit' | 'integration' | 'e2e';
 

@@ -12,6 +12,7 @@ import type {
   GateLevel,
   Phase,
   QualityConfig,
+  ReleaseConfig,
   TaskTypeDef,
 } from '../core/types.js';
 import { validateMcpIds } from '../render/mcp.js';
@@ -183,6 +184,18 @@ function toFlowConfig(raw: z.output<typeof RawFlowSchema>): FlowConfig {
   };
 }
 
+/** A path in the repository: a string that is not empty after trimming. The text is kept as written. */
+const repoFile = z.string().refine(text => text.trim().length > 0, { message: 'must not be empty or blank' });
+
+const RawReleaseSchema = z.strictObject({
+  version_file: repoFile.default('package.json'),
+  changelog: repoFile.default('CHANGELOG.md'),
+});
+
+function toReleaseConfig(raw: z.output<typeof RawReleaseSchema>): ReleaseConfig {
+  return { versionFile: raw.version_file, changelog: raw.changelog };
+}
+
 export type TargetConfig = {
   name: string;
   environment: string;
@@ -219,6 +232,8 @@ const RawConfigSchema = z
     quality: RawQualitySchema.optional(),
     /** Opt-in Kanban flow: a Backlog before the work and a commitment point. Absent means the lifecycle as it was. */
     flow: RawFlowSchema.optional(),
+    /** Opt-in batched releases: which files a release changes. Absent means no `sdlc release` command works. */
+    release: RawReleaseSchema.optional(),
     task_types: z.strictObject({
       enabled: z.array(nonEmpty),
       custom: z.array(CustomTypeSchema).default([]),
@@ -415,6 +430,7 @@ export const ConfigSchema = RawConfigSchema.transform(raw => {
     qualityGate: raw.quality_gate,
     quality: raw.quality ? toQualityConfig(raw.quality) : undefined,
     flow: raw.flow ? toFlowConfig(raw.flow) : undefined,
+    release: raw.release ? toReleaseConfig(raw.release) : undefined,
     taskTypes: { enabled: raw.task_types.enabled, custom: raw.task_types.custom },
     targets,
     models: raw.models,

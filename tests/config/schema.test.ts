@@ -996,6 +996,61 @@ describe('flow section', () => {
   });
 });
 
+describe('release section', () => {
+  it('accepts an empty block and fills the defaults: package.json and CHANGELOG.md', () => {
+    expect(loadConfigFromString(withSections('\nrelease: {}\n')).release).toEqual({
+      versionFile: 'package.json',
+      changelog: 'CHANGELOG.md',
+    });
+  });
+
+  it('maps snake_case YAML to camelCase', () => {
+    const cfg = loadConfigFromString(withSections('\nrelease:\n  version_file: VERSION\n  changelog: docs/CHANGES.md\n'));
+    expect(cfg.release).toEqual({ versionFile: 'VERSION', changelog: 'docs/CHANGES.md' });
+  });
+
+  it('defaults the key that is left out', () => {
+    expect(loadConfigFromString(withSections('\nrelease:\n  version_file: VERSION\n')).release).toEqual({
+      versionFile: 'VERSION',
+      changelog: 'CHANGELOG.md',
+    });
+    expect(loadConfigFromString(withSections('\nrelease:\n  changelog: HISTORY.md\n')).release).toEqual({
+      versionFile: 'package.json',
+      changelog: 'HISTORY.md',
+    });
+  });
+
+  it('has no release without the block', () => {
+    const cfg = loadConfigFromString(withSections(''));
+    expect(cfg.release).toBeUndefined();
+    expect('release' in cfg).toBe(true);
+  });
+
+  it('refuses an unknown key under release, naming it', () => {
+    const issues = issuesOf(withSections('\nrelease:\n  tag_prefix: v\n'));
+    expect(issues.map(i => i.path)).toEqual(['release']);
+    expect(issues[0].message).toContain('tag_prefix');
+  });
+
+  it.each([
+    ['version_file', '""'],
+    ['version_file', '"   "'],
+    ['version_file', '3'],
+    ['version_file', 'null'],
+    ['changelog', '""'],
+    ['changelog', '"\t"'],
+    ['changelog', '[CHANGELOG.md]'],
+    ['changelog', 'null'],
+  ])('refuses %s set to %s, naming the path', (key, value) => {
+    const issues = issuesOf(withSections(`\nrelease:\n  ${key}: ${value}\n`));
+    expect(issues.map(i => i.path)).toEqual([`release.${key}`]);
+  });
+
+  it('refuses a release block that is not a mapping', () => {
+    expect(issuesOf(withSections('\nrelease: yes\n')).map(i => i.path)).toEqual(['release']);
+  });
+});
+
 describe('typeRegistry and the commitment point', () => {
   const ALL_TYPES = `
 task_types:
