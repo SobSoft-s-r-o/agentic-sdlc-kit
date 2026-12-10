@@ -908,16 +908,16 @@ describe('flow section', () => {
     const cfg = loadConfigFromString(
       withSections('\nflow:\n  wip:\n    in_progress: 3\n    in_review: 5\n    awaiting_deployment: 12\n'),
     );
-    expect(cfg.flow).toEqual({ wip: { inProgress: 3, inReview: 5, awaitingDeployment: 12 } });
+    expect(cfg.flow).toEqual({ wip: { inProgress: 3, inReview: 5, awaitingDeployment: 12 }, ready: { maxTouch: 20 } });
   });
 
   it('reads a limit that is set and leaves the others out', () => {
     const cfg = loadConfigFromString(withSections('\nflow:\n  wip:\n    in_review: 2\n'));
-    expect(cfg.flow).toEqual({ wip: { inReview: 2 } });
+    expect(cfg.flow).toEqual({ wip: { inReview: 2 }, ready: { maxTouch: 20 } });
   });
 
   it('accepts an empty block: flow is on, no limit is set', () => {
-    expect(loadConfigFromString(withSections('\nflow: {}\n')).flow).toEqual({ wip: {} });
+    expect(loadConfigFromString(withSections('\nflow: {}\n')).flow).toEqual({ wip: {}, ready: { maxTouch: 20 } });
   });
 
   it('has no flow without the block', () => {
@@ -952,6 +952,47 @@ describe('flow section', () => {
     const issues = issuesOf(withSections('\nflow:\n  wip:\n    ready: 4\n'));
     expect(issues.map(i => i.path)).toEqual(['flow.wip']);
     expect(issues[0].message).toContain('ready');
+  });
+
+  it('defaults the touch limit of a Ready block to 20', () => {
+    expect(loadConfigFromString(withSections('\nflow:\n  wip: {}\n')).flow?.ready.maxTouch).toBe(20);
+  });
+
+  it('reads max_touch under ready as maxTouch', () => {
+    const cfg = loadConfigFromString(withSections('\nflow:\n  ready:\n    max_touch: 5\n'));
+    expect(cfg.flow).toEqual({ wip: {}, ready: { maxTouch: 5 } });
+  });
+
+  it('keeps the wip limits next to a ready limit', () => {
+    const cfg = loadConfigFromString(withSections('\nflow:\n  wip: { in_progress: 2 }\n  ready: { max_touch: 7 }\n'));
+    expect(cfg.flow).toEqual({ wip: { inProgress: 2 }, ready: { maxTouch: 7 } });
+  });
+
+  it('defaults max_touch when ready is empty', () => {
+    expect(loadConfigFromString(withSections('\nflow:\n  ready: {}\n')).flow?.ready.maxTouch).toBe(20);
+  });
+
+  it.each([
+    ['0', 0],
+    ['a negative number', -1],
+    ['a fraction', 1.5],
+    ['a string', '"3"'],
+    ['null', 'null'],
+  ])('refuses max_touch that is %s, naming the path', (_label, value) => {
+    const issues = issuesOf(withSections(`\nflow:\n  ready:\n    max_touch: ${value}\n`));
+    expect(issues.map(i => i.path)).toEqual(['flow.ready.max_touch']);
+  });
+
+  it('accepts max_touch of 50 and refuses 51, so the state comment stays under the limit of GitHub comments', () => {
+    expect(loadConfigFromString(withSections('\nflow:\n  ready:\n    max_touch: 50\n')).flow?.ready.maxTouch).toBe(50);
+    const issues = issuesOf(withSections('\nflow:\n  ready:\n    max_touch: 51\n'));
+    expect(issues.map(i => i.path)).toEqual(['flow.ready.max_touch']);
+  });
+
+  it('refuses an unknown key under ready, naming it', () => {
+    const issues = issuesOf(withSections('\nflow:\n  ready:\n    other: 1\n'));
+    expect(issues.map(i => i.path)).toEqual(['flow.ready']);
+    expect(issues[0].message).toContain('other');
   });
 });
 

@@ -8,6 +8,7 @@ import type { TaskState } from '../../src/core/types.js';
 import { statusReport } from '../../src/engine/status.js';
 import type { GitRunner } from '../../src/install/provision.js';
 import { FakeTracker } from '../support/fakeTracker.js';
+import { READY } from '../support/ready.js';
 
 const cfg = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
 const types = typeRegistry(cfg);
@@ -92,9 +93,12 @@ describe('statusReport', () => {
   });
 
   describe('with the flow config', () => {
-    const limited: Config = { ...cfg, flow: { wip: { inProgress: 2, inReview: 3 } } };
-    /** A task whose plan was approved `approvedAgo` days ago: Ready, waiting on no one. */
-    const ready = (issue: number, approvedAgo: number, type = 'feature'): TaskState =>
+    const limited: Config = { ...cfg, flow: { wip: { inProgress: 2, inReview: 3 }, ready: { maxTouch: 20 } } };
+    /**
+     * A task whose plan was approved `approvedAgo` days ago: Ready, waiting on no one. A feature plan carries
+     * its checked block (`checked`, the default); `analysis` has no planning phase, so no block.
+     */
+    const ready = (issue: number, approvedAgo: number, type = 'feature', checked = true): TaskState =>
       task(issue, type, {
         status: 'ready',
         phase: 'planning',
@@ -104,6 +108,7 @@ describe('statusReport', () => {
             revision: 1,
             publishedAt: ago(approvedAgo + 1),
             approval: { source: 'comment', ref: `https://example.test/c/${issue}`, by: 'shop-owner', at: ago(approvedAgo) },
+            ...(checked && type === 'feature' && { ready: READY }),
           },
         },
       });
@@ -135,6 +140,19 @@ describe('statusReport', () => {
       expect(issues(report.byStatus.ready)).toEqual([42, 41, 43, 45]);
     });
 
+    it('puts a Ready task whose plan has no checked block after the queue, by issue number: a bare pull would not take it', async () => {
+      const h = setup(limited);
+      // Approved first, but with no block: not a commitment, so it does not head the queue.
+      h.tracker.seedTask(ready(44, 20, 'feature', false));
+      h.tracker.seedTask(ready(42, 10));
+      h.tracker.seedTask(ready(41, 3));
+      h.tracker.seedTask(ready(43, 20, 'feature', false));
+
+      const report = await statusReport(h.ctx, { staleDays: 7 });
+
+      expect(issues(report.byStatus.ready)).toEqual([42, 41, 43, 44]);
+    });
+
     it('holds only the columns that have a limit, with their counts and issues', async () => {
       const h = setup(limited);
       h.tracker.seedTask(pulled(1));
@@ -151,7 +169,7 @@ describe('statusReport', () => {
     });
 
     it('has no wip key when flow sets no limit, though the Ready group is still in pull order', async () => {
-      const h = setup({ ...cfg, flow: { wip: {} } });
+      const h = setup({ ...cfg, flow: { wip: {}, ready: { maxTouch: 20 } } });
       h.tracker.seedTask(ready(41, 3));
       h.tracker.seedTask(ready(42, 10));
 
@@ -208,6 +226,63 @@ describe('statusReport', () => {
         ageDays: 10,
       },
     ]);
+  });
+
+  describe('the size and risk of the checked Ready block', () => {
+    const withBlock = (issue: number, overrides: Partial<TaskState> = {}): TaskState =>
+      task(issue, 'feature', {
+        status: 'ready',
+        phase: 'planning',
+        waitingOn: 'none',
+        stages: {
+          planning: { revision: 1, publishedAt: ago(2), ready: { ...READY, size: 'M', risk: 'high' } },
+        },
+        ...overrides,
+      });
+
+    it('carries size and risk when the planning stage stores a block', async () => {
+      const h = setup();
+      h.tracker.seedTask(withBlock(1));
+
+      const [summary] = (await statusReport(h.ctx, { staleDays: 7 })).byStatus.ready;
+
+      expect(summary).toMatchObject({ issue: 1, size: 'M', risk: 'high' });
+    });
+
+    it('carries neither key when the task has no block', async () => {
+      const h = setup();
+      h.tracker.seedTask(withBlock(1, { stages: { planning: { revision: 1, publishedAt: ago(2) } } }));
+      h.tracker.seedTask(task(2, 'feature', { status: 'in_progress', phase: 'implementation' }));
+
+      const report = await statusReport(h.ctx, { staleDays: 7 });
+
+      for (const summary of [...report.byStatus.ready, ...report.byStatus.in_progress]) {
+        expect('size' in summary, `#${summary.issue} size`).toBe(false);
+        expect('risk' in summary, `#${summary.issue} risk`).toBe(false);
+      }
+    });
+
+    it('carries them whatever the status: a pulled task keeps the block its plan was checked with', async () => {
+      const h = setup();
+      h.tracker.seedTask(withBlock(1, { status: 'in_progress', phase: 'implementation', waitingOn: 'agent', pulledAt: ago(1) }));
+      h.tracker.seedTask(withBlock(2, { status: 'in_review', phase: 'review', waitingOn: 'external', pulledAt: ago(1) }));
+
+      const report = await statusReport(h.ctx, { staleDays: 7 });
+
+      expect(report.byStatus.in_progress[0]).toMatchObject({ issue: 1, size: 'M', risk: 'high' });
+      expect(report.byStatus.in_review[0]).toMatchObject({ issue: 2, size: 'M', risk: 'high' });
+    });
+
+    it('carries them in the Ready group under the flow config too, and in the attention lists', async () => {
+      const h = setup({ ...cfg, flow: { wip: {}, ready: { maxTouch: 20 } } });
+      h.tracker.seedTask(withBlock(1, { stages: { planning: { revision: 1, publishedAt: ago(2), ready: READY } } }));
+      h.tracker.seedTask(withBlock(2, { status: 'paused', phase: 'planning', waitingOn: 'owner' }));
+
+      const report = await statusReport(h.ctx, { staleDays: 7 });
+
+      expect(report.byStatus.ready[0]).toMatchObject({ issue: 1, size: 'S', risk: 'low' });
+      expect(report.waitingOnOwner[0]).toMatchObject({ issue: 2, size: 'M', risk: 'high' });
+    });
   });
 
   it('honours the staleDays it is given', async () => {

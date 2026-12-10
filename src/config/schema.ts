@@ -3,6 +3,7 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { changedInHereDocument, changedInQuotes } from '../core/gate.js';
 import { compileGlob, GlobError } from '../core/glob.js';
+import { DEFAULT_MAX_TOUCH } from '../core/ready.js';
 import { buildTypeRegistry, ConfigError } from '../core/taskTypes.js';
 import type {
   EndsOn,
@@ -156,11 +157,20 @@ function toQualityConfig(raw: z.output<typeof RawQualitySchema>): QualityConfig 
 /** A work-in-progress limit: a whole number of at least 1; leaving it out means no limit. */
 const wipLimit = z.number().int().min(1).optional();
 
+/**
+ * The most `max_touch` can be set to. The checked block is stored in the task's state comment, which
+ * GitHub limits to 65,536 characters. A full record (30 acceptance items of 500 characters, 50 touch
+ * entries of 300) is about 32,000 characters, and about 62,000 in the worst case of characters that
+ * JSON must escape: still under that limit before the rest of the state.
+ */
+const MAX_TOUCH_LIMIT = 50;
+
 const RawFlowSchema = z.strictObject({
   wip: z.strictObject({ in_progress: wipLimit, in_review: wipLimit, awaiting_deployment: wipLimit }).prefault({}),
+  ready: z.strictObject({ max_touch: z.number().int().min(1).max(MAX_TOUCH_LIMIT).optional() }).optional(),
 });
 
-/** Only the limits that are set are kept, so a limit that is missing stays missing. */
+/** Only the limits that are set are kept, so a limit that is missing stays missing; `ready.maxTouch` always has a value. */
 function toFlowConfig(raw: z.output<typeof RawFlowSchema>): FlowConfig {
   const { in_progress, in_review, awaiting_deployment } = raw.wip;
   return {
@@ -169,6 +179,7 @@ function toFlowConfig(raw: z.output<typeof RawFlowSchema>): FlowConfig {
       ...(in_review !== undefined && { inReview: in_review }),
       ...(awaiting_deployment !== undefined && { awaitingDeployment: awaiting_deployment }),
     },
+    ready: { maxTouch: raw.ready?.max_touch ?? DEFAULT_MAX_TOUCH },
   };
 }
 
@@ -493,7 +504,7 @@ export function loadConfig(path: string): Config {
  * copy that says whether it has a commitment point (a `planning` phase); without `flow` the types
  * are the very objects they always were, with no `commitment` key.
  */
-export function typeRegistry(cfg: Config): Map<string, TaskTypeDef> {
+export function typeRegistry(cfg: Pick<Config, 'taskTypes' | 'flow'>): Map<string, TaskTypeDef> {
   const registry = buildTypeRegistry(cfg.taskTypes.enabled, cfg.taskTypes.custom);
   if (cfg.flow === undefined) return registry;
   return new Map(

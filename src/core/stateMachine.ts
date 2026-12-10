@@ -46,6 +46,15 @@ export function newTask(input: {
 }
 
 /**
+ * Whether the stage `phase` of a task of `type` carries a checked Ready block: the `planning` phase
+ * of a type with a commitment point (which only exists with `flow`). The plan of such a type is
+ * checked when it is published, and the checked record is stored with the revision.
+ */
+export function carriesReady(type: TaskTypeDef, phase: Phase): boolean {
+  return phase === 'planning' && type.commitment === true;
+}
+
+/**
  * True while the task's phase is in the type's list and not after `planning`: the work the
  * commitment point stands in front of. False for a type without `planning`, and for a phase the
  * type does not list (it counts as past the commitment point).
@@ -67,13 +76,40 @@ export function awaitsPull(state: Pick<TaskState, 'phase' | 'pulledAt' | 'stages
 }
 
 /**
+ * Whether the task is Ready but its plan has no checked Ready block: a task of a type with a commitment
+ * point whose plan was approved before `flow` was configured, or before the block existed. Such a plan is
+ * no commitment: the pull queue leaves the task out, and a pull refuses it until the plan is published again.
+ * False for a type that is not known.
+ */
+export function lacksReadyBlock(state: TaskState, type: TaskTypeDef | undefined): boolean {
+  return state.status === 'ready' && type?.commitment === true && state.stages.planning?.ready === undefined;
+}
+
+/**
+ * What to do with a plan that has no checked Ready block: the one guidance every hint gives where it would
+ * otherwise say to pull the task, as a pull of it is refused.
+ */
+export const noReadyBlockHint = (issue: number): string =>
+  `#${issue}'s plan has no checked Ready block: publish it again with "sdlc stage publish ${issue} planning --file <f> --needs-approval" and get the owner's approval`;
+
+/**
+ * Whether a task waits for the pull but its plan has no checked Ready block, so a pull of it is refused:
+ * the hints that would say to pull it say to publish the plan again instead. Unlike `lacksReadyBlock`
+ * it holds whatever the status says (Paused, In progress), as `awaitsPull` does.
+ */
+const awaitsPullWithoutBlock = (state: TaskState, type: TaskTypeDef): boolean =>
+  awaitsPull(state, type) && state.stages.planning?.ready === undefined;
+
+/**
  * Refuses a task of a type with a commitment point that is still before it and was never pulled:
  * its next step into implementation (a later phase, a review handoff) waits for `sdlc task pull`.
  */
 function assertPulled(state: TaskState, type: TaskTypeDef): void {
   if (type.commitment === true && state.pulledAt === undefined && beforeCommitment(state, type)) {
     throw new TransitionError(
-      `#${state.issue} has not been pulled: an approved plan makes it Ready, then run "sdlc task pull ${state.issue}"`,
+      awaitsPullWithoutBlock(state, type)
+        ? noReadyBlockHint(state.issue)
+        : `#${state.issue} has not been pulled: an approved plan makes it Ready, then run "sdlc task pull ${state.issue}"`,
     );
   }
 }
@@ -247,13 +283,17 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       }
       if (type.commitment === true && state.status === 'ready') {
         throw new TransitionError(
-          `#${state.issue} is Ready: pull it with "sdlc task pull ${state.issue}", or publish its plan again`,
+          lacksReadyBlock(state, type)
+            ? noReadyBlockHint(state.issue)
+            : `#${state.issue} is Ready: pull it with "sdlc task pull ${state.issue}", or publish its plan again`,
         );
       }
       // Whatever the status says (Paused, Blocked, In progress), an approved plan that was not pulled waits for the pull.
       if (awaitsPull(state, type)) {
         throw new TransitionError(
-          `#${state.issue} has an approved plan and has not been pulled: a phase cannot be started before "sdlc task pull ${state.issue}"; publish its plan again to change the plan`,
+          awaitsPullWithoutBlock(state, type)
+            ? noReadyBlockHint(state.issue)
+            : `#${state.issue} has an approved plan and has not been pulled: a phase cannot be started before "sdlc task pull ${state.issue}"; publish its plan again to change the plan`,
         );
       }
       if (target > type.phases.indexOf('planning')) assertPulled(state, type);
@@ -267,9 +307,21 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       if (!type.phases.includes(event.phase)) {
         throw new TransitionError(`phase "${event.phase}" is not part of task type "${type.id}"`);
       }
+      // The plan of a type with a commitment point carries the checked Ready block: the stage stores it, and a pull needs it.
+      const { ready } = event;
+      const storesReady = carriesReady(type, event.phase);
+      if (storesReady && ready === undefined) {
+        throw new TransitionError(
+          `the plan of #${state.issue} needs its checked sdlc-ready block: publish it with "sdlc stage publish ${state.issue} planning", which checks the block`,
+        );
+      }
       const revision = (next.stages[event.phase]?.revision ?? 0) + 1;
-      // A new revision drops the previous approval: it approved a result that no longer stands.
-      next.stages[event.phase] = { revision, publishedAt: now };
+      // A new revision drops the previous approval and block: they belong to a result that no longer stands.
+      next.stages[event.phase] = {
+        revision,
+        publishedAt: now,
+        ...(storesReady && ready !== undefined && { ready: structuredClone(ready) }),
+      };
       if (event.needsApproval) {
         next.status = 'paused';
         next.waitingOn = 'owner';
@@ -416,6 +468,8 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       delete next.pulledAt;
       // Approvals were for the work before the reopen; each stage must be approved again.
       for (const stage of Object.values(next.stages)) if (stage) delete stage.approval;
+      // The plan was checked for the work before the reopen: it must be published, and checked, again.
+      if (next.stages.planning) delete next.stages.planning.ready;
       // Back to the start so work can resume at any phase; owner actions must now postdate the reopen.
       next.phase = type.phases[0];
       next.reopenedAt = now;
@@ -438,6 +492,12 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       if (state.status !== 'ready' && state.status !== 'in_progress') {
         throw new TransitionError(
           `#${state.issue} is ${STATUS_LABELS[state.status]}, not Ready: it can be pulled once it is Ready or In progress again`,
+        );
+      }
+      // The plan was approved, but only a plan with a checked Ready block is a commitment: one approved before `flow` has none.
+      if (state.stages.planning?.ready === undefined) {
+        throw new TransitionError(
+          `#${state.issue} has no checked Ready block in its plan: publish the plan again (sdlc stage publish ${state.issue} planning --file <f> --needs-approval) and get the owner's approval`,
         );
       }
       // The pull starts the phase after `planning`; a type that ends on `planning` stays in it.

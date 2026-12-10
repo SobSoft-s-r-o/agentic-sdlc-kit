@@ -2,7 +2,7 @@ import type { CommandContext } from '../commands/context.js';
 import { taskIssueOf } from '../commands/githook.js';
 import { typeRegistry } from '../config/schema.js';
 import { readyQueue, wipCounts, type WipCount } from '../core/flow.js';
-import type { Phase, Status, TaskState, TaskTypeDef } from '../core/types.js';
+import type { Phase, ReadyRecord, Status, TaskState, TaskTypeDef } from '../core/types.js';
 import { listWorktrees, orphanWorktrees, type OrphanWorktree } from '../git/worktrees.js';
 import type { GitRunner } from '../install/provision.js';
 import { queuedCounts } from '../outbox/outbox.js';
@@ -20,6 +20,12 @@ export interface TaskSummary {
   updatedAt: string;
   /** Whole days between `updatedAt` and now; never negative. */
   ageDays: number;
+  /**
+   * The size and risk of the checked Ready block of the task's plan, whatever its status. Both are
+   * absent when the planning stage stores no block.
+   */
+  size?: ReadyRecord['size'];
+  risk?: ReadyRecord['risk'];
 }
 
 export interface StatusReport {
@@ -84,6 +90,7 @@ function ageInDays(updatedAt: string, nowMs: number): number {
 
 function summarize(task: TrackedTask, nowMs: number): TaskSummary {
   const { state } = task;
+  const ready = state.stages.planning?.ready;
   return {
     issue: task.issue,
     title: task.title,
@@ -93,6 +100,7 @@ function summarize(task: TrackedTask, nowMs: number): TaskSummary {
     pendingTargets: [...state.pendingTargets],
     updatedAt: state.updatedAt,
     ageDays: ageInDays(state.updatedAt, nowMs),
+    ...(ready !== undefined && { size: ready.size, risk: ready.risk }),
   };
 }
 
@@ -101,7 +109,8 @@ const pausedOn = (state: TaskState, who: TaskState['waitingOn']): boolean =>
 
 /**
  * The Ready tasks as `sdlc task pull` takes from them: the queue in pull order, then the Ready tasks
- * the queue leaves out (a type without a commitment point) by issue number.
+ * the queue leaves out by issue number: those of a type without a commitment point, and those whose
+ * plan has no checked Ready block, which a pull refuses.
  */
 function pullOrder(tasks: TrackedTask[], types: ReadonlyMap<string, TaskTypeDef>): TrackedTask[] {
   const ready = tasks.filter(task => task.state.status === 'ready');

@@ -3,6 +3,7 @@ import { editsAllowed } from '../../src/core/edits.js';
 import { applyEvent, newTask } from '../../src/core/stateMachine.js';
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
 import type { Approval, Phase, Status, TaskState, TaskTypeDef } from '../../src/core/types.js';
+import { READY } from '../support/ready.js';
 
 const typeDef = (id: string): TaskTypeDef => {
   const def = BUILTIN_TYPES.find(t => t.id === id);
@@ -17,12 +18,17 @@ const approval: Approval = {
   at: '2026-01-01T02:00:00.000Z',
 };
 
-/** A task of `typeId` in `phase` with `status`, optionally with an approved planning stage. */
-const task = (typeId: string, phase: Phase, status: Status, planApproved = false): TaskState => ({
+/**
+ * A task of `typeId` in `phase` with `status`, optionally with an approved planning stage, which stores
+ * its checked Ready block unless `checked` is false (a plan approved before `flow`, or before the block existed).
+ */
+const task = (typeId: string, phase: Phase, status: Status, planApproved = false, checked = true): TaskState => ({
   ...newTask({ issue: 7, type: typeDef(typeId), summary: 'Do the thing', now: '2026-01-01T00:00:00.000Z' }),
   phase,
   status,
-  stages: planApproved ? { planning: { revision: 1, publishedAt: '2026-01-01T01:00:00.000Z', approval } } : {},
+  stages: planApproved
+    ? { planning: { revision: 1, publishedAt: '2026-01-01T01:00:00.000Z', approval, ...(checked && { ready: READY }) } }
+    : {},
 });
 
 describe('editsAllowed', () => {
@@ -193,6 +199,63 @@ describe('editsAllowed', () => {
           allowed: false,
           rule: 'task-not-started',
           text: awaitsPullText,
+        });
+      });
+
+      describe('whose plan has no checked Ready block', () => {
+        const noBlockText =
+          '#7\'s plan has no checked Ready block: publish it again with "sdlc stage publish 7 planning --file <f> --needs-approval" and get the owner\'s approval';
+
+        it('is told to publish the plan again, not to pull, while it is Ready', () => {
+          expect(editsAllowed(task('feature', 'planning', 'ready', true, false), committed('feature'))).toEqual({
+            allowed: false,
+            rule: 'task-not-started',
+            text: noBlockText,
+          });
+        });
+
+        it('is told to publish the plan again, not to pull, in any other status', () => {
+          for (const status of ['in_progress', 'paused', 'blocked'] as const) {
+            expect(editsAllowed(task('feature', 'planning', status, true, false), committed('feature')), status).toEqual({
+              allowed: false,
+              rule: 'task-not-started',
+              text: noBlockText,
+            });
+          }
+          expect(editsAllowed(task('bugfix', 'debugging', 'in_progress', true, false), committed('bugfix'))).toEqual({
+            allowed: false,
+            rule: 'task-not-started',
+            text: noBlockText,
+          });
+        });
+
+        it('keeps the pull text once the plan has its block', () => {
+          expect(editsAllowed(task('feature', 'planning', 'ready', true), committed('feature'))).toEqual({
+            allowed: false,
+            rule: 'task-not-started',
+            text: '#7 is Ready; pull it with `sdlc task pull 7` before changing files for it',
+          });
+          expect(editsAllowed(task('feature', 'planning', 'in_progress', true), committed('feature'))).toEqual({
+            allowed: false,
+            rule: 'task-not-started',
+            text: awaitsPullText,
+          });
+        });
+
+        it('keeps the stage-start text of a Ready task of a type without a commitment point', () => {
+          expect(editsAllowed(task('feature', 'planning', 'ready', true, false), typeDef('feature'))).toEqual({
+            allowed: false,
+            rule: 'task-not-started',
+            text: '#7 is Ready; start its next phase with `sdlc stage start 7 <phase>` before changing files for it',
+          });
+        });
+
+        it('is not stopped once it was pulled: the pull is past the commitment', () => {
+          const pulled: TaskState = {
+            ...task('feature', 'implementation', 'in_progress', true, false),
+            pulledAt: '2026-01-01T03:00:00.000Z',
+          };
+          expect(editsAllowed(pulled, committed('feature'))).toEqual({ allowed: true });
         });
       });
 

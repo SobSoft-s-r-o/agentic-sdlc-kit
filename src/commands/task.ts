@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { applyEvent, beforeCommitment, newTask, TransitionError } from '../core/stateMachine.js';
+import { applyEvent, beforeCommitment, lacksReadyBlock, newTask, TransitionError } from '../core/stateMachine.js';
 import { typeRegistry } from '../config/schema.js';
 import { normalizeCommentUrl, recordedRefs, validateOwnerComment } from '../core/approvals.js';
 import { pullLosers, readyQueue, WIP_COLUMN_LABELS, wipCounts } from '../core/flow.js';
@@ -136,6 +136,9 @@ const weakensEnd = (from: EndsOn, to: EndsOn): boolean =>
  * to the new type's first phase, In progress, waiting on the agent, with a warning. Not touched: a
  * pulled task, and one that was already past the commitment point in its old type (work begun
  * before `flow` was turned on). An old type that is unknown counts as having none.
+ * The plan's checked Ready block belongs to the type it was checked against (its size, risk and
+ * targets follow the type's rules): a task that was not pulled loses it when its type changes, with
+ * a warning, and its plan must be published again before it can be pulled. A pulled task keeps it.
  * A change that weakens how the task ends (`weakensEnd`) needs, in enforce mode, an owner's
  * `/approve type <new-id>` comment newer than the task's last change and not recorded before;
  * observe mode allows it without one, with a warning. The approval used (or `unverified`) is
@@ -196,6 +199,14 @@ export async function taskSetType(
   if (state.status === 'ready' && state.type !== type.id) {
     next.status = 'in_progress';
     next.waitingOn = 'agent';
+  }
+  // The block was checked against the old type's rules. A task that was not pulled has to publish its plan again, so
+  // the block goes; a pulled task is past the commitment and keeps it. The stage is copied, as `state` is not ours to change.
+  const planning = state.stages.planning;
+  if (state.type !== type.id && state.pulledAt === undefined && planning?.ready !== undefined) {
+    const { ready: _checked, ...unchecked } = planning;
+    next.stages = { ...state.stages, planning: unchecked };
+    ctx.err?.(`warning: #${issue}'s Ready block was checked against "${state.type}": publish its plan again`);
   }
   // A type change cannot carry a task past the commitment point without a plan approval and the pull: it starts over.
   // Only work that was already past the commitment point in its old type (begun before `flow`) is left alone.
@@ -295,13 +306,20 @@ export function taskReopen(ctx: CommandContext, issue: number): Promise<TaskStat
 /** What `task pull` is refused with when the config has no `flow` block: no type has a commitment point then. */
 const PULL_NEEDS_FLOW = 'task pull needs a "flow" block in sdlc.config.yaml';
 
-/** The task that was pulled and its new state, or `null` when no task is Ready. */
-export type PullResult = { pulled: number; state: TaskState } | { pulled: null };
+/**
+ * The task that was pulled and its new state, or `null` when no task could be pulled. In that case
+ * `uncheckedReady` lists, by issue number, the Ready tasks whose plan has no checked Ready block (which
+ * is why none could be pulled); it is absent when there are none.
+ */
+export type PullResult = { pulled: number; state: TaskState } | { pulled: null; uncheckedReady?: number[] };
 
 /**
- * Moves a Ready task into implementation: the commitment point. The task is the named issue, which
- * must be Ready (or a task whose plan was approved before `flow` was configured), else the Ready
- * task whose plan was approved first; `{ pulled: null }` when none is. Refused, with nothing written,
+ * Moves a Ready task into implementation: the commitment point. The task is the named issue, else
+ * the Ready task whose plan was approved first and carries a checked Ready block; `{ pulled: null }`
+ * when none does, with the Ready tasks that have no block in `uncheckedReady`. A task needs that block
+ * to be pulled, named or not: a plan approved before `flow` was configured has none, so it must be
+ * published again, which checks its block, and approved again. A Ready task without a block is never
+ * chosen when no issue is named, and a named pull of it is refused. Refused, with nothing written,
  * while a column that has a work-in-progress limit has reached it. Needs a `flow` block.
  *
  * One scan of the open tasks decides. Two agents can pull at the same moment and both see a free
@@ -329,7 +347,12 @@ export async function taskPull(ctx: CommandContext, input: { issue?: number; age
     input.issue === undefined ? readyQueue(tracked, types)[0] : tracked.find(task => task.issue === input.issue);
   if (chosen === undefined) {
     if (input.issue !== undefined) throw new Error(`#${input.issue} is not an open tracked task`);
-    return { pulled: null };
+    // Ready, but no commitment: the queue leaves these out, so the agent is told why nothing was pulled.
+    const uncheckedReady = tracked
+      .filter(task => lacksReadyBlock(task.state, types.get(task.state.type)))
+      .map(task => task.issue)
+      .sort((a, b) => a - b);
+    return { pulled: null, ...(uncheckedReady.length > 0 && { uncheckedReady }) };
   }
   const type = types.get(chosen.state.type);
   if (type === undefined) {
@@ -405,11 +428,15 @@ export async function taskPull(ctx: CommandContext, input: { issue?: number; age
   throw new Error(`Not pulled: ${lost}; #${chosen.issue} is Ready again.`);
 }
 
-/** `Pulled #12: In progress, Implementation`, or that nothing is Ready. */
-const describePull = (result: PullResult): string =>
-  result.pulled === null
+/** `Pulled #12: In progress, Implementation`, or that no task is Ready, or that no Ready task has a checked plan. */
+const describePull = (result: PullResult): string => {
+  if (result.pulled !== null) {
+    return `Pulled #${result.pulled}: ${STATUS_LABELS[result.state.status]}, ${displayPhase(result.state.phase)}`;
+  }
+  return result.uncheckedReady === undefined
     ? 'No task is Ready.'
-    : `Pulled #${result.pulled}: ${STATUS_LABELS[result.state.status]}, ${displayPhase(result.state.phase)}`;
+    : 'No Ready task has a checked plan: publish its plan again (see sdlc status).';
+};
 
 /** Registers `sdlc task new|set-type|checkpoint|reopen|pull`. */
 export function registerTaskCommand(program: Command, makeContext: ContextFactory): void {
@@ -511,7 +538,7 @@ export function registerTaskCommand(program: Command, makeContext: ContextFactor
   task
     .command('pull')
     .description('Pull the next Ready task into implementation, or the one named, unless a work-in-progress limit is reached')
-    .argument('[issue]', 'issue number; without it the Ready task whose plan was approved first')
+    .argument('[issue]', 'issue number; without it the Ready task with a checked plan approved first')
     .option('--agent <text>', 'agent that takes the task, e.g. claude/developer')
     .option('--json', 'print machine-readable JSON')
     .action(async (issue: string | undefined, options: { agent?: string; json?: boolean }) => {

@@ -5,6 +5,7 @@ import type { Command } from 'commander';
 import type { Config } from '../config/schema.js';
 import { displayPhase, STATUS_LABELS } from '../core/projection.js';
 import { StateCommentError } from '../core/stateComment.js';
+import { oneLine } from '../core/text.js';
 import type { TaskState } from '../core/types.js';
 import { GhError } from '../github/gh.js';
 import type { GitRunner } from '../install/provision.js';
@@ -264,8 +265,8 @@ export function lookupTrackedTask(tracker: Pick<Tracker, 'getTask'>): TaskLookup
 
 // -- post-checkout -------------------------------------------------------------------------------------
 
-/** Text for one terminal line: control characters and runs of white space become one space. */
-export const oneLine = (text: string): string => text.replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, ' ').trim();
+// `oneLine` lives in core, where the Ready check uses it too; it is re-exported for the hooks that import it from here.
+export { oneLine };
 
 /** `task #12: In progress · Planning · next: Write the plan`. */
 export function describeCheckout(state: TaskState): string {

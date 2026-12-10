@@ -13,6 +13,7 @@ import { statusReport, type StatusReport, type TaskSummary } from '../../src/eng
 import { GAPS_FILE, OUTBOX_FILE } from '../../src/hooks/localLog.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 import { createTestRepo } from '../support/gitRepo.js';
+import { READY } from '../support/ready.js';
 
 const cfg = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
 const types = typeRegistry(cfg);
@@ -436,7 +437,7 @@ describe('describeStatus: the backlog, the Ready queue and the limits', () => {
   });
 
   describe('of a real report', () => {
-    const flow: Config = { ...cfg, flow: { wip: { inProgress: 2, inReview: 5 } } };
+    const flow: Config = { ...cfg, flow: { wip: { inProgress: 2, inReview: 5 }, ready: { maxTouch: 20 } } };
 
     it('prints the queue in pull order and the limits, and carries wip in the JSON', async () => {
       const h = setup(flow);
@@ -446,7 +447,9 @@ describe('describeStatus: the backlog, the Ready queue and the limits', () => {
           status: 'ready',
           phase: 'planning',
           waitingOn: 'none',
-          stages: { planning: { revision: 1, publishedAt: ago(approvedAgo + 1), approval: approval(ago(approvedAgo)) } },
+          stages: {
+            planning: { revision: 1, publishedAt: ago(approvedAgo + 1), approval: approval(ago(approvedAgo)), ready: READY },
+          },
         });
       h.tracker.seedTask(ready(21, 2), { title: 'Newer plan' });
       h.tracker.seedTask(ready(22, 9), { title: 'Older plan' });
@@ -475,6 +478,107 @@ describe('describeStatus: the backlog, the Ready queue and the limits', () => {
 
       expect(h.out[0]).toBe('In progress (1)\n  #23 Underway (feature, Implementation, 30d)');
     });
+  });
+});
+
+describe('sdlc status: the size and risk of a Ready task', () => {
+  const flow: Config = { ...cfg, flow: { wip: {}, ready: { maxTouch: 20 } } };
+  /** A task last updated just now, so its age is `0d`. */
+  const fresh = (issue: number, overrides: Partial<TaskState> = {}): TaskState =>
+    task(issue, { updatedAt: NOW, ...overrides });
+  const ready = (issue: number, planning: TaskState['stages']['planning']): TaskState =>
+    fresh(issue, { status: 'ready', phase: 'planning', waitingOn: 'none', stages: { planning } });
+  const checked = { revision: 1, publishedAt: ago(1), ready: { ...READY, size: 'M', risk: 'low' } } as const;
+  const unchecked = { revision: 1, publishedAt: ago(1) };
+
+  it('adds size and risk after the age of a Ready task with a checked block', async () => {
+    const h = setup(flow);
+    h.tracker.seedTask(ready(41, checked), { title: 'Title' });
+
+    await run(h);
+
+    expect(h.out[0]).toBe('Ready (1)\n  #41 Title (feature, Planning, 0d, size M, risk low)');
+  });
+
+  it('says the plan is not checked for a Ready task without a block', async () => {
+    const h = setup(flow);
+    h.tracker.seedTask(ready(41, unchecked), { title: 'Title' });
+
+    await run(h);
+
+    expect(h.out[0]).toContain('  #41 Title (feature, Planning, 0d, plan not checked: publish it again)');
+    expect(h.out[0]).not.toContain('size ');
+  });
+
+  it('adds nothing to a task that is not Ready, whether or not its plan was checked', async () => {
+    const h = setup(flow);
+    h.tracker.seedTask(fresh(1, { status: 'in_progress', phase: 'implementation', pulledAt: ago(1), stages: { planning: checked } }), {
+      title: 'Underway',
+    });
+    h.tracker.seedTask(fresh(2, { status: 'in_progress', phase: 'implementation', pulledAt: ago(1) }), { title: 'Older' });
+
+    await run(h);
+
+    expect(h.out[0]).toBe(
+      'In progress (2)\n  #1 Underway (feature, Implementation, 0d)\n  #2 Older (feature, Implementation, 0d)',
+    );
+  });
+
+  it('puts the new details after the age and before the pending targets', async () => {
+    const h = setup(flow);
+    h.tracker.seedTask({ ...ready(41, checked), pendingTargets: ['web'] }, { title: 'Title' });
+
+    await run(h);
+
+    expect(h.out[0]).toContain('#41 Title (feature, Planning, 0d, size M, risk low, pending: web)');
+  });
+
+  it('renders a summary that carries them, and one that does not', async () => {
+    const base: TaskSummary = {
+      issue: 41,
+      title: 'Title',
+      status: 'ready',
+      phase: 'planning',
+      type: 'feature',
+      pendingTargets: [],
+      updatedAt: NOW,
+      ageDays: 0,
+    };
+    const empty = await statusReport(setup().ctx, { staleDays: 7 });
+    const text = (summary: TaskSummary): string =>
+      describeStatus({ ...empty, byStatus: { ...empty.byStatus, ready: [summary] } }, 7);
+
+    expect(text({ ...base, size: 'S', risk: 'high' })).toContain('#41 Title (feature, Planning, 0d, size S, risk high)');
+    expect(text(base)).toContain('#41 Title (feature, Planning, 0d, plan not checked: publish it again)');
+    expect(text({ ...base, status: 'in_progress' })).toContain('#41 Title (feature, Planning, 0d)');
+  });
+
+  it('carries size and risk in the JSON only for a task that has a stored block', async () => {
+    const h = setup(flow);
+    h.tracker.seedTask(ready(41, checked), { title: 'Title' });
+    h.tracker.seedTask(ready(42, unchecked), { title: 'Other' });
+
+    await run(h, '--json');
+
+    const [first, second] = (JSON.parse(h.out[0] as string) as StatusReport).byStatus.ready;
+    expect(first).toMatchObject({ issue: 41, size: 'M', risk: 'low' });
+    expect(second).toMatchObject({ issue: 42 });
+    expect(second).not.toHaveProperty('size');
+    expect(second).not.toHaveProperty('risk');
+  });
+
+  it('adds no key to the JSON of tasks that have no stored block, with or without flow', async () => {
+    for (const config of [cfg, flow]) {
+      const h = setup(config);
+      h.tracker.seedTask(fresh(1, { status: 'in_progress', phase: 'implementation' }), { title: 'Underway' });
+
+      await run(h, '--json');
+
+      const [summary] = (JSON.parse(h.out[0] as string) as StatusReport).byStatus.in_progress;
+      expect(Object.keys(summary!).sort()).toEqual(
+        ['ageDays', 'issue', 'pendingTargets', 'phase', 'status', 'title', 'type', 'updatedAt'],
+      );
+    }
   });
 });
 
