@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$(cd \"${CLAUDE_PROJECT_DIR:-.}\" && git rev-parse --show-toplevel)/.sdlc/hooks/run.sh\" claude session-start",
+            "command": "\"$(d=\"${CLAUDE_PROJECT_DIR:-.}\"; while [ ! -d \"$d\" ]; do d=$(dirname \"$d\"); done; cd \"$d\" && git rev-parse --show-toplevel)/.sdlc/hooks/run.sh\" claude session-start",
             "timeout": 30
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$(cd \"${CLAUDE_PROJECT_DIR:-.}\" && git rev-parse --show-toplevel)/.sdlc/hooks/run.sh\" claude prompt",
+            "command": "\"$(d=\"${CLAUDE_PROJECT_DIR:-.}\"; while [ ! -d \"$d\" ]; do d=$(dirname \"$d\"); done; cd \"$d\" && git rev-parse --show-toplevel)/.sdlc/hooks/run.sh\" claude prompt",
             "timeout": 30
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$(cd \"${CLAUDE_PROJECT_DIR:-.}\" && git rev-parse --show-toplevel)/.sdlc/hooks/run.sh\" claude pre-tool",
+            "command": "\"$(d=\"${CLAUDE_PROJECT_DIR:-.}\"; while [ ! -d \"$d\" ]; do d=$(dirname \"$d\"); done; cd \"$d\" && git rev-parse --show-toplevel)/.sdlc/hooks/run.sh\" claude pre-tool",
             "timeout": 15
           }
         ]

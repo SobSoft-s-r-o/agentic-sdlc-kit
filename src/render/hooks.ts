@@ -34,9 +34,18 @@ export const HOOK_TIMEOUT_S = { 'session-start': 30, prompt: 30, 'pre-tool': 15 
  * Gemini's `GEMINI_PROJECT_DIR` is substituted into the command text before the shell sees it,
  * so those two use the git root of the working directory (see docs/notes/harness-hooks-2026-11.md).
  * The path is quoted for a root with spaces.
+ *
+ * Claude's command walks up from the project directory to the nearest one that exists. A session
+ * started in a task worktree keeps that worktree as its project directory, and `sdlc worktree finish`
+ * removes the folder under it: a plain `cd` there fails, the command gives no path, and the session
+ * loses every hook. Walking up ends in the checkout that held the worktree, whose git root is the
+ * launcher's.
  */
 export function hookCommand(harness: HookHarness, event: HookEventName): string {
-  const root = harness === 'claude' ? 'cd "${CLAUDE_PROJECT_DIR:-.}" && git rev-parse --show-toplevel' : 'git rev-parse --show-toplevel';
+  const root =
+    harness === 'claude'
+      ? 'd="${CLAUDE_PROJECT_DIR:-.}"; while [ ! -d "$d" ]; do d=$(dirname "$d"); done; cd "$d" && git rev-parse --show-toplevel'
+      : 'git rev-parse --show-toplevel';
   return `"$(${root})/${HOOK_LAUNCHER}" ${harness} ${event}`;
 }
 
@@ -45,14 +54,16 @@ const CURRENT_COMMANDS: readonly string[] = HOOK_HARNESSES.flatMap(harness => HO
 
 /**
  * The commands an earlier version of the kit rendered, which an install made then still holds: the
- * launcher under the git root of the working directory, for every harness (commit 448e5a7; Claude
- * Code's command has since moved to its project directory, Codex's and Gemini's has not). An exact
+ * launcher under the git root of the working directory, for every harness (commit 448e5a7), and
+ * Claude Code's command in 0.5.x, which went to its project directory with a plain `cd` (it fails
+ * once that folder is gone; Codex's and Gemini's commands have not changed since 448e5a7). An exact
  * list, so that a user hook that only looks alike (`"$(my-tool)/.sdlc/hooks/run.sh" claude prompt`,
  * another project's launcher) is never taken for the kit's.
  */
-const LEGACY_COMMANDS: readonly string[] = HOOK_HARNESSES.flatMap(harness =>
-  HOOK_EVENTS.map(event => `"$(git rev-parse --show-toplevel)/${HOOK_LAUNCHER}" ${harness} ${event}`),
-);
+const LEGACY_COMMANDS: readonly string[] = [
+  ...HOOK_HARNESSES.flatMap(harness => HOOK_EVENTS.map(event => `"$(git rev-parse --show-toplevel)/${HOOK_LAUNCHER}" ${harness} ${event}`)),
+  ...HOOK_EVENTS.map(event => `"$(cd "\${CLAUDE_PROJECT_DIR:-.}" && git rev-parse --show-toplevel)/${HOOK_LAUNCHER}" claude ${event}`),
+];
 
 /** Every command the kit owns: this version's and the earlier version's. */
 const RENDERED_COMMANDS: ReadonlySet<string> = new Set([...CURRENT_COMMANDS, ...LEGACY_COMMANDS]);
