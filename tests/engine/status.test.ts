@@ -7,6 +7,7 @@ import { newTask } from '../../src/core/stateMachine.js';
 import type { TaskState } from '../../src/core/types.js';
 import { statusReport } from '../../src/engine/status.js';
 import type { GitRunner } from '../../src/install/provision.js';
+import { GROUP_LABEL } from '../../src/tracker/types.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 import { READY } from '../support/ready.js';
 
@@ -659,5 +660,190 @@ describe('orphanWorktrees', () => {
 
     expect(calls.every(call => call[0] === 'worktree' && call[1] === 'list')).toBe(true);
     expect(h.tracker.writes).toBe(writes);
+  });
+});
+
+describe('groups', () => {
+  const flow: Config = { ...cfg, flow: { wip: {}, ready: { maxTouch: 20 } } };
+  const group = (h: ReturnType<typeof setup>, number: number, title: string, open = true): void => {
+    h.tracker.issues.push({ number, title, body: '', labels: [GROUP_LABEL], open, onBoard: true });
+  };
+  const member = (h: ReturnType<typeof setup>, groupNumber: number, state: TaskState, options = {}): void => {
+    h.tracker.seedTask(state, options);
+    h.tracker.parents.set(state.issue, groupNumber);
+  };
+  const doneTask = (issue: number): TaskState =>
+    task(issue, 'feature', { status: 'done', phase: 'delivery', outcome: 'completed', waitingOn: 'none' });
+  const cancelledTask = (issue: number): TaskState =>
+    task(issue, 'feature', { status: 'done', phase: 'delivery', outcome: 'cancelled', cancelReason: 'dropped', waitingOn: 'none' });
+  const inProgress = (issue: number): TaskState => task(issue, 'feature', { status: 'in_progress', phase: 'implementation' });
+
+  it('has no groups key without the flow config, and does not look for groups', async () => {
+    const h = setup();
+    group(h, 7, 'Search overhaul');
+    const listGroups = vi.spyOn(h.tracker, 'listGroups');
+
+    const report = await statusReport(h.ctx, { staleDays: 7 });
+
+    expect('groups' in report).toBe(false);
+    expect(listGroups).not.toHaveBeenCalled();
+  });
+
+  it('has an empty groups list with the flow config and no group', async () => {
+    const h = setup(flow);
+    h.tracker.seedTask(inProgress(1));
+
+    expect((await statusReport(h.ctx, { staleDays: 7 })).groups).toEqual([]);
+  });
+
+  it('lists an open group with its progress, its counts and its members', async () => {
+    const h = setup(flow);
+    group(h, 7, 'Search overhaul');
+    member(h, 7, awaiting(11, ago(2)), { title: 'Index' });
+    member(h, 7, awaiting(12, ago(1)), { title: 'Query' });
+
+    const report = await statusReport(h.ctx, { staleDays: 7 });
+
+    expect(report.groups).toHaveLength(1);
+    expect(report.groups?.[0]).toMatchObject({
+      issue: 7,
+      title: 'Search overhaul',
+      progress: 'awaiting_deployment',
+      merged: 2,
+      total: 2,
+      cancelled: 0,
+    });
+    expect(report.groups?.[0]?.members.map(m => [m.issue, m.title, m.status])).toEqual([
+      [11, 'Index', 'awaiting_deployment'],
+      [12, 'Query', 'awaiting_deployment'],
+    ]);
+  });
+
+  it('is in progress while a member is not awaiting deployment or done', async () => {
+    const h = setup(flow);
+    group(h, 7, 'Search overhaul');
+    member(h, 7, awaiting(11, ago(2)));
+    member(h, 7, inProgress(12));
+
+    expect((await statusReport(h.ctx, { staleDays: 7 })).groups?.[0]).toMatchObject({
+      progress: 'in_progress',
+      merged: 1,
+      total: 2,
+    });
+  });
+
+  it('leaves cancelled members out of the counts and reports them apart', async () => {
+    const h = setup(flow);
+    group(h, 7, 'Search overhaul');
+    member(h, 7, awaiting(11, ago(2)));
+    member(h, 7, awaiting(12, ago(2)));
+    member(h, 7, cancelledTask(13));
+
+    const [summary] = (await statusReport(h.ctx, { staleDays: 7 })).groups ?? [];
+
+    expect(summary).toMatchObject({ progress: 'awaiting_deployment', merged: 2, total: 2, cancelled: 1 });
+    expect(summary?.members.map(m => m.issue)).toEqual([11, 12, 13]);
+  });
+
+  it('leaves a closed group out', async () => {
+    const h = setup(flow);
+    group(h, 7, 'Shipped', false);
+    member(h, 7, doneTask(11), { open: false });
+    group(h, 8, 'Open group');
+    member(h, 8, inProgress(12));
+
+    expect((await statusReport(h.ctx, { staleDays: 7 })).groups?.map(g => g.issue)).toEqual([8]);
+  });
+
+  it('lists the groups by issue number', async () => {
+    const h = setup(flow);
+    group(h, 9, 'Second');
+    group(h, 8, 'First');
+
+    expect((await statusReport(h.ctx, { staleDays: 7 })).groups?.map(g => g.issue)).toEqual([8, 9]);
+  });
+
+  it('reads a member closed before the lookback, which the scan leaves out', async () => {
+    const h = setup(flow);
+    group(h, 7, 'Search overhaul');
+    member(h, 7, doneTask(11), { open: false, updatedAt: '2026-01-01T00:00:00.000Z' });
+    member(h, 7, awaiting(12, ago(1)));
+
+    const [summary] = (await statusReport(h.ctx, { staleDays: 7 })).groups ?? [];
+
+    expect(summary).toMatchObject({ progress: 'awaiting_deployment', merged: 2, total: 2 });
+    expect(summary?.members.map(m => m.issue)).toEqual([11, 12]);
+  });
+
+  it('does not read again a member the scan holds', async () => {
+    const h = setup(flow);
+    group(h, 7, 'Search overhaul');
+    member(h, 7, awaiting(11, ago(1)));
+    const getTask = vi.spyOn(h.tracker, 'getTask');
+
+    await statusReport(h.ctx, { staleDays: 7 });
+
+    expect(getTask).not.toHaveBeenCalled();
+  });
+
+  it('leaves out a sub-issue that is not a task', async () => {
+    const h = setup(flow);
+    group(h, 7, 'Search overhaul');
+    member(h, 7, awaiting(11, ago(1)));
+    h.tracker.issues.push({ number: 30, title: 'A note', body: '', labels: [], open: true, onBoard: false });
+    h.tracker.parents.set(30, 7);
+
+    const [summary] = (await statusReport(h.ctx, { staleDays: 7 })).groups ?? [];
+
+    expect(summary?.members.map(m => m.issue)).toEqual([11]);
+    expect(summary).toMatchObject({ progress: 'awaiting_deployment', merged: 1, total: 1 });
+  });
+
+  it('leaves out a group whose members cannot be read, and still reports the rest', async () => {
+    const h = setup(flow);
+    group(h, 7, 'Search overhaul');
+    member(h, 7, awaiting(11, ago(1)));
+    group(h, 8, 'Other');
+    member(h, 8, inProgress(12));
+    h.tracker.failNext('listSubIssues');
+
+    const report = await statusReport(h.ctx, { staleDays: 7 });
+
+    expect(report.groups?.map(g => g.issue)).toEqual([8]);
+    expect(issues(report.byStatus.in_progress)).toEqual([12]);
+  });
+
+  it('is still a report when the groups cannot be listed', async () => {
+    const h = setup(flow);
+    h.tracker.seedTask(inProgress(1));
+    h.tracker.failNext('listGroups');
+
+    const report = await statusReport(h.ctx, { staleDays: 7 });
+
+    expect(report.groups).toEqual([]);
+    expect(issues(report.byStatus.in_progress)).toEqual([1]);
+  });
+
+  it('writes nothing', async () => {
+    const h = setup(flow);
+    group(h, 7, 'Search overhaul');
+    member(h, 7, awaiting(11, ago(1)));
+    const writes = h.tracker.writes;
+
+    await statusReport(h.ctx, { staleDays: 7 });
+
+    expect(h.tracker.writes).toBe(writes);
+  });
+
+  it('shows in pendingReconcile that a group of finished members would be closed', async () => {
+    const h = setup(flow);
+    group(h, 7, 'Search overhaul');
+    member(h, 7, doneTask(11), { open: false });
+    member(h, 7, cancelledTask(12), { open: false });
+    // The task issues are closed, but the group is still open.
+    const report = await statusReport(h.ctx, { staleDays: 7 });
+
+    expect(report.pendingReconcile.map(a => [a.issue, a.kind])).toContainEqual([7, 'group_closed']);
+    expect(h.tracker.issues.find(i => i.number === 7)?.open).toBe(true);
   });
 });

@@ -15,8 +15,9 @@ import {
   validateCommentApproval,
   type ApprovalCommand,
 } from '../core/approvals.js';
+import { groupBoardFields, groupProgress, memberOf } from '../core/groups.js';
 import { parsePrBody } from '../core/prBody.js';
-import { cancelReasonOf, projectTask, type BoardFields } from '../core/projection.js';
+import { cancelReasonOf, projectTask, STATUS_LABELS, type BoardFields } from '../core/projection.js';
 import { applyEvent, TransitionError } from '../core/stateMachine.js';
 import {
   CANCEL_REPORT_HEADING,
@@ -29,7 +30,9 @@ import type { Approval, TaskEvent, TaskState, TaskTypeDef } from '../core/types.
 import {
   BACKLOG_LABEL,
   backlogLabelIn,
+  NoStateCommentError,
   type IssueComment,
+  type IssueInfo,
   type PrInfo,
   type ScanOptions,
   type TaskScan,
@@ -55,6 +58,12 @@ export interface ReconcileAction {
     | 'task_label'
     | 'delivery_report'
     | 'cancel_report'
+    /** A feature group's issue closed: every member is done or cancelled, and at least one is done. `issue` is the group. */
+    | 'group_closed'
+    /** A closed feature group reopened, with a comment, because a member is not done. `issue` is the group. */
+    | 'group_reopened'
+    /** The group's progress changed in this run; the detail is `<before> -> <after>`, as the board Status names them. `issue` is the group. */
+    | 'group_status'
     | 'skipped_unknown_type'
     /** An `sdlc:task` issue without readable state: left alone, not an error (`sdlc task new --issue` adopts it). */
     | 'untracked'
@@ -111,9 +120,9 @@ const byTime = (a: string | undefined, b: string | undefined): number => {
 const laterOf = (stored: string, at: string): string => (byTime(stored, at) > 0 ? stored : at);
 
 /**
- * Wraps `inner` for one run: the task scan, deployments, releases, ancestry and the login are read at most once
- * per argument set (a failed read is retried by the next caller). In a dry run every write rejects,
- * so a write that slipped through cannot reach the tracker.
+ * Wraps `inner` for one run: the task scan, deployments, releases, ancestry, the login, the feature groups and
+ * their sub-issues are read at most once per argument set (a failed read is retried by the next caller).
+ * In a dry run every write rejects, so a write that slipped through cannot reach the tracker.
  */
 function runTracker(inner: Tracker, dryRun: boolean): Tracker {
   const cache = new Map<string, Promise<unknown>>();
@@ -143,9 +152,9 @@ function runTracker(inner: Tracker, dryRun: boolean): Tracker {
     listUntracked: () => once('scan:all', () => inner.scanTasks()).then(scan => scan.untracked),
     getTask: issue => inner.getTask(issue),
     getIssue: issue => inner.getIssue(issue),
-    listSubIssues: group => inner.listSubIssues(group),
+    listSubIssues: group => once(`subIssues:${group}`, () => inner.listSubIssues(group)),
     getParent: issue => inner.getParent(issue),
-    listGroups: () => inner.listGroups(),
+    listGroups: () => once('groups', () => inner.listGroups()),
     listComments: (issue, sinceIso) => inner.listComments(issue, sinceIso),
     listTaskPrs: issue => inner.listTaskPrs(issue),
     getPr: pr => inner.getPr(pr),
@@ -197,6 +206,18 @@ function runTracker(inner: Tracker, dryRun: boolean): Tracker {
  * Done tasks get no events in steps 2-4. Events are timed with GitHub's clock: the merge time, the
  * comment time, the newest satisfying deployment or release.
  *
+ * 6. Only with `flow`, in a full run (no `issue`, `only` not `deployments`), after all tasks: each feature
+ *    group, an issue labelled `sdlc:group`, is judged by the states its member tasks have after this run
+ *    (the states that would be written, in a dry run). Groups and their sub-issues are read once. An open
+ *    group whose members are all done or cancelled, at least one done, is closed (`group_closed`). A closed
+ *    group with a member that is not done is reopened with a comment naming those members
+ *    (`group_reopened`); a group with no member, or only cancelled ones, is not done and not reopened. The
+ *    Status of an open group on the board follows its progress (In progress, Awaiting deployment, Done);
+ *    `group_status` is reported when this run changed the progress, and a board that is merely behind is
+ *    repaired without a report, as for tasks. A closed group that stays closed is not touched. A sub-issue
+ *    that is not a task takes no part. A group whose members cannot all be read is an `error` and is
+ *    neither closed nor reopened; the other groups still run.
+ *
  * `fields_synced` is reported when the projected fields of the new state differ from those of the
  * stored state, dry run or not; a sync that repairs drift on the board alone is not reported.
  *
@@ -215,13 +236,19 @@ export async function reconcile(ctx: CommandContext, opts: ReconcileOptions = {}
 
   // PRs already labelled (or reported) in this run: one PR can link several tasks.
   const labelled = new Set<number>();
-  for (const task of await loadTasks(run, opts, only, actions)) {
+  // The state each task has after its run (the stored one when its run failed), for the groups.
+  const states = new Map<number, TaskState>();
+  const tasks = await loadTasks(run, opts, only, actions);
+  for (const task of tasks) {
     if (only === 'deployments' && task.state.status !== 'awaiting_deployment') continue;
     try {
-      await reconcileTask(run, task, { dryRun, only, types, labelled }, actions);
+      states.set(task.issue, await reconcileTask(run, task, { dryRun, only, types, labelled }, actions));
     } catch (error) {
       actions.push({ issue: task.issue, kind: 'error', detail: reasonOf(error) });
     }
+  }
+  if (only === 'all' && opts.issue === undefined && ctx.cfg.flow !== undefined) {
+    await reconcileGroups(run, tasks, states, dryRun, actions);
   }
   return { actions, errors: actions.filter(action => action.kind === 'error').length };
 }
@@ -282,13 +309,13 @@ async function reconcileTask(
     labelled: Set<number>;
   },
   actions: ReconcileAction[],
-): Promise<void> {
+): Promise<TaskState> {
   const { issue } = task;
   const push = (kind: ReconcileAction['kind'], detail: string): void => void actions.push({ issue, kind, detail });
   const type = opts.types.get(task.state.type);
   if (!type) {
     push('skipped_unknown_type', `task type "${task.state.type}" is not enabled`);
-    return;
+    return task.state;
   }
 
   const t: TaskRun = { ctx, task, type, state: task.state, dryRun: opts.dryRun, labelled: opts.labelled, push };
@@ -302,6 +329,7 @@ async function reconcileTask(
   const reportPosted = await postOutcomeReport(t, deliveredNow);
   if (opts.only === 'all') await applyBacklogLabel(t);
   await project(t, reportPosted);
+  return t.state;
 }
 
 /** Applies `event` at GitHub time `at`; the task's `updatedAt` never moves backwards. */
@@ -639,5 +667,127 @@ async function project(t: TaskRun, reportPosted: boolean): Promise<void> {
     else t.push('issue_closed', `issue closed as ${projection.closeReason}`);
   } catch (error) {
     t.push('error', reasonOf(error));
+  }
+}
+
+/**
+ * The member tasks among `numbers`, the sub-issues of a feature group, in that order. A task the
+ * caller already holds in `known` is not read again; any other is read with `getTask`, so that a
+ * member closed before the lookback still counts. A sub-issue without a state comment is no task and
+ * is left out. A member that cannot be read rejects: a group is never judged on part of its members.
+ */
+export async function memberTasks(
+  tracker: Tracker,
+  numbers: readonly number[],
+  known: ReadonlyMap<number, TrackedTask>,
+): Promise<TrackedTask[]> {
+  const members: TrackedTask[] = [];
+  for (const issue of numbers) {
+    const scanned = known.get(issue);
+    if (scanned !== undefined) {
+      members.push(scanned);
+      continue;
+    }
+    const read = await trackerStep('getTask', issue, async () => {
+      try {
+        return await tracker.getTask(issue);
+      } catch (error) {
+        if (error instanceof NoStateCommentError) return undefined;
+        throw error;
+      }
+    });
+    if (read !== undefined) members.push(read);
+  }
+  return members;
+}
+
+/** `#12, #14` */
+const issueList = (issues: readonly number[]): string => issues.map(issue => `#${issue}`).join(', ');
+
+/** The comment that says why `sdlc reconcile` reopened a group. */
+const reopenComment = (notDone: readonly number[]): string =>
+  `Reopened by \`sdlc reconcile\`: a feature group stays open until every member is done or cancelled. Not done yet: ${issueList(notDone)}.`;
+
+/**
+ * Step 6: the feature groups, each judged on its own; `states` holds the state every task has after this
+ * run. A failure on one group is an `error` for it and the other groups still run; a failure to list the
+ * groups is one `error` for the run.
+ */
+async function reconcileGroups(
+  ctx: CommandContext,
+  tasks: readonly TrackedTask[],
+  states: ReadonlyMap<number, TaskState>,
+  dryRun: boolean,
+  actions: ReconcileAction[],
+): Promise<void> {
+  let groups: IssueInfo[];
+  try {
+    groups = await trackerStep('listGroups', undefined, () => ctx.tracker.listGroups());
+  } catch (error) {
+    actions.push({ issue: 0, kind: 'error', detail: reasonOf(error) });
+    return;
+  }
+  const scanned = new Map(tasks.map(task => [task.issue, task]));
+  for (const group of groups) {
+    try {
+      await reconcileGroup(ctx, group, { scanned, states, dryRun }, actions);
+    } catch (error) {
+      actions.push({ issue: group.number, kind: 'error', detail: reasonOf(error) });
+    }
+  }
+}
+
+async function reconcileGroup(
+  ctx: CommandContext,
+  group: IssueInfo,
+  run: { scanned: ReadonlyMap<number, TrackedTask>; states: ReadonlyMap<number, TaskState>; dryRun: boolean },
+  actions: ReconcileAction[],
+): Promise<void> {
+  const { dryRun } = run;
+  const number = group.number;
+  const push = (kind: ReconcileAction['kind'], detail: string): void => void actions.push({ issue: number, kind, detail });
+  /** The state a member task has after this run. */
+  const after = (task: TrackedTask): TaskState => run.states.get(task.issue) ?? task.state;
+
+  const numbers = await trackerStep('listSubIssues', number, () => ctx.tracker.listSubIssues(number));
+  if (!group.open) {
+    // A member that is not done has an open issue, and every open issue is in the scan: a closed group needs no member read beyond it.
+    const open = numbers.some(issue => {
+      const task = run.scanned.get(issue);
+      return task !== undefined && after(task).status !== 'done';
+    });
+    if (!open) return;
+  }
+
+  const members = await memberTasks(ctx.tracker, numbers, run.scanned);
+  const before = groupProgress(members.map(task => memberOf(task.issue, task.state)));
+  const progress = groupProgress(members.map(task => memberOf(task.issue, after(task))));
+  const notDone = members.filter(task => after(task).status !== 'done').map(task => task.issue);
+  const closing = group.open && progress === 'done';
+  const reopening = !group.open && notDone.length > 0;
+  if (!group.open && !reopening) return;
+
+  try {
+    if (!dryRun) {
+      await trackerStep('syncFields', number, () => ctx.tracker.syncFields(number, groupBoardFields(progress)));
+    }
+    if (before !== progress) push('group_status', `${STATUS_LABELS[before]} -> ${STATUS_LABELS[progress]}`);
+  } catch (error) {
+    push('error', reasonOf(error));
+  }
+
+  try {
+    if (closing) {
+      if (!dryRun) await trackerStep('setIssueOpen', number, () => ctx.tracker.setIssueOpen(number, false, 'completed'));
+      push('group_closed', 'group closed: every member is done or cancelled');
+    } else if (reopening) {
+      if (!dryRun) {
+        await trackerStep('postComment', number, () => ctx.tracker.postComment(number, reopenComment(notDone)), 'the group was not reopened');
+        await trackerStep('setIssueOpen', number, () => ctx.tracker.setIssueOpen(number, true), 'the comment was posted; the group was not reopened');
+      }
+      push('group_reopened', `group reopened: not done: ${issueList(notDone)}`);
+    }
+  } catch (error) {
+    push('error', reasonOf(error));
   }
 }

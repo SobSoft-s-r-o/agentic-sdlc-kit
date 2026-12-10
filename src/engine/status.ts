@@ -2,12 +2,13 @@ import type { CommandContext } from '../commands/context.js';
 import { taskIssueOf } from '../commands/githook.js';
 import { typeRegistry } from '../config/schema.js';
 import { readyQueue, wipCounts, type WipCount } from '../core/flow.js';
+import { groupCounts, groupProgress, memberOf, type GroupProgress } from '../core/groups.js';
 import type { Phase, ReadyRecord, Status, TaskState, TaskTypeDef } from '../core/types.js';
 import { listWorktrees, orphanWorktrees, type OrphanWorktree } from '../git/worktrees.js';
 import type { GitRunner } from '../install/provision.js';
 import { queuedCounts } from '../outbox/outbox.js';
-import type { TaskScan, TrackedTask } from '../tracker/types.js';
-import { lookbackScan, reconcile, type ReconcileAction } from './reconcile.js';
+import type { IssueInfo, TaskScan, TrackedTask } from '../tracker/types.js';
+import { lookbackScan, memberTasks, reconcile, type ReconcileAction } from './reconcile.js';
 
 export interface TaskSummary {
   issue: number;
@@ -28,6 +29,22 @@ export interface TaskSummary {
   risk?: ReadyRecord['risk'];
 }
 
+/** An open feature group: its progress, its members and how many of them have merged. */
+export interface GroupSummary {
+  /** The issue number of the group. */
+  issue: number;
+  title: string;
+  progress: GroupProgress;
+  /** Of `total`, the members awaiting deployment or done. */
+  merged: number;
+  /** The members that count: all but the cancelled ones. */
+  total: number;
+  /** The members that were cancelled; they are in `members`, not in the counts. */
+  cancelled: number;
+  /** Every member task, by issue number; a sub-issue that is not a task is not one. */
+  members: TaskSummary[];
+}
+
 export interface StatusReport {
   /**
    * Every status is present, in lifecycle order; tasks in a group are ordered by issue number. With
@@ -40,6 +57,11 @@ export interface StatusReport {
    * key is absent without `flow` and when `flow` sets no limit.
    */
   wip?: WipCount[];
+  /**
+   * The open feature groups (issues labelled `sdlc:group`) by issue number. The key is absent without
+   * `flow`, since groups need it, and empty when there is no open group.
+   */
+  groups?: GroupSummary[];
   /** Tasks paused waiting on the owner, whatever their age. */
   waitingOnOwner: TaskSummary[];
   /** Tasks awaiting deployment for more than `staleDays` whole days. */
@@ -136,6 +158,10 @@ function pullOrder(tasks: TrackedTask[], types: ReadonlyMap<string, TaskTypeDef>
  *
  * Like reconcile, it reads the open tasks and those closed within `reconcile.closedLookbackDays`;
  * `all` reads every task, however long ago it closed.
+ *
+ * With `flow` it also lists the open feature groups. That part never fails the report: a group whose
+ * members cannot be read is left out, and so are all groups when they cannot be listed. The dry-run
+ * reconcile reads the same things, so a failure that lasts shows in `pendingReconcile` as an `error`.
  */
 export async function statusReport(
   ctx: CommandContext,
@@ -176,6 +202,7 @@ export async function statusReport(
   return {
     byStatus,
     ...(wip.length > 0 && { wip }),
+    ...(flow !== undefined && { groups: await groupSummaries(ctx, tasks, nowMs) }),
     waitingOnOwner,
     staleAwaitingDeployment,
     stalePausedOnAgent,
@@ -184,6 +211,39 @@ export async function statusReport(
     queued: ctx.repoRoot === undefined ? { outbox: 0, gaps: 0 } : await queuedCounts(ctx.repoRoot),
     orphanWorktrees: await orphanRadar(ctx, { ...options, all: options.all === true }, tasks),
   };
+}
+
+/**
+ * The open feature groups by issue number, each with its member tasks. A member the scan holds is not
+ * read again; one closed before the lookback is read by its number, as reconcile does (see `memberTasks`).
+ * A group whose members cannot be read is left out, and so are all of them when the groups cannot be listed.
+ */
+async function groupSummaries(ctx: CommandContext, tasks: TrackedTask[], nowMs: number): Promise<GroupSummary[]> {
+  let groups: IssueInfo[];
+  try {
+    groups = await ctx.tracker.listGroups();
+  } catch {
+    return [];
+  }
+  const known = new Map(tasks.map(task => [task.issue, task]));
+  const summaries: GroupSummary[] = [];
+  for (const group of groups) {
+    if (!group.open) continue;
+    try {
+      const members = await memberTasks(ctx.tracker, await ctx.tracker.listSubIssues(group.number), known);
+      const states = members.map(task => memberOf(task.issue, task.state));
+      summaries.push({
+        issue: group.number,
+        title: group.title,
+        progress: groupProgress(states),
+        ...groupCounts(states),
+        members: members.map(task => summarize(task, nowMs)),
+      });
+    } catch {
+      // Left out; see the doc of `statusReport`.
+    }
+  }
+  return summaries;
 }
 
 /**
