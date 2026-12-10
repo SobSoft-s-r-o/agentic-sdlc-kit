@@ -8,6 +8,7 @@ import { parseOwnerCommand } from '../core/ownerCommand.js';
 import { pendingDecision } from '../core/pendingDecision.js';
 import type { TaskState, TaskTypeDef } from '../core/types.js';
 import { reconcile } from '../engine/reconcile.js';
+import { finishNote } from '../hooks/finishNote.js';
 import { emptyOutput, renderOutput } from '../hooks/output.js';
 import { HookPayloadError, normalizePayload } from '../hooks/payload.js';
 import {
@@ -399,13 +400,20 @@ function otherViolations(tool: Exclude<ToolCall, { category: 'edit' }>): Violati
       : [];
 }
 
-/** The violations of a shell command or a subagent dispatch carry the issue of the `cwd` checkout. */
+/**
+ * The violations of a shell command or a subagent dispatch carry the issue of the `cwd` checkout. A
+ * shell command that finishes the worktree the session was started in also warns: the session
+ * survives it, the app's later reopening of it does not (see `finishNote`).
+ */
 function judgeOther(env: HookEnv, tool: Exclude<ToolCall, { category: 'edit' }>): Judgement {
   const found = otherViolations(tool);
   const { issue } = env.checkout;
+  const note =
+    tool.category === 'shell' ? finishNote(tool.command, projectDirOf(env.event, env.ctx), mainRootOf(env.checkout)) : undefined;
   return {
     violations: found.map(violation => ({ ...violation, ...(issue === undefined ? {} : { issue }) })),
-    warnings: [],
+    // `decide` puts `sdlc: ` in front of a harness warning; the note starts with it already.
+    warnings: note === undefined ? [] : [note.replace(/^sdlc: /, '')],
   };
 }
 
@@ -777,6 +785,13 @@ const PROJECT_DIR_VARIABLE: Record<HookHarness, string | undefined> = {
   gemini: 'GEMINI_PROJECT_DIR',
 };
 
+/** The project directory the harness gave the hook (see `PROJECT_DIR_VARIABLE`); `undefined` when it gave none. */
+function projectDirOf(event: HookEvent, ctx: HookContext): string | undefined {
+  const variable = PROJECT_DIR_VARIABLE[event.harness];
+  const projectDir = variable === undefined ? undefined : (ctx.env ?? process.env)[variable];
+  return projectDir === undefined || projectDir === '' ? undefined : projectDir;
+}
+
 /**
  * The checkout whose config and local files the event uses: the one of the payload's `cwd`; when the
  * agent works outside any checkout, the one of the harness's project directory; for an edit, failing
@@ -787,9 +802,8 @@ async function anchorCheckout(event: HookEvent, ctx: HookContext, checkouts: Che
   const fromCwd = await cachedCheckoutOf(checkouts, event.cwd, ctx.gitFor);
   if (fromCwd !== undefined) return fromCwd;
 
-  const variable = PROJECT_DIR_VARIABLE[event.harness];
-  const projectDir = variable === undefined ? undefined : (ctx.env ?? process.env)[variable];
-  if (projectDir !== undefined && projectDir !== '') {
+  const projectDir = projectDirOf(event, ctx);
+  if (projectDir !== undefined) {
     const fromProject = await cachedCheckoutOf(checkouts, projectDir, ctx.gitFor);
     if (fromProject !== undefined) return fromProject;
   }

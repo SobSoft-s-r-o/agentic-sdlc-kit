@@ -772,6 +772,78 @@ describe('runHook pre-tool: shell and subagent', () => {
   });
 });
 
+describe('runHook pre-tool: finishing the worktree the session was started in', () => {
+  const FINISH_NOTE =
+    'sdlc: this session was started in .worktrees/42-x, which "sdlc worktree finish 42" removes. ' +
+    'The session keeps working from the main checkout, but the app cannot reopen it later: ' +
+    'start the next task in a new session in its worktree.';
+  const worktreeDir = (): string => join(repo.root, '.worktrees', '42-x');
+
+  beforeEach(() => {
+    repo.git('worktree', 'add', '-q', '-b', 'task/42-x', '.worktrees/42-x');
+  });
+
+  it.each([
+    ['the main checkout', (): string => repo.root],
+    ['the worktree itself', worktreeDir],
+  ])('warns the agent, and blocks nothing, when a command run from %s finishes the session worktree', async (_name, cwd) => {
+    const result = await claudePreTool(payload(cwd(), 'Bash', { command: 'sdlc worktree finish 42' }), {
+      env: { CLAUDE_PROJECT_DIR: worktreeDir() },
+    });
+
+    expect(result.stderr).toEqual([]);
+    expect(result.stdout).not.toContain('deny');
+    expect(contextLines(result.stdout)).toEqual([FINISH_NOTE]);
+    expect((JSON.parse(result.stdout) as { systemMessage: string }).systemMessage).toBe(FINISH_NOTE);
+    // A note is no violation: nothing is logged as a gap.
+    expect(gapLines()).toEqual([]);
+  });
+
+  it('says the same in observe mode, and in the Gemini protocol with GEMINI_PROJECT_DIR', async () => {
+    const command = 'cd ../.. && npx --no-install sdlc worktree finish 42';
+
+    const observed = await claudePreTool(payload(repo.root, 'Bash', { command }), {
+      cfg: observe,
+      env: { CLAUDE_PROJECT_DIR: worktreeDir() },
+    });
+    expect(contextLines(observed.stdout)).toEqual([FINISH_NOTE]);
+
+    const gemini = await run('gemini', 'pre-tool', {
+      stdin: payload(repo.root, 'run_shell_command', { command }),
+      env: { GEMINI_PROJECT_DIR: worktreeDir() },
+    });
+    expect(JSON.parse(gemini.stdout)).toEqual({ systemMessage: FINISH_NOTE });
+  });
+
+  it('keeps the note beside the warning of a violation of the same command', async () => {
+    const result = await claudePreTool(
+      payload(repo.root, 'Bash', { command: 'sdlc worktree finish 42 && git push --force' }),
+      { cfg: observe, env: { CLAUDE_PROJECT_DIR: worktreeDir() } },
+    );
+
+    expect(contextLines(result.stdout)).toEqual(['sdlc (observe): force-pushing is not allowed', FINISH_NOTE]);
+  });
+
+  it.each([
+    ['another task', 'sdlc worktree finish 43', worktreeDir],
+    ['the issue as a part of a number', 'sdlc worktree finish 4', worktreeDir],
+    ['a dry run', 'sdlc worktree finish 42 --dry-run', worktreeDir],
+    ['a session started in the main checkout', 'sdlc worktree finish 42', (): string => repo.root],
+    ['a session with no project directory', 'sdlc worktree finish 42', (): string => ''],
+  ])('says nothing for %s', async (_name, command, projectDir) => {
+    const result = await claudePreTool(payload(repo.root, 'Bash', { command }), { env: { CLAUDE_PROJECT_DIR: projectDir() } });
+
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toEqual([]);
+  });
+
+  it('says nothing for an edit, which is no shell command', async () => {
+    const result = await claudePreTool(claudeWrite(join(repo.root, 'README.md')), { env: { CLAUDE_PROJECT_DIR: worktreeDir() } });
+
+    expect(result.stdout).not.toContain('worktree finish');
+  });
+});
+
 describe('runHook: the mode comes from the main checkout', () => {
   const worktreeDir = (): string => join(repo.root, '.worktrees', '7-y');
   /** An edit outside any task, from a worktree on a branch that names none. */
