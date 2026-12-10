@@ -402,14 +402,17 @@ function otherViolations(tool: Exclude<ToolCall, { category: 'edit' }>): Violati
 
 /**
  * The violations of a shell command or a subagent dispatch carry the issue of the `cwd` checkout. A
- * shell command that finishes the worktree the session was started in also warns: the session
- * survives it, the app's later reopening of it does not (see `finishNote`).
+ * shell command that finishes the worktree the session was started in also warns: a Claude Code
+ * session survives it but the app cannot reopen it, a session of another harness loses its hooks
+ * (see `finishNote`).
  */
 function judgeOther(env: HookEnv, tool: Exclude<ToolCall, { category: 'edit' }>): Judgement {
   const found = otherViolations(tool);
   const { issue } = env.checkout;
   const note =
-    tool.category === 'shell' ? finishNote(tool.command, projectDirOf(env.event, env.ctx), mainRootOf(env.checkout)) : undefined;
+    tool.category === 'shell'
+      ? finishNote(tool.command, projectDirOf(env.event, env.ctx), mainRootOf(env.checkout), env.event.harness)
+      : undefined;
   return {
     violations: found.map(violation => ({ ...violation, ...(issue === undefined ? {} : { issue }) })),
     // `decide` puts `sdlc: ` in front of a harness warning; the note starts with it already.

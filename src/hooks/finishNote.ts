@@ -3,6 +3,7 @@ import { parseIssueNumber } from '../commands/context.js';
 import { isPathUnder, WORKTREES_DIR } from '../git/worktrees.js';
 import { realPathOf } from './resolve.js';
 import { sdlcCommand, shellWords } from './shell.js';
+import type { HookHarness } from './types.js';
 
 /** The directory of a task worktree: `<issue>-<slug>`. */
 const TASK_DIR = /^(\d+)-/;
@@ -39,15 +40,21 @@ function finishedIssues(command: string): number[] {
 /**
  * The note for a shell `command` that is about to run `sdlc worktree finish <n>` on the very
  * worktree the session was started in: `projectDir` (the harness's project directory) is
- * `<mainRoot>/.worktrees/<n>-<slug>` or lies below it. Finishing removes that directory, which the
- * session survives (its hooks find the main checkout, see `anchorCheckout`) but the app cannot
- * reopen later, so the agent should tell the owner. `undefined` for any other command, project
- * directory or issue number: `<n>` is read as the CLI reads it (`42`, `#42` and `042` are the same
- * issue) and compared as a number, so `finish 4` leaves `45-x` alone, and a dry run, which removes
- * nothing, says nothing. Both directories must be absolute paths. The note starts with `sdlc: `
- * itself. Never throws.
+ * `<mainRoot>/.worktrees/<n>-<slug>` or lies below it. Finishing removes that directory. A Claude
+ * Code session survives it (its hook command walks up from the removed directory, see
+ * `anchorCheckout`) but the app cannot reopen it later; a session of another `harness` runs its hook
+ * command from its working directory and loses its hooks. Either way the agent should tell the
+ * owner. `undefined` for any other command, project directory or issue number: `<n>` is read as the
+ * CLI reads it (`42`, `#42` and `042` are the same issue) and compared as a number, so `finish 4`
+ * leaves `45-x` alone, and a dry run, which removes nothing, says nothing. Both directories must be
+ * absolute paths. The note starts with `sdlc: ` itself. Never throws.
  */
-export function finishNote(command: string, projectDir: string | undefined, mainRoot: string): string | undefined {
+export function finishNote(
+  command: string,
+  projectDir: string | undefined,
+  mainRoot: string,
+  harness: HookHarness,
+): string | undefined {
   if (projectDir === undefined || !isAbsolute(projectDir) || !isAbsolute(mainRoot)) return undefined;
 
   // The command is the cheap part to read, the real paths are not.
@@ -61,9 +68,9 @@ export function finishNote(command: string, projectDir: string | undefined, main
   const issue = Number(TASK_DIR.exec(dir)?.[1]);
   if (!finished.includes(issue)) return undefined;
 
-  return (
-    `sdlc: this session was started in ${WORKTREES_DIR}/${dir}, which "sdlc worktree finish ${issue}" removes. ` +
-    'The session keeps working from the main checkout, but the app cannot reopen it later: ' +
-    'start the next task in a new session in its worktree.'
-  );
+  const started = `sdlc: this session was started in ${WORKTREES_DIR}/${dir}, which "sdlc worktree finish ${issue}" removes. `;
+  const next = 'start the next task in a new session in its worktree.';
+  return harness === 'claude'
+    ? `${started}The session keeps working from the main checkout, but the app cannot reopen it later: ${next}`
+    : `${started}After that, this harness's hooks stop working in this session: ${next}`;
 }

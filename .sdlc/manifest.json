@@ -104,7 +104,7 @@
     {
       "path": ".claude/skills/sdlc-delivery/SKILL.md",
       "kind": "file",
-      "hash": "sha256:4b05c72e9b403dd0207b7b7f90ab303e2e8f8d662028e8079591844a8c213251"
+      "hash": "sha256:ff937dab751bf8cb397782f068d9da46618b3d2812259e43c163665f78cc8dc1"
     },
     {
       "path": ".claude/skills/sdlc-orientation/SKILL.md",
@@ -166,7 +166,7 @@
     {
       "path": "CLAUDE.md",
       "kind": "md-block",
-      "hash": "sha256:086d821517f5764eeaf53892145ee1eeaf7227cccf0fa5690b9b98b5564b837b"
+      "hash": "sha256:ad2d77dcddb70792c720f3edc3cd9c1ad94b52130a854d24a17b409e7a4a9305"
     }
   ]
 }

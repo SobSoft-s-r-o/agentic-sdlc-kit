@@ -777,6 +777,11 @@ describe('runHook pre-tool: finishing the worktree the session was started in', 
     'sdlc: this session was started in .worktrees/42-x, which "sdlc worktree finish 42" removes. ' +
     'The session keeps working from the main checkout, but the app cannot reopen it later: ' +
     'start the next task in a new session in its worktree.';
+  /** What a harness whose hook command does not walk up from a removed directory is told. */
+  const OTHER_NOTE =
+    'sdlc: this session was started in .worktrees/42-x, which "sdlc worktree finish 42" removes. ' +
+    "After that, this harness's hooks stop working in this session: " +
+    'start the next task in a new session in its worktree.';
   const worktreeDir = (): string => join(repo.root, '.worktrees', '42-x');
 
   beforeEach(() => {
@@ -799,7 +804,7 @@ describe('runHook pre-tool: finishing the worktree the session was started in', 
     expect(gapLines()).toEqual([]);
   });
 
-  it('says the same in observe mode, and in the Gemini protocol with GEMINI_PROJECT_DIR', async () => {
+  it('says the same in observe mode, and tells a Gemini session (GEMINI_PROJECT_DIR) that its hooks stop working', async () => {
     const command = 'cd ../.. && npx --no-install sdlc worktree finish 42';
 
     const observed = await claudePreTool(payload(repo.root, 'Bash', { command }), {
@@ -812,7 +817,7 @@ describe('runHook pre-tool: finishing the worktree the session was started in', 
       stdin: payload(repo.root, 'run_shell_command', { command }),
       env: { GEMINI_PROJECT_DIR: worktreeDir() },
     });
-    expect(JSON.parse(gemini.stdout)).toEqual({ systemMessage: FINISH_NOTE });
+    expect(JSON.parse(gemini.stdout)).toEqual({ systemMessage: OTHER_NOTE });
   });
 
   it('keeps the note beside the warning of a violation of the same command', async () => {
