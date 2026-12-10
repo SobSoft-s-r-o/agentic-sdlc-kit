@@ -146,6 +146,16 @@ export interface ReleaseInfo {
 }
 
 /**
+ * What `getParent` answers for an issue whose parent is in another repository (GitHub allows a parent
+ * of the same owner anywhere). The parent's number there is no issue of this repository and must never
+ * be compared with a local one, so it is not reported: this is.
+ */
+export const FOREIGN_PARENT = 'another-repository' as const;
+
+/** The parent of an issue as `getParent` reports it: its number in this repository, or `FOREIGN_PARENT`. */
+export type ParentRef = number | typeof FOREIGN_PARENT;
+
+/**
  * The I/O boundary to the issue tracker, the project board and the repository. The production
  * implementation talks to GitHub through the `gh` CLI; tests use an in-memory fake.
  */
@@ -176,13 +186,23 @@ export interface Tracker {
   getTask(issue: number): Promise<TrackedTask>;
   /** Reads one issue, tracked or not. */
   getIssue(issue: number): Promise<IssueInfo>;
-  /** The issue numbers of the sub-issues of `group` (open and closed), ascending: a feature group's members. */
+  /**
+   * The issue numbers of the sub-issues of `group` that are issues of this repository, ascending: a
+   * feature group's members. A sub-issue in another repository is left out, as its number is no issue
+   * here. Expected to list open and closed sub-issues; a list shorter than GitHub's own count for the
+   * group (`sub_issues_summary.total`) rejects, as the group must not be judged on a part.
+   */
   listSubIssues(group: number): Promise<number[]>;
-  /** The issue `issue` is a sub-issue of, or `undefined` when it has no parent. */
-  getParent(issue: number): Promise<number | undefined>;
+  /**
+   * The issue `issue` is a sub-issue of: its number, `FOREIGN_PARENT` when that issue is in another
+   * repository, or `undefined` when `issue` has no parent.
+   */
+  getParent(issue: number): Promise<ParentRef | undefined>;
   /**
    * Makes `issue` a sub-issue of `group`. Does nothing when it already is one of this group; throws
-   * `Error('#<issue> already belongs to group #<other>')` when it is a sub-issue of another issue.
+   * `Error('#<issue> already belongs to group #<other>')` when it is a sub-issue of another issue of
+   * this repository, and `Error('#<issue> already has a parent in another repository')` when its parent
+   * is in another one.
    */
   addSubIssue(group: number, issue: number): Promise<void>;
   /** Unlinks `issue` from `group`. Does nothing when `issue` is not a sub-issue of `group`. */

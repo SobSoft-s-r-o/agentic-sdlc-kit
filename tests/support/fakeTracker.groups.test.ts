@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GROUP_LABEL } from '../../src/tracker/types.js';
+import { FOREIGN_PARENT, GROUP_LABEL } from '../../src/tracker/types.js';
 import { FakeTracker, type FakeIssue } from './fakeTracker.js';
 
 /** A tracker holding the given issues, seeded directly so no write is counted. */
@@ -121,6 +121,34 @@ describe('FakeTracker sub-issues', () => {
     await expect(tracker.listSubIssues(99)).rejects.toThrow(/#99 not found/);
     await expect(tracker.getParent(99)).rejects.toThrow(/#99 not found/);
     expect(await tracker.getParent(12)).toBeUndefined();
+  });
+
+  it('answers FOREIGN_PARENT for an issue whose parent is in another repository, which is not a parent that is a number', async () => {
+    const tracker = standard();
+    tracker.foreignParents.add(12);
+
+    expect(await tracker.getParent(12)).toBe(FOREIGN_PARENT);
+    expect(await tracker.getParent(13)).toBeUndefined();
+    expect(await tracker.listSubIssues(7)).toEqual([]);
+  });
+
+  it('refuses to add an issue whose parent is in another repository, and links nothing', async () => {
+    const tracker = standard();
+    tracker.foreignParents.add(12);
+
+    await expect(tracker.addSubIssue(7, 12)).rejects.toThrow('#12 already has a parent in another repository');
+
+    expect(await tracker.listSubIssues(7)).toEqual([]);
+    expect(await tracker.getParent(12)).toBe(FOREIGN_PARENT);
+  });
+
+  it('leaves an issue whose parent is in another repository alone on remove', async () => {
+    const tracker = standard();
+    tracker.foreignParents.add(12);
+
+    await tracker.removeSubIssue(7, 12);
+
+    expect(await tracker.getParent(12)).toBe(FOREIGN_PARENT);
   });
 
   it('counts add and remove as writes and the reads as none', async () => {

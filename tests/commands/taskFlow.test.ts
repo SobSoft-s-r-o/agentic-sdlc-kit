@@ -1019,6 +1019,29 @@ describe('stagePublish', () => {
         expect(state.stages.planning?.ready).toEqual(READY);
       });
 
+      it('posts a plan with no group key when the parent of the task is in another repository, which is not a group', async () => {
+        const h = setup(flowCfg);
+        const issue = await newTask(h);
+        h.tracker.foreignParents.add(issue);
+
+        const state = await publish(h, issue, READY_PLAN);
+        expect(state.stages.planning?.ready).toEqual(READY);
+      });
+
+      it('refuses a plan that names a group when the task has a parent in another repository, whose number may be the group', async () => {
+        const h = setup(flowCfg);
+        const { group, issue } = await groupWithTask(h, false);
+        h.tracker.foreignParents.add(issue);
+
+        const error = await refusedPlan(h, issue, planOf({ group, inert: true }));
+
+        expect(error.message.split('\n')).toEqual([
+          HEAD(issue),
+          `  - group: #${issue} is a sub-issue of an issue in another repository, which is not a group, and a task has one parent; take it out of that issue before "sdlc group add ${group} ${issue}"`,
+        ]);
+        expect(visibleComments(h.tracker, issue)).toHaveLength(0);
+      });
+
       it('refuses a second member with inert false, naming the first', async () => {
         const h = setup(flowCfg);
         const { group, issue: wiring } = await groupWithTask(h);

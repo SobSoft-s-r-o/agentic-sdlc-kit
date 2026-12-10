@@ -4,7 +4,7 @@ import { checkReadyBlock } from '../core/ready.js';
 import { renderStageSummary } from '../core/summary.js';
 import { applyEvent, carriesReady } from '../core/stateMachine.js';
 import type { Phase, ReadyRecord, TaskEvent, TaskState, TaskTypeDef } from '../core/types.js';
-import { GROUP_LABEL, NoStateCommentError, type PostedComment } from '../tracker/types.js';
+import { FOREIGN_PARENT, GROUP_LABEL, NoStateCommentError, type PostedComment } from '../tracker/types.js';
 import {
   CommandError,
   commit,
@@ -56,20 +56,23 @@ async function storedInert(ctx: CommandContext, member: number): Promise<boolean
  * The problems of the feature group a plan names, or of the group it leaves out: empty when it is fine.
  * Reads the tracker, so it runs after the pure check of the block, only for a record that passed it.
  * - `group` set: it must be an issue labelled `sdlc:group`, open, and the task must be its sub-issue.
- * - `group` unset: the task must not be a sub-issue of a group (a parent that is not a group is no matter).
+ * - `group` unset: the task must not be a sub-issue of a group (a parent that is not a group is no matter, and a
+ *   parent in another repository is not a group).
  * - `inert: false`: no other member of the group may have `inert: false` in its stored Ready record.
  * Every number in a problem is an issue number, never text of the author's. A failed read of the tracker throws.
  */
 export async function checkGroupMembership(ctx: CommandContext, issue: number, record: ReadyRecord): Promise<string[]> {
   const parent = await trackerStep('getParent', issue, () => ctx.tracker.getParent(issue), READ_HINT);
   const { group } = record;
-  if (group === undefined && parent === undefined) return [];
+  // A parent in another repository is a parent that is not a group; its number is no issue here.
+  const localParent = parent === FOREIGN_PARENT ? undefined : parent;
+  if (group === undefined && localParent === undefined) return [];
   const groups = await trackerStep('listGroups', undefined, () => ctx.tracker.listGroups(), READ_HINT);
   const isGroup = (number: number): boolean => groups.some(candidate => candidate.number === number);
 
   if (group === undefined) {
-    return isGroup(parent!)
-      ? [`group: #${issue} is a sub-issue of group #${parent}; add "group: ${parent}" and "inert: true" or "inert: false" to the block`]
+    return isGroup(localParent!)
+      ? [`group: #${issue} is a sub-issue of group #${localParent}; add "group: ${localParent}" and "inert: true" or "inert: false" to the block`]
       : [];
   }
 
@@ -81,6 +84,10 @@ export async function checkGroupMembership(ctx: CommandContext, issue: number, r
   if (!found.open) problems.push(`group: #${group} is closed`);
   if (parent === undefined) {
     problems.push(`group: #${issue} is not a sub-issue of group #${group}; run "sdlc group add ${group} ${issue}" or name the group it belongs to`);
+  } else if (parent === FOREIGN_PARENT) {
+    problems.push(
+      `group: #${issue} is a sub-issue of an issue in another repository, which is not a group, and a task has one parent; take it out of that issue before "sdlc group add ${group} ${issue}"`,
+    );
   } else if (parent !== group) {
     problems.push(
       isGroup(parent)

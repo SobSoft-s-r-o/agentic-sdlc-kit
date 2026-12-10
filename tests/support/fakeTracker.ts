@@ -9,6 +9,7 @@ import { ACTIONS_BOT, trustedLogins } from '../../src/core/trust.js';
 import type { TaskState } from '../../src/core/types.js';
 import {
   backlogLabelIn,
+  FOREIGN_PARENT,
   GROUP_LABEL,
   NoStateCommentError,
   StateChangedError,
@@ -16,6 +17,7 @@ import {
   type ExpectedStateComment,
   type IssueComment,
   type IssueInfo,
+  type ParentRef,
   type PostedComment,
   type PrInfo,
   type ReleaseInfo,
@@ -107,6 +109,12 @@ export class FakeTracker implements Tracker {
   fields = new Map<number, BoardFields>();
   /** Sub-issue links: an issue's number to the number of its parent, the group it is a member of. An issue has at most one. */
   parents = new Map<number, number>();
+  /**
+   * Issues whose parent is in another repository (GitHub allows one of the same owner): `getParent` answers
+   * `FOREIGN_PARENT` for them, and `addSubIssue` refuses them. List an issue here or in `parents`, not in
+   * both. A sub-issue of a group that is in another repository is not modelled: `listSubIssues` leaves it out.
+   */
+  foreignParents = new Set<number>();
   /** Ancestry facts as `"<ancestorSha>><descendantSha>"` pairs; a commit is its own ancestor. */
   ancestors = new Set<string>();
   defaultBranchShas = new Set<string>();
@@ -256,16 +264,20 @@ export class FakeTracker implements Tracker {
       .sort((a, b) => a - b);
   }
 
-  /** `undefined` for an issue without a parent. An issue that does not exist rejects, which GitHub cannot tell from "no parent". */
-  async getParent(issue: number): Promise<number | undefined> {
+  /**
+   * `FOREIGN_PARENT` for an issue in `foreignParents`, `undefined` for an issue without a parent. An issue that
+   * does not exist rejects, which GitHub cannot tell from "no parent".
+   */
+  async getParent(issue: number): Promise<ParentRef | undefined> {
     this.begin('getParent');
     this.issue(issue);
-    return this.parents.get(issue);
+    return this.parents.get(issue) ?? (this.foreignParents.has(issue) ? FOREIGN_PARENT : undefined);
   }
 
   /**
    * Links `issue` under `group` without checking that `group` is labelled `sdlc:group`, as GitHub
-   * does not. Already linked to `group` is no change; linked to another group throws.
+   * does not. Already linked to `group` is no change; linked to another group, or to an issue in another
+   * repository (`foreignParents`), throws.
    */
   async addSubIssue(group: number, issue: number): Promise<void> {
     this.begin('addSubIssue', true);
@@ -274,6 +286,7 @@ export class FakeTracker implements Tracker {
     const parent = this.parents.get(issue);
     if (parent === group) return;
     if (parent !== undefined) throw new Error(`#${issue} already belongs to group #${parent}`);
+    if (this.foreignParents.has(issue)) throw new Error(`#${issue} already has a parent in another repository`);
     this.parents.set(issue, group);
   }
 

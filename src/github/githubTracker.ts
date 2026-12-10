@@ -25,6 +25,8 @@ import {
   type UntrackedIssue,
   backlogLabelIn,
   GROUP_LABEL,
+  FOREIGN_PARENT,
+  type ParentRef,
 } from '../tracker/types.js';
 import { trustedLogins } from '../core/trust.js';
 import { BoardError, FIELD_NAMES, resolveFieldIds, type FieldMap } from './board.js';
@@ -401,40 +403,65 @@ export class GitHubTracker implements Tracker {
     return { number: row.number, title: row.title, url: row.url, open: row.state.toUpperCase() === 'OPEN' };
   }
 
-  /** The sub-issues of `group` (GitHub lists open and closed ones), paged, by issue number. */
+  /**
+   * The sub-issues of `group` that are issues of this repository, paged, by issue number. GitHub allows a
+   * sub-issue from another repository of the owner: its number means nothing here, so such a row is
+   * left out. The endpoint is expected to list open and closed sub-issues, which is not verified, so
+   * the rows are checked against the count GitHub gives for the group (`sub_issues_summary.total` of
+   * `GET repos/{repo}/issues/{n}`, which counts every sub-issue): a shorter list rejects, as a group
+   * judged on a part could be closed with a member still open. A row that does not say which
+   * repository it is in rejects for the same reason.
+   */
   async listSubIssues(group: number): Promise<number[]> {
-    const rows = await ghPaginated<{ number: number }>(
+    const rows = await ghPaginated<{ number: number; repository_url?: unknown }>(
       this.run,
       `repos/${this.repo}/issues/${group}/sub_issues?per_page=${MAX_PER_PAGE}`,
     );
-    return rows.map(row => row.number).sort((a, b) => a - b);
+    const total = await this.subIssueTotal(group);
+    if (rows.length < total) {
+      throw new Error(`GitHub listed ${rows.length} of ${total} sub-issues of #${group}; refusing to judge the group on a part`);
+    }
+    const members: number[] = [];
+    for (const row of rows) {
+      if (typeof row.repository_url !== 'string') {
+        throw new Error(`GitHub did not say which repository sub-issue #${row.number} of #${group} is in; refusing to judge the group on a part`);
+      }
+      if (this.isThisRepo(row.repository_url)) members.push(row.number);
+    }
+    return members.sort((a, b) => a - b);
   }
 
   /**
-   * `issue`'s parent from `GET .../issues/{n}/parent`. GitHub answers 404 for an issue without a
-   * parent, and gives the same answer for an issue that does not exist, so the two cannot be told apart here.
+   * `issue`'s parent from `GET .../issues/{n}/parent`: its number, or `FOREIGN_PARENT` when it is an issue
+   * of another repository. GitHub answers 404 for an issue without a parent, and gives the same answer
+   * for an issue that does not exist, so the two cannot be told apart here.
    */
-  async getParent(issue: number): Promise<number | undefined> {
-    let parent: { number?: unknown } | undefined;
+  async getParent(issue: number): Promise<ParentRef | undefined> {
+    let parent: { number?: unknown; repository_url?: unknown } | undefined;
     try {
-      parent = await ghJson<{ number?: unknown } | undefined>(this.run, ['api', `repos/${this.repo}/issues/${issue}/parent`]);
+      parent = await ghJson<typeof parent>(this.run, ['api', `repos/${this.repo}/issues/${issue}/parent`]);
     } catch (error) {
       if (error instanceof GhError && HTTP_404.test(error.stderr)) return undefined;
       throw error;
     }
     if (typeof parent?.number !== 'number') throw new Error(`GitHub did not return the parent issue of #${issue}`);
-    return parent.number;
+    if (typeof parent.repository_url !== 'string') {
+      throw new Error(`GitHub did not say which repository the parent issue of #${issue} is in`);
+    }
+    return this.isThisRepo(parent.repository_url) ? parent.number : FOREIGN_PARENT;
   }
 
   /**
    * Links `issue` under `group`. The sub-issues API takes the issue's numeric id, not its number, so
    * the issue is read first. A link that already exists is not posted again, and an issue that has
-   * another parent is refused here (GitHub would answer 422): the caller gets a message that names the group.
+   * another parent is refused here (GitHub would answer 422): the caller gets a message that names the
+   * group, or says the parent is in another repository, where a number would name the wrong issue.
    */
   async addSubIssue(group: number, issue: number): Promise<void> {
     const id = await this.issueId(issue);
     const parent = await this.getParent(issue);
     if (parent === group) return;
+    if (parent === FOREIGN_PARENT) throw new Error(`#${issue} already has a parent in another repository`);
     if (parent !== undefined) throw new Error(`#${issue} already belongs to group #${parent}`);
     await this.send('POST', `repos/${this.repo}/issues/${group}/sub_issues`, { sub_issue_id: id });
   }
@@ -767,6 +794,24 @@ export class GitHubTracker implements Tracker {
   }
 
   // --- internals -------------------------------------------------------------------------------
+
+  /** Whether `repositoryUrl` (an issue object's `repository_url`, `.../repos/<owner>/<repo>`) is this repository; letter case does not matter. */
+  private isThisRepo(repositoryUrl: string): boolean {
+    return repositoryUrl.toLowerCase().endsWith(`/repos/${this.repo.toLowerCase()}`);
+  }
+
+  /** GitHub's count of the sub-issues of `group`, in every repository, open and closed (`sub_issues_summary.total`). */
+  private async subIssueTotal(group: number): Promise<number> {
+    const row = await ghJson<{ sub_issues_summary?: { total?: unknown } } | undefined>(this.run, [
+      'api',
+      `repos/${this.repo}/issues/${group}`,
+    ]);
+    const total = row?.sub_issues_summary?.total;
+    if (typeof total !== 'number') {
+      throw new Error(`GitHub did not return sub_issues_summary.total of #${group}; refusing to judge the group on a part`);
+    }
+    return total;
+  }
 
   /** The numeric id of an issue (not its number), which the sub-issues API takes. */
   private async issueId(issue: number): Promise<number> {
