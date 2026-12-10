@@ -7,3 +7,5 @@
 - Done: task created, worktree, diagnosis written and reproduced (empty root with a missing `CLAUDE_PROJECT_DIR`).
 - Next: owner approves the diagnosis, then planning.
 - Workaround used for the stuck session: an empty `.worktrees/42-definition-of-ready-a-plan-is-checked` folder in the main checkout; remove with `rmdir` when that session is done.
+- 2026-12-10: diagnosis approved (owner, in the session). Planning: `docs/superpowers/plans/2026-12-10-hooks-survive-worktree-finish.md`. Correction: fix B already exists in `checkoutOf` (nearestDirectory); only a regression test.
+- Next: owner approves the plan, then Task 1.
