@@ -52,6 +52,21 @@ export interface FlowConfig {
   ready: { maxTouch: number };
 }
 
+/**
+ * The `release` section: the files a release changes. Both paths are relative to the repository root.
+ * `versionFile` is `package.json` or a text file that holds only the version; `changelog` is a Keep a
+ * Changelog file with a `## [Unreleased]` section.
+ */
+export interface ReleaseConfig {
+  versionFile: string;
+  changelog: string;
+  /**
+   * Shell commands `sdlc release candidate` runs in the release worktree before the release gate, one after the
+   * other (a fresh worktree has no installed dependencies). Empty by default; skipped without a `quality` block.
+   */
+  setup: string[];
+}
+
 /** How far a test run goes: unit tests, then integration tests, then end-to-end tests. */
 export type GateLevel = 'unit' | 'integration' | 'e2e';
 
@@ -123,6 +138,10 @@ export interface ReadyRecord {
   targets: string[];
   risk: 'low' | 'medium' | 'high';
   size: 'S' | 'M';
+  /** The feature group the task belongs to: an open `sdlc:group` issue of which the task is a sub-issue. Set with `inert`. */
+  group?: number;
+  /** Whether the task, once merged, leaves its code inert; set exactly when `group` is. */
+  inert?: boolean;
 }
 
 export interface StageRecord {

@@ -8,6 +8,9 @@ export const BACKLOG_LABEL = 'sdlc:backlog';
 export const backlogLabelIn = (labels: readonly string[]): string | undefined =>
   labels.find(label => label.toLowerCase() === BACKLOG_LABEL);
 
+/** On the issue of a feature group; the member tasks are its sub-issues. */
+export const GROUP_LABEL = 'sdlc:group';
+
 /** A task as stored on the tracker: the issue plus the state read from its hidden state comment. */
 export interface TrackedTask {
   issue: number;
@@ -39,6 +42,28 @@ export interface IssueInfo {
   title: string;
   url: string;
   open: boolean;
+  /** The milestone the issue is in, when the GitHub payload says it has one. */
+  milestone?: { number: number; title: string };
+}
+
+/** A milestone of the repository. */
+export interface MilestoneInfo {
+  number: number;
+  title: string;
+  state: 'open' | 'closed';
+  /** The open issues (and pull requests) in the milestone, as GitHub counts them (`open_issues`). */
+  openIssues: number;
+  /** The closed issues (and pull requests) in the milestone, as GitHub counts them (`closed_issues`). */
+  closedIssues: number;
+}
+
+/** An open pull request from a branch of this repository, as `listOpenPrsByHeadPrefix` reads it. */
+export interface OpenPrInfo {
+  number: number;
+  url: string;
+  /** The name of the head branch, without a repository prefix. */
+  head: string;
+  body: string;
 }
 
 /** The state comment a write expects to replace, as it was read. */
@@ -143,6 +168,16 @@ export interface ReleaseInfo {
 }
 
 /**
+ * What `getParent` answers for an issue whose parent is in another repository (GitHub allows a parent
+ * of the same owner anywhere). The parent's number there is no issue of this repository and must never
+ * be compared with a local one, so it is not reported: this is.
+ */
+export const FOREIGN_PARENT = 'another-repository' as const;
+
+/** The parent of an issue as `getParent` reports it: its number in this repository, or `FOREIGN_PARENT`. */
+export type ParentRef = number | typeof FOREIGN_PARENT;
+
+/**
  * The I/O boundary to the issue tracker, the project board and the repository. The production
  * implementation talks to GitHub through the `gh` CLI; tests use an in-memory fake.
  */
@@ -173,6 +208,47 @@ export interface Tracker {
   getTask(issue: number): Promise<TrackedTask>;
   /** Reads one issue, tracked or not. */
   getIssue(issue: number): Promise<IssueInfo>;
+  /**
+   * The issue numbers of the sub-issues of `group` that are issues of this repository, ascending: a
+   * feature group's members. A sub-issue in another repository is left out, as its number is no issue
+   * here. Expected to list open and closed sub-issues; a list shorter than GitHub's own count for the
+   * group (`sub_issues_summary.total`) rejects, as the group must not be judged on a part.
+   */
+  listSubIssues(group: number): Promise<number[]>;
+  /**
+   * The issue `issue` is a sub-issue of: its number, `FOREIGN_PARENT` when that issue is in another
+   * repository, or `undefined` when `issue` has no parent.
+   */
+  getParent(issue: number): Promise<ParentRef | undefined>;
+  /**
+   * Makes `issue` a sub-issue of `group`. Does nothing when it already is one of this group; throws
+   * `Error('#<issue> already belongs to group #<other>')` when it is a sub-issue of another issue of
+   * this repository, and `Error('#<issue> already has a parent in another repository')` when its parent
+   * is in another one.
+   */
+  addSubIssue(group: number, issue: number): Promise<void>;
+  /** Unlinks `issue` from `group`. Does nothing when `issue` is not a sub-issue of `group`. */
+  removeSubIssue(group: number, issue: number): Promise<void>;
+  /** The issues labelled `sdlc:group` (`GROUP_LABEL`), open and closed, oldest issue first. */
+  listGroups(): Promise<IssueInfo[]>;
+  /** The milestones of the repository with their issue counts, by number: only the open ones for `'open'`, every one for `'all'`. */
+  listMilestones(state: 'open' | 'all'): Promise<MilestoneInfo[]>;
+  /** Creates an open milestone and returns its number. Rejects when GitHub refuses it, as for a title that exists already. */
+  createMilestone(title: string): Promise<number>;
+  /** Renames and/or opens or closes a milestone; a key left out stays as it is, and an empty patch changes nothing. */
+  updateMilestone(number: number, patch: { title?: string; state?: 'open' | 'closed' }): Promise<void>;
+  /** Puts `issue` in milestone `milestone`, or takes it out of its milestone with `null`. */
+  setMilestone(issue: number, milestone: number | null): Promise<void>;
+  /**
+   * The open pull requests whose head branch starts with `prefix` and lives in this repository, by
+   * number. A PR from a fork is left out, whatever its branch is called, and so is one whose head
+   * repository is gone (a deleted fork): the branch name alone does not say whose branch it is.
+   */
+  listOpenPrsByHeadPrefix(prefix: string): Promise<OpenPrInfo[]>;
+  /** Opens a pull request from branch `head` into `base`. Rejects when GitHub refuses it. */
+  createPr(input: { head: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }>;
+  /** Changes the title and/or body of a pull request, or closes it; a key left out stays as it is, and an empty patch changes nothing. */
+  updatePr(number: number, patch: { title?: string; body?: string; state?: 'closed' }): Promise<void>;
   /**
    * Updates the state comment in place, or posts one when there is none (or an edit is refused).
    * With `expected`, the state comment is read again first and `StateChangedError` is thrown,

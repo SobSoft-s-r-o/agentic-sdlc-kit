@@ -9,12 +9,17 @@ import { ACTIONS_BOT, trustedLogins } from '../../src/core/trust.js';
 import type { TaskState } from '../../src/core/types.js';
 import {
   backlogLabelIn,
+  FOREIGN_PARENT,
+  GROUP_LABEL,
   NoStateCommentError,
   StateChangedError,
   type DeploymentInfo,
   type ExpectedStateComment,
   type IssueComment,
   type IssueInfo,
+  type MilestoneInfo,
+  type OpenPrInfo,
+  type ParentRef,
   type PostedComment,
   type PrInfo,
   type ReleaseInfo,
@@ -33,6 +38,8 @@ export interface FakeIssue {
   open: boolean;
   closeReason?: 'completed' | 'not_planned';
   onBoard: boolean;
+  /** The number of the milestone the issue is in, one of `FakeTracker.milestones`; left out for an issue in none. */
+  milestone?: number;
   /**
    * GitHub's `updated_at`, ISO 8601. `scanTasks({ closedSince })` drops a closed issue last updated
    * before that date. Left out, the issue counts as updated just now, so only a test about the
@@ -47,11 +54,25 @@ export interface FakeIssue {
  */
 export type FakeComment = IssueComment & { issue: number; updatedAt: string };
 /**
- * A pull request linked to the task issue `issue` (the real tracker finds these by PR body).
+ * A pull request linked to the task issue `issue` (the real tracker finds these by PR body); `issue` is left
+ * out for a PR that is no task's, such as a release PR.
  * `labels` is left out for a PR without labels; `setLabels` on the PR's number changes it.
  * `headSha` is left out for a PR whose head commit does not matter to the test: it reads as 40 zeros.
+ * `listOpenPrsByHeadPrefix` lists a PR that is not merged and not `closed`, has a `head` (the name of its head
+ * branch; left out when the test does not care) and is not `fromFork` (its head branch is in another
+ * repository, or in none because the fork is deleted). `title` is what `updatePr` changes, as `PrInfo` has none.
  */
-export type FakePr = Omit<PrInfo, 'labels' | 'headSha'> & { issue: number; labels?: string[]; headSha?: string };
+export type FakePr = Omit<PrInfo, 'labels' | 'headSha'> & {
+  issue?: number;
+  labels?: string[];
+  headSha?: string;
+  title?: string;
+  head?: string;
+  fromFork?: boolean;
+  closed?: boolean;
+};
+/** A milestone as the fake holds it; the issue counts of `MilestoneInfo` are read off the issues when it is listed. */
+export type FakeMilestone = Omit<MilestoneInfo, 'openIssues' | 'closedIssues'>;
 /** `target` and `description` record what `createDeployment` was given. */
 export type FakeDeployment = DeploymentInfo & { target?: string; description?: string };
 
@@ -104,6 +125,19 @@ export class FakeTracker implements Tracker {
   /** Every entry counts as a published release (no drafts or prereleases). */
   releases: ReleaseInfo[] = [];
   fields = new Map<number, BoardFields>();
+  /**
+   * The milestones, numbered by the fake from 1, apart from the issues; `FakeIssue.milestone` points at one.
+   * Their issue counts are not stored: `listMilestones` works them out from the issues in each, by open or closed.
+   */
+  milestones: FakeMilestone[] = [];
+  /** Sub-issue links: an issue's number to the number of its parent, the group it is a member of. An issue has at most one. */
+  parents = new Map<number, number>();
+  /**
+   * Issues whose parent is in another repository (GitHub allows one of the same owner): `getParent` answers
+   * `FOREIGN_PARENT` for them, and `addSubIssue` refuses them. List an issue here or in `parents`, not in
+   * both. A sub-issue of a group that is in another repository is not modelled: `listSubIssues` leaves it out.
+   */
+  foreignParents = new Set<number>();
   /** Ancestry facts as `"<ancestorSha>><descendantSha>"` pairs; a commit is its own ancestor. */
   ancestors = new Set<string>();
   defaultBranchShas = new Set<string>();
@@ -240,8 +274,151 @@ export class FakeTracker implements Tracker {
 
   async getIssue(issue: number): Promise<IssueInfo> {
     this.begin('getIssue');
+    return this.toIssueInfo(this.issue(issue));
+  }
+
+  /** The members of `group` in `parents`, ascending. An issue that does not exist rejects, as `getIssue` does. */
+  async listSubIssues(group: number): Promise<number[]> {
+    this.begin('listSubIssues');
+    this.issue(group);
+    return [...this.parents]
+      .filter(([, parent]) => parent === group)
+      .map(([member]) => member)
+      .sort((a, b) => a - b);
+  }
+
+  /**
+   * `FOREIGN_PARENT` for an issue in `foreignParents`, `undefined` for an issue without a parent. An issue that
+   * does not exist rejects, which GitHub cannot tell from "no parent".
+   */
+  async getParent(issue: number): Promise<ParentRef | undefined> {
+    this.begin('getParent');
+    this.issue(issue);
+    return this.parents.get(issue) ?? (this.foreignParents.has(issue) ? FOREIGN_PARENT : undefined);
+  }
+
+  /**
+   * Links `issue` under `group` without checking that `group` is labelled `sdlc:group`, as GitHub
+   * does not. Already linked to `group` is no change; linked to another group, or to an issue in another
+   * repository (`foreignParents`), throws.
+   */
+  async addSubIssue(group: number, issue: number): Promise<void> {
+    this.begin('addSubIssue', true);
+    this.issue(group);
+    this.issue(issue);
+    const parent = this.parents.get(issue);
+    if (parent === group) return;
+    if (parent !== undefined) throw new Error(`#${issue} already belongs to group #${parent}`);
+    if (this.foreignParents.has(issue)) throw new Error(`#${issue} already has a parent in another repository`);
+    this.parents.set(issue, group);
+  }
+
+  /** Unlinks `issue` when it is a member of `group`; any other case changes nothing. */
+  async removeSubIssue(group: number, issue: number): Promise<void> {
+    this.begin('removeSubIssue', true);
+    this.issue(group);
+    this.issue(issue);
+    if (this.parents.get(issue) === group) this.parents.delete(issue);
+  }
+
+  /** Open and closed issues labelled `sdlc:group` (in any letter case), oldest issue first. */
+  async listGroups(): Promise<IssueInfo[]> {
+    this.begin('listGroups');
+    return this.issues
+      .filter(issue => issue.labels.some(label => label.toLowerCase() === GROUP_LABEL))
+      .sort((a, b) => a.number - b.number)
+      .map(issue => this.toIssueInfo(issue));
+  }
+
+  /**
+   * Every milestone for `'all'`, the open ones for `'open'`, by number; copies, so a caller cannot change
+   * them. The counts are those of the issues whose `milestone` it is, open or closed (the fake holds no PR
+   * in a milestone), whatever the state of the milestone.
+   */
+  async listMilestones(state: 'open' | 'all'): Promise<MilestoneInfo[]> {
+    this.begin('listMilestones');
+    return this.milestones
+      .filter(milestone => state === 'all' || milestone.state === 'open')
+      .sort((a, b) => a.number - b.number)
+      .map(milestone => {
+        const inside = this.issues.filter(issue => issue.milestone === milestone.number);
+        return {
+          ...milestone,
+          openIssues: inside.filter(issue => issue.open).length,
+          closedIssues: inside.filter(issue => !issue.open).length,
+        };
+      });
+  }
+
+  /** An open milestone numbered after the highest; a title another milestone has is refused, as GitHub does (422). */
+  async createMilestone(title: string): Promise<number> {
+    this.begin('createMilestone', true);
+    this.requireFreeTitle(title);
+    const number = maxOf(this.milestones.map(milestone => milestone.number)) + 1;
+    this.milestones.push({ number, title, state: 'open' });
+    return number;
+  }
+
+  /** A milestone that does not exist rejects, and so does a new title that another milestone has. */
+  async updateMilestone(number: number, patch: { title?: string; state?: 'open' | 'closed' }): Promise<void> {
+    this.begin('updateMilestone', true);
+    const found = this.milestone(number);
+    if (patch.title !== undefined && patch.title !== found.title) this.requireFreeTitle(patch.title);
+    if (patch.title !== undefined) found.title = patch.title;
+    if (patch.state !== undefined) found.state = patch.state;
+  }
+
+  /** The issue and the milestone must exist, as GitHub refuses a milestone that does not (422); `null` clears it. */
+  async setMilestone(issue: number, milestone: number | null): Promise<void> {
+    this.begin('setMilestone', true);
     const found = this.issue(issue);
-    return { number: found.number, title: found.title, url: `https://github.test/issues/${found.number}`, open: found.open };
+    if (milestone === null) delete found.milestone;
+    else found.milestone = this.milestone(milestone).number;
+  }
+
+  /** By number. See `FakePr` for which PRs count. */
+  async listOpenPrsByHeadPrefix(prefix: string): Promise<OpenPrInfo[]> {
+    this.begin('listOpenPrsByHeadPrefix');
+    return this.prs
+      .flatMap(pr =>
+        pr.head !== undefined && pr.head.startsWith(prefix) && !pr.fromFork && !pr.merged && !pr.closed
+          ? [{ number: pr.number, url: pr.url, head: pr.head, body: pr.body }]
+          : [],
+      )
+      .sort((a, b) => a.number - b.number);
+  }
+
+  /**
+   * An open PR into `base` that is no task's, numbered after every issue and PR. Refused, as GitHub refuses it
+   * with 422, while an open PR from the same head into the same base exists; nothing else checks the branches.
+   */
+  async createPr(input: { head: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }> {
+    this.begin('createPr', true);
+    if (this.prs.some(pr => pr.head === input.head && pr.baseRef === input.base && !pr.merged && !pr.closed)) {
+      throw new Error(`FakeTracker: a pull request for ${input.head} into ${input.base} already exists`);
+    }
+    const number = maxOf([...this.issues.map(i => i.number), ...this.prs.map(p => p.number)]) + 1;
+    const url = `https://github.test/pull/${number}`;
+    this.prs.push({
+      number,
+      url,
+      merged: false,
+      baseRef: input.base,
+      body: input.body,
+      title: input.title,
+      head: input.head,
+    });
+    return { number, url };
+  }
+
+  /** `state: 'closed'` closes the PR, which `listOpenPrsByHeadPrefix` then leaves out. */
+  async updatePr(number: number, patch: { title?: string; body?: string; state?: 'closed' }): Promise<void> {
+    this.begin('updatePr', true);
+    const found = this.prs.find(pr => pr.number === number);
+    if (!found) throw new Error(`FakeTracker: PR #${number} not found`);
+    if (patch.title !== undefined) found.title = patch.title;
+    if (patch.body !== undefined) found.body = patch.body;
+    if (patch.state === 'closed') found.closed = true;
   }
 
   async writeState(issue: number, state: TaskState, expected?: ExpectedStateComment): Promise<void> {
@@ -412,6 +589,29 @@ export class FakeTracker implements Tracker {
       .filter(issue => issue.open || issue.updatedAt === undefined || Date.parse(issue.updatedAt) >= since)
       .filter(issue => !opts.skipBacklog || backlogLabelIn(issue.labels) === undefined)
       .sort((a, b) => a.number - b.number);
+  }
+
+  private toIssueInfo(issue: FakeIssue): IssueInfo {
+    const milestone = issue.milestone === undefined ? undefined : this.milestone(issue.milestone);
+    return {
+      number: issue.number,
+      title: issue.title,
+      url: `https://github.test/issues/${issue.number}`,
+      open: issue.open,
+      ...(milestone && { milestone: { number: milestone.number, title: milestone.title } }),
+    };
+  }
+
+  private milestone(number: number): FakeMilestone {
+    const found = this.milestones.find(m => m.number === number);
+    if (!found) throw new Error(`FakeTracker: milestone #${number} not found`);
+    return found;
+  }
+
+  private requireFreeTitle(title: string): void {
+    if (this.milestones.some(m => m.title === title)) {
+      throw new Error(`FakeTracker: milestone title "${title}" already exists`);
+    }
   }
 
   private issue(number: number): FakeIssue {

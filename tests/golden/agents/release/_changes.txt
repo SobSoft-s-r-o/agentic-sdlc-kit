@@ -1,0 +1,3 @@
+file .claude/agents/sdlc-deployment-manager.md
+file .codex/agents/sdlc-deployment-manager.toml
+file .gemini/agents/sdlc-deployment-manager.md

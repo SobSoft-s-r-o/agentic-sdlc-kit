@@ -71,26 +71,32 @@ describe('ensureLabels', () => {
     ]);
   });
 
-  it('creates sdlc:backlog, after sdlc:partial, when the config has a flow block', async () => {
-    const run = fakeGh([labelListStep([]), ...Array.from({ length: 5 }, () => ({ match: ['label', 'create'] }))]);
+  it('creates sdlc:backlog and sdlc:group, after sdlc:partial, when the config has a flow block', async () => {
+    const run = fakeGh([labelListStep([]), ...Array.from({ length: 6 }, () => ({ match: ['label', 'create'] }))]);
     const result = await ensureLabels(run, cfgOf('flow: {}\ntask_types: { enabled: [tooling, analysis] }\n'), { dryRun: false });
-    expect(result.created).toEqual(['sdlc:task', 'sdlc:partial', 'sdlc:backlog', 'type:tooling', 'type:analysis']);
+    expect(result.created).toEqual(['sdlc:task', 'sdlc:partial', 'sdlc:backlog', 'sdlc:group', 'type:tooling', 'type:analysis']);
     expect(run.calls[3]).toEqual(create('sdlc:backlog', 'c5def5', 'In the backlog: filed, not started'));
+    expect(run.calls[4]).toEqual(create('sdlc:group', 'd4c5f9', 'A feature group: its sub-issues are its member tasks'));
   });
 
   it('reports a dry run of a flow config the same way, and an existing sdlc:backlog as it is (any letter case)', async () => {
     const flow = cfgOf('flow: { wip: { in_progress: 2 } }\ntask_types: { enabled: [tooling] }\n');
     const dry = await ensureLabels(fakeGh([labelListStep(['sdlc:task'])]), flow, { dryRun: true });
-    expect(dry.created).toEqual(['sdlc:partial', 'sdlc:backlog', 'type:tooling']);
+    expect(dry.created).toEqual(['sdlc:partial', 'sdlc:backlog', 'sdlc:group', 'type:tooling']);
 
-    const have = await ensureLabels(fakeGh([labelListStep(['sdlc:task', 'sdlc:partial', 'SDLC:Backlog', 'type:tooling'])]), flow, { dryRun: true });
-    expect(have).toEqual({ created: [], existing: ['sdlc:task', 'sdlc:partial', 'sdlc:backlog', 'type:tooling'] });
+    const have = await ensureLabels(
+      fakeGh([labelListStep(['sdlc:task', 'sdlc:partial', 'SDLC:Backlog', 'SDLC:Group', 'type:tooling'])]),
+      flow,
+      { dryRun: true },
+    );
+    expect(have).toEqual({ created: [], existing: ['sdlc:task', 'sdlc:partial', 'sdlc:backlog', 'sdlc:group', 'type:tooling'] });
   });
 
-  it('has no sdlc:backlog label without a flow block', async () => {
+  it('has no sdlc:backlog or sdlc:group label without a flow block', async () => {
     const run = fakeGh([labelListStep([])]);
     const { created } = await ensureLabels(run, cfgOf(), { dryRun: true });
     expect(created).not.toContain('sdlc:backlog');
+    expect(created).not.toContain('sdlc:group');
   });
 
   it('includes custom types and leaves out disabled built-in types', async () => {

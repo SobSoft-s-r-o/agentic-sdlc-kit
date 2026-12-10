@@ -26,7 +26,7 @@ export function renderAll(
   cfg: Config,
   fs: RepoFs,
 ): { changes: Change[]; userCommands: string[]; stackCommands: string[]; notes: string[] } {
-  const { roles, notices } = loadRoles(fs);
+  const { roles, notices } = loadRoles(fs, cfg);
   const data = renderData(cfg, roles);
   const changes: Change[] = [];
   const userCommands: string[] = [];

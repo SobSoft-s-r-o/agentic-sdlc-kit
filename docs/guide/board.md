@@ -25,6 +25,8 @@ With a `flow` block in the config, Backlog is a sixth option, added by `sdlc boa
 
 Backlog and Ready are set only when the config has a `flow` block. Your approval of a plan makes a task Ready only for a task type with a `planning` phase, and `task pull` takes it from Ready into implementation. Without `flow`, Ready is an option for your own use that no `sdlc` command sets, and no command files a task in Backlog.
 
+**Feature groups.** With a `flow` block a feature group (see [Task lifecycle](task-lifecycle.md#feature-groups)) is on the board too, as a card that has a Status and none of the other fields: a group has no phase, type, steps or targets. Its Status follows its members: In progress while a member has not merged, Awaiting deployment when every member is awaiting deployment or done, Done when every member is done (cancelled members are left out). `sdlc group new` puts the card on the board, and the next full `sdlc reconcile` sets and keeps its Status. The issue carries the label `sdlc:group`, which `sdlc board ensure` creates with the `flow` block.
+
 ## Fields
 
 | Field | Filled from |
@@ -118,6 +120,14 @@ Work in progress
 
 The block lists only the columns that have a limit, and appears as soon as one limit is set, also when no task is tracked. A column at its limit reads `full`, and one over it reads `over the limit` (`4 of 3, over the limit`). The In progress group counts every task with that status, preparation included. Its limit counts only work past planning: a task that was pulled (it keeps its slot if its type is changed later), or that was already past planning when `flow` was turned on, that is In progress, Blocked or Paused and whose final PR is not merged. In review and Awaiting deployment count every task with that status. Without a limit the Ready group is still in pull order, but its heading stays `Ready (2)` and there is no block.
 
-`sdlc status --json` has `byStatus.backlog`, and with a limit a `wip` list: the column, its count, its limit and its tasks. A task summary has the optional fields `size` and `risk` when the task's plan has a stored Ready block, whatever the task's status.
+With a `flow` block, a `Groups (<n>)` section lists each open feature group after the tasks and the work-in-progress block: its progress and how many of its members have merged (awaiting deployment or done), with the cancelled ones counted apart. A closed group is not listed, and the section is left out when no group is open:
+
+```text
+Groups (2)
+  #40 Search overhaul: in progress (2/3, 1 cancelled)
+  #47 Dark mode: awaiting deployment (2/2)
+```
+
+`sdlc status --json` has `byStatus.backlog`, and with a limit a `wip` list: the column, its count, its limit and its tasks. With a `flow` block it also has `groups`, the open groups with their members. A task summary has the optional fields `size` and `risk` when the task's plan has a stored Ready block, whatever the task's status.
 
 Next: [Control and safety](control-and-safety.md)

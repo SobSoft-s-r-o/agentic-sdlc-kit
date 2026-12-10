@@ -157,7 +157,7 @@ risk: low
 size: S
 ```
 
-All six fields are required. Unknown keys are refused, strings are trimmed and a value of another type is refused, never coerced. No string may contain a control character (line breaks and tabs included), a format character (zero-width characters, bidi marks), U+2028, U+2029 or a lone surrogate. Write a long item that spans lines with `>-`, which folds it into one line; `|` keeps the line feeds and is refused. The block may have at most 16,384 characters and 300 lines, and the checked record at most 16,000 characters as JSON; a longer one asks for a split.
+The first six fields are required. `group` and `inert` are optional and go together: they are for a task that belongs to a feature group (see "Feature groups" below). Unknown keys are refused, strings are trimmed and a value of another type is refused, never coerced. No string may contain a control character (line breaks and tabs included), a format character (zero-width characters, bidi marks), U+2028, U+2029 or a lone surrogate. Write a long item that spans lines with `>-`, which folds it into one line; `|` keeps the line feeds and is refused. The block may have at most 16,384 characters and 300 lines, and the checked record at most 16,000 characters as JSON; a longer one asks for a split.
 
 | Field | Rule |
 |---|---|
@@ -167,6 +167,8 @@ All six fields are required. Unknown keys are refused, strings are trimmed and a
 | `targets` | names of targets in `sdlc.config.yaml`, no duplicates. Empty only for a type that needs no target, such as `tooling` |
 | `risk` | `low`, `medium` or `high`, matched exactly, case included |
 | `size` | `S` or `M`, matched exactly, case included; `L` is refused, split the task |
+| `group` | Optional. The issue number of the task's feature group, a positive whole number (not a string) |
+| `inert` | `true` or `false` (not a string). Required when `group` is set, refused without it |
 
 No block, more than one block, YAML that does not parse, or a field that breaks a rule refuses the publish. The error lists every problem it finds in the fields, says that nothing was posted, and leaves the task as it was:
 
@@ -181,6 +183,55 @@ Split the task: file the rest with "sdlc task new --backlog" and narrow this pla
 A problem quotes a value on one line, cut to 80 characters, and at most 20 problems are listed, then `… and <n> more`. The last line comes with size `L`, too many `touch` entries, or a block or record that is too long. File the rest of the work with `sdlc task new --backlog`, narrow the plan, and publish it again. With no block at all the one problem is `no sdlc-ready block found: add one fenced block with the info string "sdlc-ready" to the plan`.
 
 A plan approved before the block existed, or approved before `flow` was turned on, has no block. If its task is Ready, `sdlc status` ends its line with `plan not checked: publish it again` (a task with a checked block ends with `size M, risk low`), and a bare `task pull` passes over it. In every case a pull by name is refused. Publish the plan again with a block and wait for the owner's approval.
+
+## Feature groups
+
+Some changes are too big for one task and only make sense to users once all their tasks are in. Split them into a feature group: a GitHub issue labelled `sdlc:group`, whose sub-issues are its member tasks. The group is not a task: it has no phases and no state comment. A task belongs to at most one group. Every group command is refused without a `flow` block (`groups need a flow block in sdlc.config.yaml`), and none is queued for `sdlc sync`.
+
+```
+sdlc group new --title "<title>" --summary "<one line>"
+sdlc task new --type <id> --title "<title>" --summary "<one line>" --group <group>
+sdlc group add <group> <issue>
+sdlc group remove <group> <issue>
+```
+
+- `group new` creates the issue with the label `sdlc:group`, puts it on the board and prints its number.
+- `task new ... --group <group>` creates the task and makes it a member in one step; it works with `--issue` (adopt) and `--backlog` too. The group is checked first: an issue that is not an open feature group is refused before anything is created. When the link fails after that, the task exists anyway and the error says to run `sdlc group add <group> <issue>`.
+- `group add` refuses an issue that is not a feature group, a closed group, an issue that is not a tracked task, a task that is done or cancelled, a task that already belongs to another group (the error names it: take it out with `group remove` first), and a task whose parent is in another repository. A task that is already a member stays one.
+- `group remove` takes a task out of a group, open or closed. It refuses an issue that is not a feature group, and does nothing when the task is not a member.
+
+### The plan of a member
+
+A member's Ready block names its group and says whether the task leaves its code inert once it merges:
+
+```yaml
+group: 40
+inert: true
+```
+
+Tasks merge as soon as their own gates pass, so a member that merges before its group is complete must not change what users see. Every member but the one that wires the group in leaves its code inert when merged: not wired in, or behind a switch that is off. It says `inert: true`. The member that wires the group in, the one that turns it on, says `inert: false`. At most one member says `inert: false`.
+
+`stage publish <issue> planning` checks this with the other Ready rules, before anything is posted:
+
+- `group` must be an open issue labelled `sdlc:group`, and the task must be its sub-issue (`sdlc group add` makes it one).
+- A task that is a sub-issue of a group must name that group in its block.
+- `inert` is required with `group` and refused without it.
+- A second `inert: false` in a group is refused, and the error names the member that has it. A cancelled member does not count; a member that has merged does.
+
+A refusal lists its problems like any other Ready problem:
+
+```
+  - group: #41 is not a sub-issue of group #40; run "sdlc group add 40 41" or name the group it belongs to
+  - inert: #38 already has "inert: false" in group #40; only one member wires the group in
+```
+
+The checked Ready section of the plan comment shows the two keys in its YAML, and the lines `group: #40` and `inert: yes` (or `no`) under it.
+
+### The group on the board
+
+- `sdlc status` has a `Groups (<n>)` section with each open group, its progress and how many of its members have merged: `#40 Search overhaul: in progress (2/3, 1 cancelled)`. A cancelled member does not count in the numbers. `--json` has the same as `groups`.
+- `sdlc reconcile` (a full run, not `--issue`) keeps the group in line with its members. It closes the group when every member is done or cancelled and at least one is done (action `group_closed`). It reopens a closed group that has a member that is not done, with a comment naming the member (`group_reopened`). It sets the group's board Status: In progress, Awaiting deployment when every member is awaiting deployment or done, Done when every member is done, cancelled members left out (`group_status`). A group with no member, or only cancelled ones, is never done.
+- Never close or reopen a group by hand: reconcile undoes it.
 
 ## 4. Evidence before review
 

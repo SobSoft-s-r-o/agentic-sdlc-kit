@@ -53,6 +53,12 @@ const EXPECTED = [
 
 const NAMES = EXPECTED.map(e => e.role);
 
+/** A `release` block: the text that gives a config the `deployment-manager` role. */
+const RELEASE = 'release: {}\n';
+
+/** The built-in roles of a config with a `release` block: the eleven, with the deployment manager after the release manager. */
+const RELEASE_NAMES = NAMES.flatMap(name => (name === 'release-manager' ? [name, 'deployment-manager'] : [name]));
+
 /** The four lines every built-in role prompt ends with, as written in the templates. */
 const SHARED_RULES = [
   '- Never spawn further agents.',
@@ -91,11 +97,13 @@ const byPath = (changes: Change[], path: string): FileChange => {
   return found;
 };
 
+const allRoles = (): RoleDef[] => builtinRoles(cfgWith(RELEASE));
+
 describe('the built-in role templates', () => {
-  it('are the eleven roles, one template file each', () => {
-    expect([...BUILTIN_ROLES]).toEqual(NAMES);
+  it('are the eleven roles of every config and the deployment manager of a release block, one template file each', () => {
+    expect([...BUILTIN_ROLES]).toEqual(RELEASE_NAMES);
     const onDisk = readdirSync(join(templatesDir(), 'agents')).sort();
-    expect(onDisk).toEqual(NAMES.map(name => `${name}.md`).sort());
+    expect(onDisk).toEqual(RELEASE_NAMES.map(name => `${name}.md`).sort());
   });
 
   it('load and validate, with the tier and the edit right the spec gives each role', () => {
@@ -109,8 +117,53 @@ describe('the built-in role templates', () => {
     }
   });
 
+  it('give a config without a release block the eleven roles, and one with it the twelve', () => {
+    expect(builtinRoles().map(r => r.role)).toEqual(NAMES);
+    expect(builtinRoles(cfgWith()).map(r => r.role)).toEqual(NAMES);
+    expect(builtinRoles(cfgWith('release: { changelog: CHANGES.md }\n')).map(r => r.role)).toEqual(RELEASE_NAMES);
+    expect(loadRoles(memoryFs(), cfgWith()).roles.map(r => r.role)).toEqual(NAMES);
+    expect(loadRoles(memoryFs(), cfgWith(RELEASE)).roles.map(r => r.role)).toEqual(RELEASE_NAMES);
+    expect(loadRoles(memoryFs(), cfgWith(RELEASE)).notices).toEqual([]);
+  });
+
+  it('make the deployment manager a deep, read-only role of the release block', () => {
+    const roles = new Map(builtinRoles(cfgWith(RELEASE)).map(r => [r.role, r]));
+    expect(roles.get('deployment-manager')).toMatchObject({
+      tier: 'deep',
+      canEdit: false,
+      source: 'built-in',
+      file: 'agents/deployment-manager.md',
+    });
+    // The release manager is still there and still the one for the other targets.
+    expect(roles.get('release-manager')).toMatchObject({ tier: 'standard', canEdit: true });
+  });
+
+  it('tell the deployment manager what it runs, what it explains and what it never does', () => {
+    const { body } = builtinRoles(cfgWith(RELEASE)).find(r => r.role === 'deployment-manager')!;
+    const text = body.replace(/\s+/g, ' ');
+    expect(text).toContain('`sdlc release plan`');
+    expect(text).toContain('`sdlc release candidate`');
+    // It explains the batch to the owner and runs the candidate when the owner wants a release.
+    expect(text).toMatch(/members, groups, version and risk/);
+    expect(text).toMatch(/when the owner wants a release/i);
+    // What it never does: merge the release PR, push or move a tag, deploy.
+    expect(text).toMatch(/never merge the release PR/i);
+    expect(text).toMatch(/never push, create or move a tag/i);
+    expect(text).toMatch(/never deploy/i);
+    // The other targets: the checklist and the owner's explicit confirmation.
+    expect(text).toMatch(/deploy checklist/i);
+    expect(text).toMatch(/explicit confirmation/i);
+    // A failed release gate: name the member task, propose a bugfix task or a revert, do not fix it in the release branch.
+    expect(text).toMatch(/names? the member task/i);
+    expect(text).toMatch(/bugfix task or a revert/i);
+    expect(text).toMatch(/never fix it in the release branch/i);
+    // Findings on the release PR are answered; the commands it runs are real ones of the kit.
+    expect(text).toMatch(/findings on the release PR/i);
+    expect(text).not.toMatch(/--version\b/);
+  });
+
   it('describe the role in one line and say what it returns and when it escalates', () => {
-    for (const role of builtinRoles()) {
+    for (const role of allRoles()) {
       for (const text of [role.description, role.returns, role.escalateWhen]) {
         expect(text.trim()).not.toBe('');
         expect(text).not.toMatch(/[\r\n]/);
@@ -120,7 +173,7 @@ describe('the built-in role templates', () => {
   });
 
   it('have terse English prompts of at most 40 lines that end with the shared rule lines', () => {
-    for (const role of builtinRoles()) {
+    for (const role of allRoles()) {
       const lines = role.body.replace(/\n+$/, '').split('\n');
       expect(lines.length, role.role).toBeLessThanOrEqual(40);
       expect(lines.length, role.role).toBeGreaterThan(8);
@@ -130,21 +183,21 @@ describe('the built-in role templates', () => {
   });
 
   it('tell the roles that do not edit never to edit, and the others to stay in scope', () => {
-    for (const role of builtinRoles()) {
+    for (const role of allRoles()) {
       if (role.canEdit) expect(role.body, role.role).not.toMatch(/never edit/i);
       else expect(role.body, role.role).toMatch(/never edit files/i);
     }
   });
 
   it('keep the reviewers read-only and the final reviewer on the deep tier', () => {
-    const roles = new Map(builtinRoles().map(r => [r.role, r]));
+    const roles = new Map(allRoles().map(r => [r.role, r]));
     for (const name of ['reviewer', 'final-reviewer', 'security-reviewer']) expect(roles.get(name)!.canEdit).toBe(false);
     expect(roles.get('final-reviewer')!.tier).toBe('deep');
   });
 
   it('carry the delivery prohibitions where the role could act on them', () => {
-    const roles = new Map(builtinRoles().map(r => [r.role, r.body]));
-    for (const name of ['developer', 'release-manager']) {
+    const roles = new Map(allRoles().map(r => [r.role, r.body]));
+    for (const name of ['developer', 'release-manager', 'deployment-manager']) {
       expect(roles.get(name), name).toMatch(/explicit confirmation/i);
       expect(roles.get(name), name).toMatch(/production data/i);
     }
@@ -153,7 +206,7 @@ describe('the built-in role templates', () => {
   });
 
   it('contain nothing from a private project', () => {
-    const text = builtinRoles()
+    const text = allRoles()
       .map(r => `${r.description}\n${r.body}`)
       .join('\n');
     expect(text).not.toMatch(/\b(?:eps|ai_industry|flutter|riverpod|firestore)\b/i);
@@ -194,6 +247,25 @@ describe('loadRoles', () => {
     expect(notices).toEqual([
       `custom role "reviewer" (${customPath('reviewer')}) overrides the built-in role of the same name`,
     ]);
+  });
+
+  it('lets a custom deployment-manager replace the built-in one of a release block, and is just a custom role without one', () => {
+    const fs = memoryFs({
+      [customPath('deployment-manager')]: customRole('deployment-manager', { description: 'Our deployment manager.' }),
+    });
+    const withRelease = loadRoles(fs, cfgWith(RELEASE));
+    expect(withRelease.roles.map(r => r.role)).toEqual(RELEASE_NAMES);
+    expect(withRelease.roles[RELEASE_NAMES.indexOf('deployment-manager')]).toMatchObject({
+      source: 'custom',
+      description: 'Our deployment manager.',
+    });
+    expect(withRelease.notices).toEqual([
+      `custom role "deployment-manager" (${customPath('deployment-manager')}) overrides the built-in role of the same name`,
+    ]);
+    const without = loadRoles(fs, cfgWith());
+    expect(without.roles.map(r => r.role)).toEqual([...NAMES, 'deployment-manager']);
+    expect(without.roles.at(-1)).toMatchObject({ source: 'custom' });
+    expect(without.notices).toEqual([]);
   });
 
   it('does not change the built-in library', () => {
@@ -412,6 +484,43 @@ describe('renderAgents', () => {
     });
   });
 
+  describe('with a release block', () => {
+    const roles = (): RoleDef[] => loadRoles(memoryFs(), cfgWith(RELEASE)).roles;
+    const cfg = cfgWith(RELEASE);
+
+    it.each(['claude', 'codex', 'gemini'] as const)('%s: renders the deployment manager beside the eleven roles', harness => {
+      const ext = harness === 'codex' ? 'toml' : 'md';
+      const changes = renderAgents(cfg, harness, roles());
+      expect(changes.map(c => c.path)).toEqual(RELEASE_NAMES.map(name => `.${harness}/agents/sdlc-${name}.${ext}`));
+    });
+
+    it.each(['claude', 'codex', 'gemini'] as const)('%s: the eleven roles render as they do without the block', harness => {
+      const without = renderAgents(cfgWith(), harness, library());
+      const withBlock = renderAgents(cfg, harness, roles()).filter(c => !c.path.includes('deployment-manager'));
+      expect(withBlock).toEqual(without);
+    });
+
+    it('claude: the deployment manager runs on the deep tier and cannot edit', () => {
+      const { data, body } = parseFrontMatter(
+        byPath(renderAgents(cfg, 'claude', roles()), '.claude/agents/sdlc-deployment-manager.md').content,
+      );
+      expect(data).toEqual({
+        name: 'sdlc-deployment-manager',
+        description: roles().find(r => r.role === 'deployment-manager')!.description,
+        model: 'opus',
+        disallowedTools: 'Edit, Write, NotebookEdit',
+      });
+      expect(body).toContain('`sdlc release plan`');
+      expect(body).not.toContain('{{');
+    });
+
+    it('golden', () => {
+      const deployment = roles().filter(r => r.role === 'deployment-manager');
+      const all = (['claude', 'codex', 'gemini'] as const).flatMap(harness => renderAgents(cfg, harness, deployment));
+      expectGolden('agents/release', all);
+    });
+  });
+
   describe('custom roles', () => {
     it('render like built-ins in every harness', () => {
       const fs = memoryFs({
@@ -478,7 +587,7 @@ describe('renderAgents', () => {
       });
 
       it('end the prompt of every built-in role the same way, nothing appended', () => {
-        for (const def of builtinRoles()) {
+        for (const def of allRoles()) {
           const prompt = promptIn('claude', byPath(renderAgents(cfgWith(), 'claude', [def]), `.claude/agents/sdlc-${def.role}.md`).content);
           expect(prompt.split('Never spawn further agents').length - 1, def.role).toBe(1);
           expect(prompt.trimEnd().split('\n').slice(-4).join('\n'), def.role).toBe(
@@ -530,6 +639,25 @@ describe('the roles in the instruction block', () => {
     for (const def of builtinRoles()) {
       expect(text).toContain(`- \`${def.role}\` (${def.tier}): ${def.description}`);
     }
+    expect(text.split('\n').length).toBeLessThan(150);
+  });
+
+  it('list the deployment manager only with a release block', () => {
+    const line = (cfg: Config): string | undefined =>
+      instructionBlock(cfg)
+        .content.split('\n')
+        .find(l => l.startsWith('- `deployment-manager`'));
+    expect(line(cfgWith())).toBeUndefined();
+    const withRelease = cfgWith(RELEASE);
+    const def = builtinRoles(withRelease).find(r => r.role === 'deployment-manager')!;
+    expect(line(withRelease)).toBe(`- \`deployment-manager\` (deep): ${def.description}`);
+    const data = renderData(withRelease);
+    expect(data.roles.map(r => r.role)).toEqual(RELEASE_NAMES);
+    expect(data.roles).toHaveLength(12);
+    // The line sits after the release manager's, as the library lists them.
+    const text = instructionBlock(withRelease).content;
+    expect(text.indexOf('- `deployment-manager`')).toBeGreaterThan(text.indexOf('- `release-manager`'));
+    expect(text.indexOf('- `deployment-manager`')).toBeLessThan(text.indexOf('- `docs-writer`'));
     expect(text.split('\n').length).toBeLessThan(150);
   });
 
