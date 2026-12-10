@@ -275,6 +275,24 @@ describe('rebuildChangelog', () => {
       expect(out.slice(4, 4 + GENERATED.length)).toEqual(GENERATED);
     });
 
+    it('counts Unreleased with only empty ### headings as empty, so it is filled from the titles', () => {
+      const body = ['', '### Added', '', '### Fixed', ''];
+      const out = rebuildChangelog(changelog(body), INPUT).split('\n');
+      expect(out.slice(4, 4 + GENERATED.length)).toEqual(GENERATED);
+    });
+
+    it('keeps Unreleased with ### headings and one entry as written', () => {
+      const body = ['', '### Added', '', '- Hand-written entry (#12)', '', '### Fixed', ''];
+      const out = rebuildChangelog(changelog(body), INPUT);
+      expect(out).toContain('## [0.6.0] - 2026-12-10\n\n### Added\n\n- Hand-written entry (#12)\n\n### Fixed\n\n## [0.5.2]');
+      expect(out).not.toContain('Pin the CI actions');
+    });
+
+    it('gives the same text when a changelog with only empty ### headings in Unreleased is rebuilt twice', () => {
+      const once = rebuildChangelog(changelog(['', '### Added', '', '### Fixed', '']), INPUT);
+      expect(rebuildChangelog(once, INPUT)).toBe(once);
+    });
+
     it('puts features under Added and every other type under Fixed, in the order given', () => {
       const out = rebuildChangelog(changelog(['']), {
         ...INPUT,

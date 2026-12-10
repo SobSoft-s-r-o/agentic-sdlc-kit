@@ -230,6 +230,9 @@ function bodyOf(lines: string[], section: Section): string[] {
   return body;
 }
 
+/** A body has entries when it has a non-blank line that is not a `###` heading: empty `### Added` / `### Fixed` headings alone are no text. */
+const hasEntries = (body: string[]): boolean => body.some(line => line.trim() !== '' && !/^ {0,3}###(?=[ \t]|$)/.test(line));
+
 /** One entry per member: features under `### Added`, every other type under `### Fixed`, in the order given. */
 function generatedBody(members: ChangelogMember[]): string[] {
   const entry = (member: ChangelogMember): string => `- ${member.title.replace(/\s+/g, ' ').trim()} (#${member.issue})`;
@@ -249,8 +252,8 @@ function generatedBody(members: ChangelogMember[]): string[] {
 /**
  * The changelog with the entries of `## [Unreleased]` under `## [<version>] - <date>`, and an empty
  * `## [Unreleased]` above it.
- * - What goes under the version is the text of `[Unreleased]`; when that is empty, the text of the
- *   version's own section if it has one (so a second run changes nothing and hand-written entries
+ * - What goes under the version is the text of `[Unreleased]`; when that is empty (blank, or only empty
+ *   `###` headings), the text of the version's own section if it has one (so a second run changes nothing and hand-written entries
  *   are never replaced by titles); else entries made from the titles of `members`.
  * - A `## [<version>]` section that already exists is replaced: the text above takes its place.
  * - A changelog with no `## [Unreleased]` heading is refused and nothing is written.
@@ -274,8 +277,11 @@ export function rebuildChangelog(text: string, input: ChangelogInput): string {
   const existingBody = existing === undefined ? [] : bodyOf(lines, existing);
   if (existing !== undefined) lines = [...lines.slice(0, existing.start), ...lines.slice(existing.end)];
 
-  const body =
-    unreleasedBody.length > 0 ? unreleasedBody : existingBody.length > 0 ? existingBody : generatedBody(input.members);
+  const body = hasEntries(unreleasedBody)
+    ? unreleasedBody
+    : hasEntries(existingBody)
+      ? existingBody
+      : generatedBody(input.members);
 
   // The two sections never overlap, so the heading is still there after the version's section went.
   const at = findSection(lines, heading => UNRELEASED_HEADING.test(heading)) as Section;
