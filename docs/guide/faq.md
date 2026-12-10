@@ -60,7 +60,7 @@ The release is held. A feature group that is not finished has a merged member th
 
 ### The release PR was merged and no tag appeared
 
-The tag job refuses a PR it cannot trust, and comments on the PR why. The usual cause is a stale candidate: the default branch moved after `sdlc release candidate` built the PR, so the first parent of the merge commit is not the `Base:` commit of the PR body. Nothing is tagged. Run `sdlc release candidate` again, which builds a new candidate on the current default branch, and merge that. Other causes the comment names: the version file at the merge commit does not say the version of the branch, or a branch named like the tag exists. A rebase merge of a release PR with several commits always fails the first-parent rule: use a merge commit or a squash.
+The tag job refuses a PR it cannot trust, tags nothing and fails: open the failed run of the workflow, which names the reason (the kit's own job also comments on the PR; the snippet in [Releases](releases.md#after-the-merge-the-tag-and-the-release) does not). The usual cause is a stale candidate: the default branch moved after `sdlc release candidate` built the PR, so the first parent of the merge commit is not the `Base:` commit of the PR body. Nothing is tagged. Run `sdlc release candidate` again, which builds a new candidate on the current default branch, and merge that. Other causes it names: the version file at the merge commit does not say the version of the branch, or a branch named like the tag exists. A rebase merge of a release PR with several commits always fails the first-parent rule: use a merge commit or a squash.
 
 ### `sdlc release candidate` says `.worktrees/release` is left from an earlier run
 

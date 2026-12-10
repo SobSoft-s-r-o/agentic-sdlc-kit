@@ -171,18 +171,136 @@ describe('the workflow snippet', () => {
     expect(text).toContain("grep -c '^Base: '");
     expect(text).toContain('contents/package.json?ref=$MERGE_SHA');
     expect(text).toContain("--jq '.parents[0].sha'");
-    expect(text).toContain('-f "ref=refs/tags/v$VERSION" -f "sha=$MERGE_SHA"');
-    expect(text).toContain('gh workflow run release.yml --ref "refs/tags/v$VERSION"');
-    expect(text.indexOf('parents[0]')).toBeLessThan(text.indexOf('git/refs'));
+    expect(text).toContain('-f "ref=refs/tags/$tag" -f "sha=$MERGE_SHA"');
+    expect(text).toContain('gh workflow run release.yml --ref "refs/tags/$tag"');
+    // A branch named like the tag is looked for before the tag is made, and only a 404 passes.
+    expect(text).toContain('gh api "repos/$GH_REPO/git/ref/heads/$tag"');
+    expect(text).toContain("*'HTTP 404'*) ;;");
+    expect(text.indexOf('parents[0]')).toBeLessThan(text.indexOf('git/ref/heads'));
+    expect(text.indexOf('git/ref/heads')).toBeLessThan(text.indexOf('git/refs'));
     expect(text.indexOf('git/refs')).toBeLessThan(text.indexOf('gh workflow run'));
     expect(snippet()).not.toMatch(/\buses:/);
     expect(snippet()).not.toMatch(/--force|-X (PATCH|DELETE)/);
   });
 });
 
+/**
+ * The snippet is a trimmed copy of `.github/workflows/release-tag.yml`. The lines it shares with that workflow are the
+ * checks that matter, so each must read the same in both: a change to one that is not made to the other fails here.
+ */
+describe('the workflow snippet and release-tag.yml', () => {
+  const tagWorkflow = read('.github/workflows/release-tag.yml');
+  const snippetScripts = (): string => job().steps.map(step => step.run ?? '').join('\n');
+  const SHARED = [
+    // The version of the head branch: no leading zero in a part.
+    "re='^release/v((0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*))$'",
+    // The merge commit, and the Base: line (one line, 40 lowercase hex).
+    '^[0-9a-f]{40}$',
+    "grep -c '^Base: ' || true",
+    "grep '^Base: '",
+    "'^Base: ([0-9a-f]{40})$'",
+    "tr -d '\\r'",
+    // The version file at the merge commit, and the first parent.
+    'gh api "repos/$GH_REPO/contents/package.json?ref=$MERGE_SHA" --jq .content',
+    "base64 --decode | jq -r '.version // empty'",
+    "gh api \"repos/$GH_REPO/commits/$MERGE_SHA\" --jq '.parents[0].sha'",
+    // A branch named like the tag: a success refuses, only a 404 passes, any other failure refuses.
+    'tag="v$VERSION"',
+    'if out="$(gh api "repos/$GH_REPO/git/ref/heads/$tag" 2>&1)"; then',
+    "*'HTTP 404'*) ;;",
+    // The tag at the merge commit, and the dispatch on the full ref.
+    'gh api "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$tag" -f "sha=$MERGE_SHA"',
+    'gh workflow run release.yml --ref "refs/tags/$tag"',
+  ];
+
+  it.each(SHARED)('both have the line %s', fragment => {
+    expect(tagWorkflow, 'release-tag.yml').toContain(fragment);
+    expect(snippetScripts(), 'the snippet').toContain(fragment);
+  });
+
+  it('both have the same guard, the same trigger and the same permissions for the tag', () => {
+    for (const fragment of [
+      'types: [closed]',
+      'github.event.pull_request.merged == true',
+      "startsWith(github.event.pull_request.head.ref, 'release/v')",
+      'github.event.pull_request.head.repo.full_name == github.repository',
+      'contents: write',
+      'actions: write',
+      'permissions: {}',
+    ]) {
+      expect(tagWorkflow, 'release-tag.yml').toContain(fragment);
+      expect(snippet(), 'the snippet').toContain(fragment);
+    }
+  });
+
+  it('the snippet says what it leaves out: the comment on the PR and the retry of a tag that exists', () => {
+    expect(page).toContain('The snippet fails the run with an error that names the reason and posts no comment.');
+    expect(page).toContain('goes on when an earlier run of the same merge made the tag');
+    expect(snippet()).not.toContain('/comments');
+    expect(tagWorkflow).toContain('/comments');
+  });
+});
+
+describe('what the page says to set up before relying on the snippet', () => {
+  const section = (): string => page.slice(page.indexOf('**Before you rely on it.**'), page.indexOf('Once the release is published'));
+  const releaseWorkflow = read('.github/workflows/release.yml');
+
+  it('has the four items of CONTRIBUTING.md "Owner setup", in this order', () => {
+    const text = section();
+    expect(text).not.toBe('');
+    const items = text.split('\n').filter(line => /^\d\. /.test(line));
+    expect(items).toHaveLength(4);
+    expect(items[0]).toContain('refuses a run whose ref is not a tag');
+    expect(items[1]).toContain('deployment rule allows only the tags `v*`');
+    expect(items[1]).toContain('names that environment');
+    expect(items[2]).toContain('blocks updating and deleting the tags that match `v*`');
+    expect(items[3]).toContain('default branch is protected');
+    expect(items[3]).toContain('stays your act');
+    // The same four things are in CONTRIBUTING.md.
+    const contributing = read('CONTRIBUTING.md');
+    for (const fragment of ['selected tags', 'v*', 'blocks updating and deleting', 'protected `main`']) {
+      expect(contributing, fragment).toContain(fragment);
+    }
+  });
+
+  it('gives the ref type step as release.yml has it', () => {
+    const check = 'if [ "${GITHUB_REF_TYPE}" != "tag" ]; then';
+    expect(releaseWorkflow).toContain(check);
+    expect(section()).toContain(check);
+    const block = /```yaml\n([\s\S]*?)```/.exec(section())?.[1] ?? '';
+    const steps = parse(block.replace(/^ {3}/gm, '')) as Array<{ name?: string; run?: string }>;
+    expect(steps).toHaveLength(1);
+    expect(steps[0]?.run).toContain('exit 1');
+    expect(steps[0]?.run).not.toContain('${{');
+  });
+
+  it('qualifies "never moved": the job does not move a tag, the ruleset stops anyone else', () => {
+    expect(page).toContain('The job never moves a tag: the call fails when the ref exists.');
+    expect(page).toContain('What stops anyone else from moving or deleting one is the ruleset in the list below.');
+    expect(page).not.toContain('and never moved.');
+  });
+
+  it('tells how to start the release by hand after a failed dispatch, and that the version file is release.version_file', () => {
+    expect(page).toContain('a re-run of the job stops because the tag already exists: start the release by hand with `gh workflow run release.yml --ref refs/tags/v<version>`');
+    expect(page).toContain('`package.json`, which must be the same path as `release.version_file` in your config');
+    expect(snippet()).toContain('use the same');
+  });
+
+  it('says in the page and the FAQ that a failed run names the reason, and that only the kit\'s own job comments', () => {
+    expect(page).toContain("the log of its run names the reason (the kit's own job also comments on the PR)");
+    const faq = read('docs/guide/faq.md');
+    expect(faq).toContain("the failed run of the workflow, which names the reason (the kit's own job also comments on the PR;");
+    expect(faq).not.toContain('and comments on the PR why');
+    expect(faq).not.toContain('Other causes the comment names');
+  });
+
+  it('says the role file is removed unless it was edited', () => {
+    expect(configuration).toContain('the role file is removed unless you edited it');
+  });
+});
+
 /** Runs the two steps of the snippet in bash, with `gh` as a function that logs its calls. */
-describe('the workflow snippet, run', () => {
-  const tools = spawnSync('bash', ['--noprofile', '--norc', '-c', 'true']).status === 0 && spawnSync('jq', ['--version']).status === 0;
+describe.skipIf(!(spawnSync('bash', ['--noprofile', '--norc', '-c', 'true']).status === 0 && spawnSync('jq', ['--version']).status === 0))('the workflow snippet, run', () => {
   const MERGE = 'a'.repeat(40);
   const BASE = 'b'.repeat(40);
   const base64 = (text: string): string => Buffer.from(text).toString('base64');
@@ -196,7 +314,15 @@ describe('the workflow snippet, run', () => {
   }
 
   /** Runs both steps like the runner: step 1 writes its outputs, step 2 reads them as env. */
-  function run(options: { head?: string; body?: string; version?: string; parent?: string; merge?: string }): Run {
+  function run(options: {
+    head?: string;
+    body?: string;
+    version?: string;
+    parent?: string;
+    merge?: string;
+    /** Whether a branch named like the tag exists (`exists`), is absent (`absent`, the default) or the lookup fails (`error`). */
+    branch?: 'exists' | 'absent' | 'error';
+  }): Run {
     const dir = mkdtempSync(join(tmpdir(), 'sdlc-snippet-'));
     const output = join(dir, 'output');
     const log = join(dir, 'log');
@@ -208,6 +334,12 @@ describe('the workflow snippet, run', () => {
   case "$*" in
     "api repos/acme/shop/contents/package.json?ref=${MERGE} --jq .content") printf '%s\\n' "$PACKAGE_B64" ;;
     "api repos/acme/shop/commits/${MERGE} --jq .parents[0].sha") printf '%s\\n' "$PARENT" ;;
+    "api repos/acme/shop/git/ref/heads/v1.2.3")
+      case "$BRANCH" in
+        exists) printf '%s\\n' '{"ref":"refs/heads/v1.2.3"}' ;;
+        error) echo "gh: Server Error (HTTP 500)" >&2; return 1 ;;
+        *) echo "gh: Not Found (HTTP 404)" >&2; return 1 ;;
+      esac ;;
     "api repos/acme/shop/git/refs -f ref=refs/tags/v"*) ;;
     "workflow run release.yml --ref refs/tags/v"*) ;;
     *) echo "unexpected gh call: $*" >&2; return 9 ;;
@@ -222,6 +354,7 @@ describe('the workflow snippet, run', () => {
       GITHUB_OUTPUT: output,
       LOG: log,
       PARENT: options.parent ?? BASE,
+      BRANCH: options.branch ?? 'absent',
       PACKAGE_B64: base64(`{"name":"x","version":"${options.version ?? '1.2.3'}"}`),
     };
     try {
@@ -246,28 +379,46 @@ describe('the workflow snippet, run', () => {
     }
   }
 
-  it.skipIf(!tools)('tags the merge commit and starts the release on the tag ref', () => {
+  it('tags the merge commit and starts the release on the tag ref', () => {
     const result = run({});
     expect(result.status).toBe(0);
     expect(result.log).toEqual([
       `gh api repos/acme/shop/contents/package.json?ref=${MERGE} --jq .content`,
       `gh api repos/acme/shop/commits/${MERGE} --jq .parents[0].sha`,
+      'gh api repos/acme/shop/git/ref/heads/v1.2.3',
       `gh api repos/acme/shop/git/refs -f ref=refs/tags/v1.2.3 -f sha=${MERGE}`,
       'gh workflow run release.yml --ref refs/tags/v1.2.3',
     ]);
   });
 
-  it.skipIf(!tools)('tags nothing when main moved after the candidate was built', () => {
+  it('tags nothing when main moved after the candidate was built', () => {
     const result = run({ parent: 'c'.repeat(40) });
     expect(result.status).not.toBe(0);
     expect(result.log.some(call => call.includes('git/refs') || call.includes('workflow run'))).toBe(false);
     expect(result.text).toContain('run sdlc release candidate again');
   });
 
-  it.skipIf(!tools)('tags nothing when the version file does not say the version of the branch', () => {
+  it('tags nothing when the version file does not say the version of the branch', () => {
     const result = run({ version: '1.2.4' });
     expect(result.status).not.toBe(0);
     expect(result.log.some(call => call.includes('git/refs') || call.includes('workflow run'))).toBe(false);
+  });
+
+  it('tags nothing when a branch named like the tag exists', () => {
+    const result = run({ branch: 'exists' });
+    expect(result.status).not.toBe(0);
+    expect(result.log).toContain('gh api repos/acme/shop/git/ref/heads/v1.2.3');
+    expect(result.log.some(call => call.includes('git/refs') || call.includes('workflow run'))).toBe(false);
+    expect(result.text).toContain('A branch named v1.2.3 exists');
+  });
+
+  it('tags nothing when it cannot be found out whether such a branch exists (an answer that is not a 404)', () => {
+    const result = run({ branch: 'error' });
+    expect(result.status).not.toBe(0);
+    expect(result.log.some(call => call.includes('git/refs') || call.includes('workflow run'))).toBe(false);
+    expect(result.text).toContain('could not be checked');
+    // GitHub's answer is printed, so the log of the run shows why.
+    expect(result.text).toContain('HTTP 500');
   });
 
   it.each([
@@ -277,7 +428,6 @@ describe('the workflow snippet, run', () => {
     ['a path', 'release/v1.2.3/../../x'],
     ['a shell word', 'release/v1.2.3;id'],
   ])('refuses %s before any gh call', (_label, head) => {
-    if (!tools) return;
     const result = run({ head });
     expect(result.status).not.toBe(0);
     expect(result.log).toEqual([]);
@@ -290,17 +440,16 @@ describe('the workflow snippet, run', () => {
     ['an upper-case sha', `Base: ${'B'.repeat(40)}\n`],
     ['trailing text', `Base: ${'b'.repeat(40)} and more\n`],
   ])('refuses a body with %s before any gh call', (_label, body) => {
-    if (!tools) return;
     const result = run({ body });
     expect(result.status).not.toBe(0);
     expect(result.log).toEqual([]);
   });
 
-  it.skipIf(!tools)('accepts a body edited on the web, with CRLF line ends', () => {
+  it('accepts a body edited on the web, with CRLF line ends', () => {
     expect(run({ body: `Release: v1.2.3\r\nBase: ${BASE}\r\nIncludes #1\r\n` }).status).toBe(0);
   });
 
-  it.skipIf(!tools)('does not run text from the PR: a command in the body or the branch is never executed', () => {
+  it('does not run text from the PR: a command in the body or the branch is never executed', () => {
     const body = `Base: ${BASE}\n$(echo pwned >&2)\n\`echo pwned >&2\`\n`;
     const result = run({ body });
     expect(result.status).toBe(0);
@@ -310,7 +459,7 @@ describe('the workflow snippet, run', () => {
     expect(hostile.text).not.toContain('pwned');
   });
 
-  it.skipIf(!tools)('refuses a merge commit that is not 40 lowercase hex before any gh call', () => {
+  it('refuses a merge commit that is not 40 lowercase hex before any gh call', () => {
     const result = run({ merge: 'abc' });
     expect(result.status).not.toBe(0);
     expect(result.log).toEqual([]);

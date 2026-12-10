@@ -187,7 +187,7 @@ release:
 
 **Turning it on.** Every `sdlc` that reads the repository must be the release that adds `release` or newer: the dev dependency, any global install, and the `kit_ref` that the reconcile workflow runs. An older kit refuses a config with a key it does not know, and then every `sdlc` command and hook fails. So move `kit_ref` and the dev dependency first, and add the block after that. Then run `sdlc config validate` and `sdlc upgrade`, so the instructions and the delivery skill tell agents about releases and the `deployment-manager` role is installed. Commit the result through a task PR. The group check of a release needs a `flow` block, and works only for tasks whose plan has a stored Ready block.
 
-**Turning it off.** Remove the block, then run `sdlc upgrade`: the release text leaves the instructions and the skill, and the role file is removed. Release PRs, branches and milestones that exist stay on GitHub.
+**Turning it off.** Remove the block, then run `sdlc upgrade`: the release text leaves the instructions and the skill, and the role file is removed unless you edited it. Release PRs, branches and milestones that exist stay on GitHub.
 
 ### Task types
 

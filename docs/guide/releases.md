@@ -94,7 +94,7 @@ Includes #44, #49, #51
 
 - `Release:` names the version, and `Base:` the commit of `origin/<default branch>` the candidate was built from. `Includes` lists the members. The body never says `Related to` and has no `Scope:` line, so `sdlc reconcile` never takes the release PR for a task's PR, and merging it moves no task.
 - When the version changed since the last run (a feature landed and the patch became a minor release), the open PR of the earlier version is closed with a comment that names the new one, its branch is kept, and a new branch and PR are opened.
-- A **stale candidate**: when the default branch moved after the candidate was built, the merge would ship tasks the PR does not list. The tag job (below) then refuses to tag, comments on the PR and fails; run `sdlc release candidate` again, which builds a new candidate on the current default branch. Run it again before you merge when you know `main` has moved.
+- A **stale candidate**: when the default branch moved after the candidate was built, the merge would ship tasks the PR does not list. The tag job (below) then refuses to tag and fails, and the log of its run names the reason (the kit's own job also comments on the PR); run `sdlc release candidate` again, which builds a new candidate on the current default branch. Run it again before you merge when you know `main` has moved.
 - The command refuses a leftover `.worktrees/release` (remove it with `git worktree remove .worktrees/release`), and a local branch `release/v<version>` that has commits `origin` lacks (push it or delete it yourself).
 
 ## After the merge: the tag and the release
@@ -102,7 +102,7 @@ Includes #44, #49, #51
 Merging the release PR is the confirmation. What follows is a workflow of your repository, not a kit command:
 
 - **The kit's own repository** ships `.github/workflows/release-tag.yml`. On a merged PR from `release/v<x.y.z>` it creates the tag `v<version>` at the merge commit and starts `release.yml` on that tag with a `workflow_dispatch` on the full ref `refs/tags/v<version>`. A tag created with the job's own token starts no workflow, but a dispatch sent with it does. The kit does not install or own release workflows: how a project publishes differs too much. `release.yml` still publishes on a pushed `v*` tag as well, and what the owner sets up (the environment `npm`, the trusted publisher, tag rules) is in [CONTRIBUTING.md](../../CONTRIBUTING.md#later-releases).
-- **A project that uses the kit** adds its own tag job. The snippet below is the trigger and the checks; add your publish after the tag, or start your existing release workflow with the dispatch as shown. It is a trimmed copy of this repository's `release-tag.yml`, which also comments on the PR why it refused and refuses a branch named like the tag.
+- **A project that uses the kit** adds its own tag job. The snippet below is the trigger and the checks; add your publish after the tag, or start your existing release workflow with the dispatch as shown. It is a trimmed copy of the kit's own `release-tag.yml`, which also comments on the PR why it refused, and goes on when an earlier run of the same merge made the tag and failed at the dispatch. The snippet fails the run with an error that names the reason and posts no comment.
 
 ```yaml
 name: release-tag
@@ -159,27 +159,54 @@ jobs:
           BASE_SHA: ${{ steps.read.outputs.base }}
         run: |
           set -euo pipefail
-          # The version file at the merge commit says the version of the branch (here package.json; for a plain
-          # text file use: ... --jq .content | base64 --decode | tr -d '[:space:]').
+          # The version file at the merge commit says the version of the branch. Here it is package.json: use the same
+          # path as release.version_file (for a plain text file: ... --jq .content | base64 --decode | tr -d '[:space:]').
           found="$(gh api "repos/$GH_REPO/contents/package.json?ref=$MERGE_SHA" --jq .content | base64 --decode | jq -r '.version // empty')"
           [ "$found" = "$VERSION" ] || { echo "::error::The version file does not say $VERSION."; exit 1; }
           # The first parent of the merge commit is the commit the candidate was built from.
           parent="$(gh api "repos/$GH_REPO/commits/$MERGE_SHA" --jq '.parents[0].sha')"
           [ "$parent" = "$BASE_SHA" ] || { echo "::error::main moved after the candidate was built; run sdlc release candidate again."; exit 1; }
-          # The tag is created at the merge commit, never moved: the call fails when the ref exists.
-          gh api "repos/$GH_REPO/git/refs" -f "ref=refs/tags/v$VERSION" -f "sha=$MERGE_SHA"
-          # A tag made with the job token starts no workflow; a dispatch sent with it does.
-          gh workflow run release.yml --ref "refs/tags/v$VERSION"
+          tag="v$VERSION"
+          # A branch named like the tag would make the bare name ambiguous for anything that does not say refs/tags/.
+          # Only a 404 says there is none; any other failure is a refusal, as the answer is not known.
+          if out="$(gh api "repos/$GH_REPO/git/ref/heads/$tag" 2>&1)"; then
+            echo "::error::A branch named $tag exists; a tag of the same name would be ambiguous."; exit 1
+          fi
+          case "$out" in
+            *'HTTP 404'*) ;;
+            *) printf '%s\n' "$out"; echo "::error::Whether a branch named $tag exists could not be checked."; exit 1 ;;
+          esac
+          # The tag is created at the merge commit; the call fails when the ref exists, so this job never moves one.
+          gh api "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$tag" -f "sha=$MERGE_SHA"
+          # A tag made with the job token starts no workflow; a dispatch sent with it does. The full ref names the tag.
+          gh workflow run release.yml --ref "refs/tags/$tag"
 ```
 
 What the snippet enforces, and why:
 
 - **The trigger and the guard.** A PR closes for many reasons and from forks, so the job runs only when the PR was merged, its head branch starts with `release/v`, and the head is in this repository.
-- **The version.** The branch must be exactly `release/v<x.y.z>` (no leading zero in a part), and the version file at the merge commit must say the same version.
+- **The version.** The branch must be exactly `release/v<x.y.z>` (no leading zero in a part), and the version file at the merge commit must say the same version. The snippet reads `package.json`, which must be the same path as `release.version_file` in your config; if you use another file, change the path and the way it is read.
 - **`Base:`.** The PR body must have exactly one `Base: <40-hex sha>` line, and the first parent of the merge commit must be that commit. This is what refuses a stale candidate.
-- **The tag.** It is created at the merge commit through the API and never moved.
+- **The tag.** It is created at the merge commit through the API. The job never moves a tag: the call fails when the ref exists. What stops anyone else from moving or deleting one is the ruleset in the list below. A branch named like the tag stops the job too, since the bare name would be ambiguous, and so does a failure to find out whether one exists.
 - **Untrusted fields only through `env`.** The branch name and the PR body are written by whoever opened the PR. They are read from environment variables, checked against a strict pattern, and never put into a script through `${{ }}`.
-- **The start of the release.** `workflow_dispatch` must be a trigger of the workflow you start (here `release.yml`), and it must read the version from its ref (`refs/tags/v<version>`) like a pushed tag. If your registry or deploy step trusts only a push event, push the tag with a token you store as a secret instead, so that your existing `push: tags` trigger starts; that needs you, and the kit does not set it up.
+- **The start of the release.** `workflow_dispatch` must be a trigger of the workflow you start (here `release.yml`), and it must read the version from its ref (`refs/tags/v<version>`) like a pushed tag. If your registry or deploy step trusts only a push event, push the tag with a token you store as a secret instead, so that your existing `push: tags` trigger starts; that needs you, and the kit does not set it up. When the dispatch fails after the tag was made, a re-run of the job stops because the tag already exists: start the release by hand with `gh workflow run release.yml --ref refs/tags/v<version>`.
+
+**Before you rely on it.** The tag job only starts a release; what decides who can publish are settings of your repository, which only you can make. This mirrors "Owner setup" in [CONTRIBUTING.md](../../CONTRIBUTING.md#later-releases):
+
+1. The workflow you dispatch refuses a run whose ref is not a tag. A dispatch can be started on a branch, and a branch named `v<version>` would otherwise pass a check of the name. Put this step first in the job that publishes, before anything is read from the ref:
+
+   ```yaml
+   - name: Refuse a run that is not on a tag
+     run: |
+       if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+         echo "::error::This run is on a ${GITHUB_REF_TYPE}, not on a tag"
+         exit 1
+       fi
+   ```
+
+2. The job that publishes runs in a GitHub environment whose deployment rule allows only the tags `v*` ("selected tags"), and the npm trusted publisher, or the other registry's trust entry, names that environment.
+3. A ruleset blocks updating and deleting the tags that match `v*`, so a published tag cannot be moved or removed.
+4. The default branch is protected and needs a review before a merge, so that merging a `release/v*` PR stays your act.
 
 Once the release is published, `sdlc reconcile` closes every member as it does for any release target: the GitHub Release must be published, not a prerelease, and contain every merge commit of the task. In the same full run it closes the milestone `v<version>` when GitHub counts no open issue in it and at least one closed one. GitHub's counts can lag a moment behind the issues closed in the same run, so the milestone may close one run later. An agent records nothing for a release by hand.
 
