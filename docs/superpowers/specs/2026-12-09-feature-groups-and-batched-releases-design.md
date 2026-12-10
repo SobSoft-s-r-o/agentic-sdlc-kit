@@ -86,7 +86,7 @@ Checked at plan publish, with the other Ready rules:
 ### `sdlc release plan [--json]`
 
 - **Members.** Every task Awaiting deployment that still waits on at least one `via: release` target, and whose merge commits are on the default branch. All of them, since the release is cut from `main`. A task that waits only on `script`, `actions` or `manual` targets is not a member: it is deployed as today (my call; a repository with several products would otherwise list another product's work in this changelog). A task that waits on a release target and another target is a member; the release satisfies only the release target, and it stays Awaiting deployment for the other.
-- **Version.** The current version is read from the version file (below). The bump is the highest of the members: a type `feature` gives minor, `bugfix` gives patch; any other type that ends on deploy gives patch. `--version <x.y.z>` overrides it (must be greater than the current one). A major bump only by `--version`.
+- **Version.** The current version is read from the version file (below). The bump is the highest of the members: a type `feature` gives minor, `bugfix` gives patch; any other type that ends on deploy gives patch. `--release-version <x.y.z>` overrides it (must be greater than the current one; named so because `--version` is the CLI's own). A major bump only by `--release-version`.
 - **Group check.** For each group with a member among the release members:
   - every member done or awaiting deployment: ships;
   - otherwise every merged member must have `inert: true` in its stored Ready record. A merged member with `inert: false`, or with no Ready record, **holds** the release and is named.

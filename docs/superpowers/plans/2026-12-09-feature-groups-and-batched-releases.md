@@ -19,7 +19,7 @@
 - Label `sdlc:group` (constant `GROUP_LABEL` in src/tracker/types.ts).
 - Ready block keys: `group` (positive integer) and `inert` (boolean); `inert` is required when `group` is set and refused without it; at most one member of a group has `inert: false`.
 - Release members: tasks Awaiting deployment with at least one pending target whose `deploy.via` is `release`.
-- Version bump: `feature` → minor, `bugfix` → patch, any other member type → patch; the highest wins; `--version` overrides and must be greater than the current version; major only by `--version`.
+- Version bump: `feature` → minor, `bugfix` → patch, any other member type → patch; the highest wins; `--release-version` overrides and must be greater than the current version; major only by `--release-version`.
 - Milestone title `v<version>`. Release branch `release/v<version>`. Release PR title `Release v<version>`; body lines `Release: v<version>`, `Base: <40-hex sha>`, `Includes #a, #b`; never `Related to`, never a `Scope:` line.
 - `release` config block: `version_file` (default `package.json`; otherwise a text file holding only the version), `changelog` (default `CHANGELOG.md`). `sdlc release` without it refuses: `release needs a release block in sdlc.config.yaml`.
 - Never a force-push; the release branch is updated by merging `origin/<default>` into it.
@@ -187,7 +187,7 @@
   - `ReleasePlan = { current: string; version: string; reason: string; members: { issue: number; title: string; type: string; targets: string[] }[]; groups: { issue: number; title: string; state: 'complete' | 'inert' | 'holding'; holding: number[] }[]; held: boolean; milestone?: { number: number; title: string } }`
   - Group check per spec: a group with a member among the release members is `complete` when its progress is not `in_progress`; otherwise each merged member (awaiting deployment or done) needs a stored record with `inert: true`; a missing record or `inert: false` puts the member in `holding`. A task whose record names a group it is no longer a sub-issue of is checked against its actual parent only.
   - Milestone (only when `write` and not held): find open `v<version>`; else rename the single open milestone matching `^v\d+\.\d+\.\d+$` that holds any member; else create. Assign to members and complete group issues.
-  - CLI `sdlc release plan [--version <x.y.z>] [--json]`; exit code 1 when held; refuses without `release`.
+  - CLI `sdlc release plan [--release-version <x.y.z>] [--json]`; exit code 1 when held; refuses without `release`.
 
 - [ ] **Step 1: Write failing tests:** no members → `nothing awaits a release target`, exit 0, no milestone; members of script-only targets excluded; version from types; a group with one merged inert member and one in progress → `inert`, not held; merged member without record → holding, held, exit 1, no milestone written; `inert: false` merged while another member is in progress → holding; re-run with a new version renames the milestone instead of creating a second; `--json` shape.
 - [ ] **Step 2: Run**; expect FAIL.
@@ -211,7 +211,7 @@
 
 - [ ] **Step 1: Write failing tests** with a recorded fake git runner: held plan → throws and runs no git command; new branch path issues exactly `fetch`, `checkout -b`, `commit`, `push origin release/vX` (assert no `--force`/`-f` in any call); existing branch path merges `origin/main`; version change closes the old PR and opens a new one; body contains `Release: v0.6.0`, `Base: <sha>`, `Includes #38, #40` and does not match `/related to/i` or `/^scope:/im`; gate failure still opens the PR with `failed` and returns exit code 1.
 - [ ] **Step 2: Run**; expect FAIL.
-- [ ] **Step 3: Implement**, CLI `sdlc release candidate [--version <x.y.z>] [--json]`.
+- [ ] **Step 3: Implement**, CLI `sdlc release candidate [--release-version <x.y.z>] [--json]`.
 - [ ] **Step 4: Run** tests and typecheck; expect PASS.
 - [ ] **Step 5: Commit** `feat: sdlc release candidate (#44)`.
 
