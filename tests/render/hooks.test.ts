@@ -86,11 +86,12 @@ describe('the claude hook command, run under /bin/sh', () => {
   function resolvedRoot(cwd: string, projectDir: string | undefined): string {
     const command = hookCommand('claude', 'prompt');
     const substitution = command.slice(0, command.indexOf(`/${HOOK_LAUNCHER}"`)); // `"$(...)`, without the closing quote
-    const result = spawnSync('/bin/sh', ['-c', `printf %s ${substitution}"`], {
-      cwd,
-      env: projectDir === undefined ? env : { ...env, CLAUDE_PROJECT_DIR: projectDir },
-      encoding: 'utf8',
-    });
+    // Never the variable of the test run itself: `isolatedEnv` strips only GIT_*, and the harness running
+    // the tests may have set CLAUDE_PROJECT_DIR, which would win over the working directory.
+    const childEnv: NodeJS.ProcessEnv = { ...env };
+    if (projectDir === undefined) delete childEnv.CLAUDE_PROJECT_DIR;
+    else childEnv.CLAUDE_PROJECT_DIR = projectDir;
+    const result = spawnSync('/bin/sh', ['-c', `printf %s ${substitution}"`], { cwd, env: childEnv, encoding: 'utf8' });
     expect(result.stderr).toBe('');
     return result.stdout;
   }
