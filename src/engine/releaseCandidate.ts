@@ -121,19 +121,40 @@ async function answer(git: GitRunner, args: string[]): Promise<string | undefine
   return text === '' ? undefined : text;
 }
 
+/** Whether git printed paths, and all of them are `own`; a failed call proves nothing, so it is `false`. */
+async function touchesOnly(git: GitRunner, args: string[], own: ReadonlySet<string>): Promise<boolean> {
+  const result = await git(args);
+  if (result.code !== 0) return false;
+  return result.stdout.split('\n').filter(path => path !== '').every(path => own.has(path));
+}
+
 /**
- * How many commits of `range` this command did not make and cannot make again: each one that is neither its own
- * `release: v<version>` commit (one parent) nor a merge whose second parent is reachable from `remote` (the merge
- * of `origin/<default>` it makes, conflicts settled or not).
+ * How many commits of `range` this command did not make and cannot make again. A commit is its own only when it
+ * changes nothing but `ownFiles` (the version file and the changelog), which the command writes again anyway:
+ * - its `release: v<version>` commit (one parent) whose diff against that parent names no other path, so a commit
+ *   amended by hand is the owner's; or
+ * - a merge whose second parent is reachable from `remote` (the merge of `origin/<default>` it makes, conflicts in
+ *   the two files settled or not) and whose `diff-tree --cc` names no other path: that lists the paths where the
+ *   merge result differs from both parents, which are the ones somebody resolved by hand.
  */
-async function foreignCommits(git: GitRunner, range: string, version: string, remote: string): Promise<number> {
+async function foreignCommits(
+  git: GitRunner,
+  range: string,
+  version: string,
+  remote: string,
+  ownFiles: readonly string[],
+): Promise<number> {
+  const own = new Set(ownFiles);
   const log = await must(git, ['log', '--format=%H%x00%P%x00%s', range]);
   let foreign = 0;
   for (const line of log.split('\n').filter(entry => entry.trim() !== '')) {
-    const [, parentList = '', subject = ''] = line.split('\0');
+    const [sha = '', parentList = '', subject = ''] = line.split('\0');
     const parents = parentList.split(' ').filter(Boolean);
-    if (parents.length === 1 && subject === `release: v${version}`) continue;
-    if (parents.length === 2 && (await git(['merge-base', '--is-ancestor', parents[1]!, remote])).code === 0) continue;
+    if (parents.length === 1 && subject === `release: v${version}`) {
+      if (await touchesOnly(git, ['diff', '--name-only', `${sha}^`, sha], own)) continue;
+    } else if (parents.length === 2 && (await git(['merge-base', '--is-ancestor', parents[1]!, remote])).code === 0) {
+      if (await touchesOnly(git, ['diff-tree', '--cc', '--name-only', '--no-commit-id', sha], own)) continue;
+    }
     foreign += 1;
   }
   return foreign;
@@ -229,7 +250,8 @@ async function releaseGate(
  * 3. The work is done in the linked worktree `.worktrees/release`, detached at the base: a new branch from the
  *    base, or the branch from `origin` with `origin/<default>` merged into it. A local branch of that name is reset
  *    to the start point only when every commit the start point lacks is one this command makes (`foreignCommits`):
- *    its own `release: v<version>` commit, or a merge of `origin/<default>`; otherwise the run is refused. A merge
+ *    its own `release: v<version>` commit, or a merge of `origin/<default>`, and only when that commit changes
+ *    nothing but the version file and the changelog; otherwise the run is refused. A merge
  *    that conflicts only in the two release files is settled with the content written anyway; any other conflict
  *    is aborted and refused.
  * 4. The version file gets the version; the changelog is rebuilt from the base's (`rebuildChangelog`), so a
@@ -301,7 +323,7 @@ export async function releaseCandidate(
     // reset, but only when that loses nothing this command cannot make again. Any other commit on it is the owner's.
     const start = onRemote ? `origin/${branch}` : base;
     if (onLocal) {
-      const foreign = await foreignCommits(wt, `${start}..refs/heads/${branch}`, version, remote);
+      const foreign = await foreignCommits(wt, `${start}..refs/heads/${branch}`, version, remote, [versionFile, changelog]);
       if (foreign > 0) {
         throw new Error(
           `the local branch ${branch} has ${foreign} commit(s) that are not on ${start} and were not made by sdlc release candidate: ` +

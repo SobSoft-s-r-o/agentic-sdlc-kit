@@ -305,11 +305,46 @@ describe('releaseCandidate on a new release branch', () => {
     members(h);
     h.git.localBranch = true;
     h.git.localCommits = [['1'.repeat(40), BASE, 'release: v0.6.0']];
+    h.git.commitPaths['1'.repeat(40)] = ['package.json', 'CHANGELOG.md'];
 
     await h.candidate();
 
     expect(h.git.lines('release')).toContain(`log --format=%H%x00%P%x00%s ${BASE}..refs/heads/release/v0.6.0`);
+    expect(h.git.lines('release')).toContain(`diff --name-only ${'1'.repeat(40)}^ ${'1'.repeat(40)}`);
     expect(h.git.lines('release')).toContain(`checkout -B release/v0.6.0 ${BASE}`);
+  });
+
+  it.each([[['package.json']], [['CHANGELOG.md']], [[]]])(
+    'resets a local branch whose own release commit touches only a subset of the version file and the changelog: %j',
+    async paths => {
+      const h = setup();
+      members(h);
+      h.git.localBranch = true;
+      h.git.localCommits = [['1'.repeat(40), BASE, 'release: v0.6.0']];
+      h.git.commitPaths['1'.repeat(40)] = paths;
+
+      await h.candidate();
+
+      expect(h.git.lines('release')).toContain(`checkout -B release/v0.6.0 ${BASE}`);
+    },
+  );
+
+  it('refuses a local branch whose release commit was amended by hand to change another file, and cleans up', async () => {
+    const h = setup();
+    members(h);
+    h.git.localBranch = true;
+    h.git.localCommits = [['1'.repeat(40), BASE, 'release: v0.6.0']];
+    h.git.commitPaths['1'.repeat(40)] = ['package.json', 'CHANGELOG.md', 'src/a.ts'];
+
+    await expect(h.candidate()).rejects.toThrow(
+      /release\/v0\.6\.0 has 1 commit\(s\) that are not on .*: push it or delete it yourself, then run sdlc release candidate again/,
+    );
+
+    expect(h.git.lines('release')).toContain(`diff --name-only ${'1'.repeat(40)}^ ${'1'.repeat(40)}`);
+    expect(h.git.lines().some(line => line.startsWith('checkout'))).toBe(false);
+    expect(h.git.lines().some(line => line.startsWith('push'))).toBe(false);
+    expect(h.git.lines('main')).toContain('worktree remove .worktrees/release');
+    expect(h.tracker.prs).toEqual([]);
   });
 
   it('refuses a local branch with commits that are not on the start point, naming it and the count, and cleans up', async () => {
@@ -320,6 +355,7 @@ describe('releaseCandidate on a new release branch', () => {
       ['1'.repeat(40), '2'.repeat(40), 'release: v0.6.0'],
       ['2'.repeat(40), BASE, 'Fix a typo by hand'],
     ];
+    h.git.commitPaths['1'.repeat(40)] = ['package.json', 'CHANGELOG.md'];
 
     await expect(h.candidate()).rejects.toThrow(
       /release\/v0\.6\.0 has 1 commit\(s\) that are not on .*: push it or delete it yourself, then run sdlc release candidate again/,
@@ -411,11 +447,54 @@ describe('releaseCandidate on a release branch that exists', () => {
       ['1'.repeat(40), '2'.repeat(40), 'release: v0.6.0'],
       ['2'.repeat(40), `${'e'.repeat(40)} ${mainBefore}`, "Merge remote-tracking branch 'origin/main' into release/v0.6.0"],
     ];
+    h.git.commitPaths['1'.repeat(40)] = ['package.json', 'CHANGELOG.md'];
+    h.git.commitPaths['2'.repeat(40)] = [];
 
     await h.candidate();
 
     expect(h.git.lines('release')).toContain(`merge-base --is-ancestor ${mainBefore} origin/main`);
+    expect(h.git.lines('release')).toContain(`diff-tree --cc --name-only --no-commit-id ${'2'.repeat(40)}`);
     expect(h.git.lines('release')).toContain('checkout -B release/v0.6.0 origin/release/v0.6.0');
+  });
+
+  it('resets a local branch whose merge of origin/main differs from both parents only in the changelog', async () => {
+    const h = setup();
+    existing(h);
+    h.git.localBranch = true;
+    const mainBefore = '3'.repeat(40);
+    h.git.onDefault.add(mainBefore);
+    h.git.localCommits = [
+      ['2'.repeat(40), `${'e'.repeat(40)} ${mainBefore}`, "Merge remote-tracking branch 'origin/main' into release/v0.6.0"],
+    ];
+    h.git.commitPaths['2'.repeat(40)] = ['CHANGELOG.md'];
+
+    await h.candidate();
+
+    expect(h.git.lines('release')).toContain(`diff-tree --cc --name-only --no-commit-id ${'2'.repeat(40)}`);
+    expect(h.git.lines('release')).toContain('checkout -B release/v0.6.0 origin/release/v0.6.0');
+  });
+
+  it('refuses a local branch whose merge of origin/main was settled by hand in another file, as the settlement would be lost', async () => {
+    const h = setup();
+    existing(h);
+    h.git.localBranch = true;
+    const mainBefore = '3'.repeat(40);
+    h.git.onDefault.add(mainBefore);
+    h.git.localCommits = [
+      ['2'.repeat(40), `${'e'.repeat(40)} ${mainBefore}`, "Merge remote-tracking branch 'origin/main' into release/v0.6.0"],
+    ];
+    h.git.commitPaths['2'.repeat(40)] = ['CHANGELOG.md', 'src/a.ts'];
+
+    await expect(h.candidate()).rejects.toThrow(
+      /release\/v0\.6\.0 has 1 commit\(s\) that are not on origin\/release\/v0\.6\.0 and were not made by sdlc release candidate: push it or delete it yourself/,
+    );
+
+    expect(h.git.lines('release')).toContain(`diff-tree --cc --name-only --no-commit-id ${'2'.repeat(40)}`);
+    expect(h.git.lines().some(line => line.startsWith('checkout'))).toBe(false);
+    expect(h.git.lines().some(line => line.startsWith('merge '))).toBe(false);
+    expect(h.git.lines().some(line => line.startsWith('push'))).toBe(false);
+    expect(h.git.lines('main')).toContain('worktree remove .worktrees/release');
+    expect(h.tracker.prs).toEqual([]);
   });
 
   it('refuses a local branch with a merge of a branch that is not on origin/main, as it would be lost', async () => {

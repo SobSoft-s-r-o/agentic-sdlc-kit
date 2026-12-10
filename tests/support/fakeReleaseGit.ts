@@ -45,6 +45,13 @@ export class FakeReleaseGit {
   localCommits: [string, string, string][] = [];
   /** Commits reachable from `origin/main` besides the base, for `merge-base --is-ancestor <sha> origin/main`. */
   onDefault = new Set<string>();
+  /**
+   * The paths a local commit changes, by its sha, as git prints them (one per line): what
+   * `diff --name-only <sha>^ <sha>` says of a commit with one parent, and `diff-tree --cc --name-only
+   * --no-commit-id <sha>` of a merge (only the paths where the merge result differs from both parents). A commit
+   * that is not listed here makes the fake throw, so a test names what each commit it plants changes.
+   */
+  commitPaths: Record<string, string[]> = {};
   /** Linked worktrees besides the main checkout. */
   worktrees: string[] = [];
   /** The tags on origin, as `git ls-remote` lists them: name to the commit it points at. None by default. */
@@ -96,6 +103,12 @@ export class FakeReleaseGit {
     }
     const text = files?.[path];
     return text === undefined ? fail(128, `fatal: path '${path}' does not exist in '${rev}'`) : ok(text);
+  }
+
+  private pathsOf(sha: string, line: string, where: GitCall['where']): { stdout: string; code: number; stderr: string } {
+    const paths = this.commitPaths[sha];
+    if (paths === undefined) throw new Error(`FakeReleaseGit: unexpected git ${line} in ${where}: no paths planted for ${sha}`);
+    return ok(paths.map(path => `${path}\n`).join(''));
   }
 
   private answer(where: GitCall['where'], args: string[]): { stdout: string; code: number; stderr: string } {
@@ -151,6 +164,12 @@ export class FakeReleaseGit {
       return ok(`${rev === 'HEAD' ? this.head() : rev === ROOT_COMMIT ? ROOT_COMMIT : TAGGED}\n`);
     }
     if (command === 'merge-base') return ok(`${args[1]}\n`);
+    if (command === 'diff-tree' && args.length === 5 && args.slice(1, 4).join(' ') === '--cc --name-only --no-commit-id') {
+      return this.pathsOf(args[4]!, line, where);
+    }
+    if (command === 'diff' && args.length === 4 && args[1] === '--name-only' && args[2] === `${args[3]}^`) {
+      return this.pathsOf(args[3]!, line, where);
+    }
     if (command === 'diff' && args.includes('--name-only')) return ok('package.json\0CHANGELOG.md\0');
     if (command === 'ls-tree') return ok('package.json\0CHANGELOG.md\0');
     if (line === 'rev-parse HEAD') return ok(`${this.head()}\n`);
