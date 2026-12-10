@@ -143,6 +143,9 @@ function runTracker(inner: Tracker, dryRun: boolean): Tracker {
     listUntracked: () => once('scan:all', () => inner.scanTasks()).then(scan => scan.untracked),
     getTask: issue => inner.getTask(issue),
     getIssue: issue => inner.getIssue(issue),
+    listSubIssues: group => inner.listSubIssues(group),
+    getParent: issue => inner.getParent(issue),
+    listGroups: () => inner.listGroups(),
     listComments: (issue, sinceIso) => inner.listComments(issue, sinceIso),
     listTaskPrs: issue => inner.listTaskPrs(issue),
     getPr: pr => inner.getPr(pr),
@@ -153,6 +156,8 @@ function runTracker(inner: Tracker, dryRun: boolean): Tracker {
     postComment: write('postComment', (issue, body) => inner.postComment(issue, body)),
     setIssueOpen: write('setIssueOpen', (issue, open, reason) => inner.setIssueOpen(issue, open, reason)),
     setLabels: write('setLabels', (issue, add, remove) => inner.setLabels(issue, add, remove)),
+    addSubIssue: write('addSubIssue', (group, issue) => inner.addSubIssue(group, issue)),
+    removeSubIssue: write('removeSubIssue', (group, issue) => inner.removeSubIssue(group, issue)),
     syncFields: write('syncFields', (issue, fields) => inner.syncFields(issue, fields)),
     createDeployment: write('createDeployment', input => inner.createDeployment(input)),
   };

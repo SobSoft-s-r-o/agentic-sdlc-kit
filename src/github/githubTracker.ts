@@ -24,6 +24,7 @@ import {
   type Tracker,
   type UntrackedIssue,
   backlogLabelIn,
+  GROUP_LABEL,
 } from '../tracker/types.js';
 import { trustedLogins } from '../core/trust.js';
 import { BoardError, FIELD_NAMES, resolveFieldIds, type FieldMap } from './board.js';
@@ -33,6 +34,8 @@ import { GhError, ghJson, ghText, graphql, type GhRunner } from './gh.js';
 const EDIT_REFUSED = /\bHTTP (?:403|404)\b/;
 /** A 403 that is GitHub throttling, not refusing: posting a new comment instead would duplicate it. */
 const RATE_LIMITED = /rate limit|secondary rate|abuse/i;
+/** What `gh api` prints for a 404: for an issue's `/parent` it means the issue has no parent. */
+const HTTP_404 = /\bHTTP 404\b/;
 /** What `gh pr view` prints for a number that is not a pull request. */
 const PR_NOT_FOUND = /could not resolve to a pullrequest|no pull requests? found/i;
 /**
@@ -89,6 +92,15 @@ const ISSUE_FIELDS = 'number,title,state,stateReason,labels';
 const labelNames = (row: IssueRow): string[] => (row.labels ?? []).map(label => label.name);
 
 const CLOSE_REASONS: Record<string, 'completed' | 'not_planned'> = { COMPLETED: 'completed', NOT_PLANNED: 'not_planned' };
+
+/** An issue as `repos/{repo}/issues` lists it; that list also holds pull requests, marked by `pull_request`. */
+interface RestIssue {
+  number: number;
+  title: string;
+  state: string;
+  html_url: string;
+  pull_request?: unknown;
+}
 
 interface RestComment {
   id: number;
@@ -387,6 +399,66 @@ export class GitHubTracker implements Tracker {
       'issue', 'view', String(issue), '--repo', this.repo, '--json', 'number,title,url,state',
     ]);
     return { number: row.number, title: row.title, url: row.url, open: row.state.toUpperCase() === 'OPEN' };
+  }
+
+  /** The sub-issues of `group` (GitHub lists open and closed ones), paged, by issue number. */
+  async listSubIssues(group: number): Promise<number[]> {
+    const rows = await ghPaginated<{ number: number }>(
+      this.run,
+      `repos/${this.repo}/issues/${group}/sub_issues?per_page=${MAX_PER_PAGE}`,
+    );
+    return rows.map(row => row.number).sort((a, b) => a - b);
+  }
+
+  /**
+   * `issue`'s parent from `GET .../issues/{n}/parent`. GitHub answers 404 for an issue without a
+   * parent, and gives the same answer for an issue that does not exist, so the two cannot be told apart here.
+   */
+  async getParent(issue: number): Promise<number | undefined> {
+    let parent: { number?: unknown } | undefined;
+    try {
+      parent = await ghJson<{ number?: unknown } | undefined>(this.run, ['api', `repos/${this.repo}/issues/${issue}/parent`]);
+    } catch (error) {
+      if (error instanceof GhError && HTTP_404.test(error.stderr)) return undefined;
+      throw error;
+    }
+    if (typeof parent?.number !== 'number') throw new Error(`GitHub did not return the parent issue of #${issue}`);
+    return parent.number;
+  }
+
+  /**
+   * Links `issue` under `group`. The sub-issues API takes the issue's numeric id, not its number, so
+   * the issue is read first. A link that already exists is not posted again, and an issue that has
+   * another parent is refused here (GitHub would answer 422): the caller gets a message that names the group.
+   */
+  async addSubIssue(group: number, issue: number): Promise<void> {
+    const id = await this.issueId(issue);
+    const parent = await this.getParent(issue);
+    if (parent === group) return;
+    if (parent !== undefined) throw new Error(`#${issue} already belongs to group #${parent}`);
+    await this.send('POST', `repos/${this.repo}/issues/${group}/sub_issues`, { sub_issue_id: id });
+  }
+
+  /** Unlinks `issue` from `group`; an issue that is not a sub-issue of `group` is left alone. */
+  async removeSubIssue(group: number, issue: number): Promise<void> {
+    if ((await this.getParent(issue)) !== group) return;
+    const id = await this.issueId(issue);
+    await this.send('DELETE', `repos/${this.repo}/issues/${group}/sub_issue`, { sub_issue_id: id });
+  }
+
+  /**
+   * The issues labelled `sdlc:group`, open and closed, paged, by issue number. The REST issues list
+   * also returns pull requests, which are left out.
+   */
+  async listGroups(): Promise<IssueInfo[]> {
+    const rows = await ghPaginated<RestIssue>(
+      this.run,
+      `repos/${this.repo}/issues?labels=${encodeURIComponent(GROUP_LABEL)}&state=all&per_page=${MAX_PER_PAGE}`,
+    );
+    return rows
+      .filter(row => row.pull_request === undefined)
+      .sort((a, b) => a.number - b.number)
+      .map(row => ({ number: row.number, title: row.title, url: row.html_url, open: row.state.toUpperCase() === 'OPEN' }));
   }
 
   /**
@@ -695,6 +767,13 @@ export class GitHubTracker implements Tracker {
   }
 
   // --- internals -------------------------------------------------------------------------------
+
+  /** The numeric id of an issue (not its number), which the sub-issues API takes. */
+  private async issueId(issue: number): Promise<number> {
+    const row = await ghJson<{ id?: unknown } | undefined>(this.run, ['api', `repos/${this.repo}/issues/${issue}`]);
+    if (typeof row?.id !== 'number') throw new Error(`GitHub did not return the id of #${issue}`);
+    return row.id;
+  }
 
   /** A REST write through `gh api`, with `body` as the JSON request body. */
   private send<T = unknown>(

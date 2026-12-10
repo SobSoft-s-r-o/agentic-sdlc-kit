@@ -9,6 +9,7 @@ import { ACTIONS_BOT, trustedLogins } from '../../src/core/trust.js';
 import type { TaskState } from '../../src/core/types.js';
 import {
   backlogLabelIn,
+  GROUP_LABEL,
   NoStateCommentError,
   StateChangedError,
   type DeploymentInfo,
@@ -104,6 +105,8 @@ export class FakeTracker implements Tracker {
   /** Every entry counts as a published release (no drafts or prereleases). */
   releases: ReleaseInfo[] = [];
   fields = new Map<number, BoardFields>();
+  /** Sub-issue links: an issue's number to the number of its parent, the group it is a member of. An issue has at most one. */
+  parents = new Map<number, number>();
   /** Ancestry facts as `"<ancestorSha>><descendantSha>"` pairs; a commit is its own ancestor. */
   ancestors = new Set<string>();
   defaultBranchShas = new Set<string>();
@@ -240,8 +243,55 @@ export class FakeTracker implements Tracker {
 
   async getIssue(issue: number): Promise<IssueInfo> {
     this.begin('getIssue');
-    const found = this.issue(issue);
-    return { number: found.number, title: found.title, url: `https://github.test/issues/${found.number}`, open: found.open };
+    return this.toIssueInfo(this.issue(issue));
+  }
+
+  /** The members of `group` in `parents`, ascending. An issue that does not exist rejects, as `getIssue` does. */
+  async listSubIssues(group: number): Promise<number[]> {
+    this.begin('listSubIssues');
+    this.issue(group);
+    return [...this.parents]
+      .filter(([, parent]) => parent === group)
+      .map(([member]) => member)
+      .sort((a, b) => a - b);
+  }
+
+  /** `undefined` for an issue without a parent. An issue that does not exist rejects, which GitHub cannot tell from "no parent". */
+  async getParent(issue: number): Promise<number | undefined> {
+    this.begin('getParent');
+    this.issue(issue);
+    return this.parents.get(issue);
+  }
+
+  /**
+   * Links `issue` under `group` without checking that `group` is labelled `sdlc:group`, as GitHub
+   * does not. Already linked to `group` is no change; linked to another group throws.
+   */
+  async addSubIssue(group: number, issue: number): Promise<void> {
+    this.begin('addSubIssue', true);
+    this.issue(group);
+    this.issue(issue);
+    const parent = this.parents.get(issue);
+    if (parent === group) return;
+    if (parent !== undefined) throw new Error(`#${issue} already belongs to group #${parent}`);
+    this.parents.set(issue, group);
+  }
+
+  /** Unlinks `issue` when it is a member of `group`; any other case changes nothing. */
+  async removeSubIssue(group: number, issue: number): Promise<void> {
+    this.begin('removeSubIssue', true);
+    this.issue(group);
+    this.issue(issue);
+    if (this.parents.get(issue) === group) this.parents.delete(issue);
+  }
+
+  /** Open and closed issues labelled `sdlc:group` (in any letter case), oldest issue first. */
+  async listGroups(): Promise<IssueInfo[]> {
+    this.begin('listGroups');
+    return this.issues
+      .filter(issue => issue.labels.some(label => label.toLowerCase() === GROUP_LABEL))
+      .sort((a, b) => a.number - b.number)
+      .map(issue => this.toIssueInfo(issue));
   }
 
   async writeState(issue: number, state: TaskState, expected?: ExpectedStateComment): Promise<void> {
@@ -412,6 +462,10 @@ export class FakeTracker implements Tracker {
       .filter(issue => issue.open || issue.updatedAt === undefined || Date.parse(issue.updatedAt) >= since)
       .filter(issue => !opts.skipBacklog || backlogLabelIn(issue.labels) === undefined)
       .sort((a, b) => a.number - b.number);
+  }
+
+  private toIssueInfo(issue: FakeIssue): IssueInfo {
+    return { number: issue.number, title: issue.title, url: `https://github.test/issues/${issue.number}`, open: issue.open };
   }
 
   private issue(number: number): FakeIssue {

@@ -8,6 +8,9 @@ export const BACKLOG_LABEL = 'sdlc:backlog';
 export const backlogLabelIn = (labels: readonly string[]): string | undefined =>
   labels.find(label => label.toLowerCase() === BACKLOG_LABEL);
 
+/** On the issue of a feature group; the member tasks are its sub-issues. */
+export const GROUP_LABEL = 'sdlc:group';
+
 /** A task as stored on the tracker: the issue plus the state read from its hidden state comment. */
 export interface TrackedTask {
   issue: number;
@@ -173,6 +176,19 @@ export interface Tracker {
   getTask(issue: number): Promise<TrackedTask>;
   /** Reads one issue, tracked or not. */
   getIssue(issue: number): Promise<IssueInfo>;
+  /** The issue numbers of the sub-issues of `group` (open and closed), ascending: a feature group's members. */
+  listSubIssues(group: number): Promise<number[]>;
+  /** The issue `issue` is a sub-issue of, or `undefined` when it has no parent. */
+  getParent(issue: number): Promise<number | undefined>;
+  /**
+   * Makes `issue` a sub-issue of `group`. Does nothing when it already is one of this group; throws
+   * `Error('#<issue> already belongs to group #<other>')` when it is a sub-issue of another issue.
+   */
+  addSubIssue(group: number, issue: number): Promise<void>;
+  /** Unlinks `issue` from `group`. Does nothing when `issue` is not a sub-issue of `group`. */
+  removeSubIssue(group: number, issue: number): Promise<void>;
+  /** The issues labelled `sdlc:group` (`GROUP_LABEL`), open and closed, oldest issue first. */
+  listGroups(): Promise<IssueInfo[]>;
   /**
    * Updates the state comment in place, or posts one when there is none (or an edit is refused).
    * With `expected`, the state comment is read again first and `StateChangedError` is thrown,
