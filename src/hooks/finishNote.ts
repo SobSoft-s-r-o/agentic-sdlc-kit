@@ -1,45 +1,39 @@
-import { join, relative, sep } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
+import { parseIssueNumber } from '../commands/context.js';
 import { isPathUnder, WORKTREES_DIR } from '../git/worktrees.js';
 import { realPathOf } from './resolve.js';
-import { shellWords } from './shellWords.js';
+import { sdlcCommand, shellWords } from './shell.js';
 
-/** A `VAR=value` word in front of a command. */
-const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-/** The runners that start `sdlc` as a package binary (`npx --no-install sdlc`, `npx -y agentic-sdlc-kit@0.5.1`). */
-const PACKAGE_RUNNERS: ReadonlySet<string> = new Set(['npx', 'bunx']);
-/** `sdlc` itself (by path too), or the kit as a package spec: `agentic-sdlc-kit[@version]`, `github:<owner>/agentic-sdlc-kit#<ref>`. */
-const SDLC_WORD = /(?:^|[/\\])sdlc(?:\.exe)?$|^agentic-sdlc-kit(?:@[^/]*)?$|^github:.*agentic-sdlc-kit/;
-/** The kit's own entry file, which `node` runs as `sdlc` (`node dist/cli.js`). */
-const KIT_ENTRY = /(?:^|[/\\])dist[/\\]cli\.js$/;
 /** The directory of a task worktree: `<issue>-<slug>`. */
 const TASK_DIR = /^(\d+)-/;
 
-/** The words `sdlc` gets, or `undefined` when this simple command does not run it (`echo sdlc ...` does not). */
-function sdlcArguments(words: readonly string[]): readonly string[] | undefined {
-  let i = 0;
-  while (i < words.length && ENV_ASSIGNMENT.test(words[i] as string)) i += 1;
-  const first = words[i];
-  if (first === undefined) return undefined;
-
-  if (first === 'node') {
-    const script = words[i + 1];
-    return script !== undefined && KIT_ENTRY.test(script) ? words.slice(i + 2) : undefined;
+/** `word` as the issue number `sdlc` reads (`42`, `#42`, `042`); `undefined` for any other word. */
+function issueOf(word: string): number | undefined {
+  try {
+    return parseIssueNumber(word);
+  } catch {
+    return undefined;
   }
-  if (PACKAGE_RUNNERS.has(first)) {
-    i += 1;
-    while ((words[i] ?? '').startsWith('-')) i += 1;
-  }
-  const program = words[i];
-  return program !== undefined && SDLC_WORD.test(program) ? words.slice(i + 1) : undefined;
 }
 
-/** The arguments of `finish` when `words` are `sdlc [options] worktree finish ...`; `undefined` for any other command. */
-function finishArguments(words: readonly string[]): readonly string[] | undefined {
-  const args = sdlcArguments(words);
-  if (args === undefined) return undefined;
-  let i = 0;
-  while ((args[i] ?? '').startsWith('-')) i += args[i] === '--config' ? 2 : 1;
-  return args[i] === 'worktree' && args[i + 1] === 'finish' ? args.slice(i + 2) : undefined;
+/**
+ * The issues that `command` runs `sdlc worktree finish` for, without `--dry-run`, which removes
+ * nothing. Each simple command is read like the shell rules do (`sdlcCommand`), so `time sdlc ...`,
+ * `npx --no-install sdlc ...` and `node dist/cli.js ...` count and `echo sdlc ...` does not.
+ */
+function finishedIssues(command: string): number[] {
+  const issues: number[] = [];
+  for (const words of shellWords(command)) {
+    const args = sdlcCommand(words);
+    if (args?.[0] !== 'worktree' || args[1] !== 'finish') continue;
+    const rest = args.slice(2);
+    if (rest.includes('--dry-run')) continue;
+    for (const word of rest) {
+      const issue = word.startsWith('-') ? undefined : issueOf(word);
+      if (issue !== undefined) issues.push(issue);
+    }
+  }
+  return issues;
 }
 
 /**
@@ -48,27 +42,28 @@ function finishArguments(words: readonly string[]): readonly string[] | undefine
  * `<mainRoot>/.worktrees/<n>-<slug>` or lies below it. Finishing removes that directory, which the
  * session survives (its hooks find the main checkout, see `anchorCheckout`) but the app cannot
  * reopen later, so the agent should tell the owner. `undefined` for any other command, project
- * directory or issue number: `<n>` is matched as a whole number, so `finish 4` leaves `45-x`
- * alone, and a dry run, which removes nothing, says nothing. The note starts with `sdlc: ` itself.
+ * directory or issue number: `<n>` is read as the CLI reads it (`42`, `#42` and `042` are the same
+ * issue) and compared as a number, so `finish 4` leaves `45-x` alone, and a dry run, which removes
+ * nothing, says nothing. Both directories must be absolute paths. The note starts with `sdlc: `
+ * itself. Never throws.
  */
 export function finishNote(command: string, projectDir: string | undefined, mainRoot: string): string | undefined {
-  if (projectDir === undefined || projectDir === '') return undefined;
+  if (projectDir === undefined || !isAbsolute(projectDir) || !isAbsolute(mainRoot)) return undefined;
+
+  // The command is the cheap part to read, the real paths are not.
+  const finished = finishedIssues(command);
+  if (finished.length === 0) return undefined;
 
   const worktrees = realPathOf(join(mainRoot, WORKTREES_DIR));
   const here = realPathOf(projectDir);
   if (!isPathUnder(worktrees, here)) return undefined;
   const dir = relative(worktrees, here).split(sep)[0] as string;
-  const issue = TASK_DIR.exec(dir)?.[1];
-  if (issue === undefined) return undefined;
+  const issue = Number(TASK_DIR.exec(dir)?.[1]);
+  if (!finished.includes(issue)) return undefined;
 
-  for (const words of shellWords(command)) {
-    const args = finishArguments(words);
-    if (args === undefined || args.includes('--dry-run') || !args.includes(issue)) continue;
-    return (
-      `sdlc: this session was started in ${WORKTREES_DIR}/${dir}, which "sdlc worktree finish ${issue}" removes. ` +
-      'The session keeps working from the main checkout, but the app cannot reopen it later: ' +
-      'start the next task in a new session in its worktree.'
-    );
-  }
-  return undefined;
+  return (
+    `sdlc: this session was started in ${WORKTREES_DIR}/${dir}, which "sdlc worktree finish ${issue}" removes. ` +
+    'The session keeps working from the main checkout, but the app cannot reopen it later: ' +
+    'start the next task in a new session in its worktree.'
+  );
 }

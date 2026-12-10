@@ -481,6 +481,28 @@ function isReadOnlyAiCall(args: readonly string[]): boolean {
   return args[0] === '--version' || (['mcp', 'plugin', 'extensions'].includes(args[0] as string) && args[1] === 'list');
 }
 
+/**
+ * The arguments `sdlc` gets from `call`, as written, or `undefined` when it does not run `sdlc`: the
+ * program itself (also as the package behind `npx`), or `node` running the kit's own entry file
+ * (`node dist/cli.js config set ...` is `sdlc config set ...` under another name).
+ */
+function sdlcArgumentsOf(call: Invocation): readonly string[] | undefined {
+  if (call.name === 'sdlc') return call.args;
+  return call.name === 'node' ? nodeKitArgs(call.args) : undefined;
+}
+
+/**
+ * The subcommand and arguments `sdlc` gets, after its global options, from one simple command (one
+ * word list of `shellWords`), seen through the same wrappers, keywords and spellings as the rules
+ * (`time sdlc ...`, `env X=1 sdlc ...`, `npx -y agentic-sdlc-kit@x ...`, `node dist/cli.js ...`);
+ * `undefined` when the command does not run `sdlc`. The text of `bash -c` is not followed.
+ */
+export function sdlcCommand(words: readonly string[]): string[] | undefined {
+  const call = invocation(words);
+  const args = call === undefined ? undefined : sdlcArgumentsOf(call);
+  return args === undefined ? undefined : sdlcArgs(args);
+}
+
 function callViolations(call: Invocation): Violation[] {
   const found: Violation[] = [];
   if (runsLauncher(call)) found.push(HOOK_SPOOF);
@@ -497,17 +519,10 @@ function callViolations(call: Invocation): Violation[] {
     case 'rm':
       if (isRmRf(call.args)) found.push(RM_RF);
       break;
-    case 'sdlc':
-      found.push(...sdlcViolations(call.args));
-      break;
-    case 'node': {
-      // The kit's own entry file is `sdlc` under another name: `node dist/cli.js config set ...`.
-      const kitArgs = nodeKitArgs(call.args);
-      if (kitArgs !== undefined) found.push(...sdlcViolations(kitArgs));
-      break;
-    }
     default:
   }
+  const sdlc = sdlcArgumentsOf(call);
+  if (sdlc !== undefined) found.push(...sdlcViolations(sdlc));
   if (AI_CLIS.has(call.name) && !isReadOnlyAiCall(call.args)) {
     found.push(
       violation(
