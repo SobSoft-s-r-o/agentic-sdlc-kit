@@ -52,7 +52,7 @@ npx --no-install sdlc group add <group> <issue>
 
 ### A feature group I closed was reopened
 
-A group stays open until every member is done or cancelled. `sdlc reconcile` reopens a closed group that has a member that is not done, and posts a comment that names it. Finish or cancel the member, or take it out of the group with `sdlc group remove <group> <issue>`. Then `reconcile` closes the group itself.
+A group stays open until every member is done or cancelled and at least one is done. `sdlc reconcile` reopens a closed group that has a member that is not done, and posts a comment that names it. Finish or cancel the member, or take it out of the group with `sdlc group remove <group> <issue>`. Then `reconcile` closes the group itself.
 
 ### `reconcile` says "state of #N changed since it was read"
 

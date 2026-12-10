@@ -98,7 +98,7 @@ All six fields are required. Two more keys, `group` and `inert`, are optional an
 | `targets` | names of targets in `sdlc.config.yaml`. Empty only for a task type that needs no target, such as `tooling` |
 | `risk` | `low`, `medium` or `high`, matched exactly, case included |
 | `size` | `S` or `M`, matched exactly, case included. `L` is refused |
-| `group` | Optional. The issue number of the task's feature group, a whole number, not a string |
+| `group` | Optional. The issue number of the task's feature group, a positive whole number, not a string |
 | `inert` | `true` or `false`. Required when `group` is set, refused without it |
 
 No string may contain a control character (line breaks and tabs included), a format character such as a zero-width space or a bidi mark, U+2028, U+2029 or a lone surrogate: `acceptance[1]: must not contain control or invisible characters`. A long item that spans lines is written with `>-`, which folds it into one line; `|` keeps the line feeds and is refused. The block may have at most 16,384 characters and 300 lines, and the checked record at most 16,000 characters as JSON. A longer one is refused with `the sdlc-ready block is too long (...)` or `the Ready block is too large to store (...)` and asks for a split.
@@ -179,7 +179,7 @@ Finally `worktree finish 3`, run from the main checkout, removes the task's work
 
 Some changes are too big for one task, and only make sense to users once all of their parts are in. You split such a change into a **feature group**: a GitHub issue labelled `sdlc:group`, whose sub-issues are its member tasks. The group is not a task. It has no phases, no state comment and nothing for you to approve; it is a way to see the parts together. A task belongs to at most one group.
 
-Groups are part of the commitment point, so every group command needs a [`flow`](configuration.md#flow) block and is refused without one (`groups need a flow block in sdlc.config.yaml`). Ask your agent to split the work, or run the commands yourself:
+Groups are part of `flow`, so every group command needs a [`flow`](configuration.md#flow) block and is refused without one (`groups need a flow block in sdlc.config.yaml`). Ask your agent to split the work, or run the commands yourself:
 
 ```sh
 sdlc group new --title "Search overhaul" --summary "Index, API and UI of the new search"
@@ -189,13 +189,13 @@ sdlc group remove 40 52
 ```
 
 - `group new` creates the issue with the label `sdlc:group`, puts it on the board and prints its number.
-- `task new ... --group 40` creates the task and makes it a member in one step. When the link fails, the task still exists and the error says to run `sdlc group add 40 <issue>`.
-- `group add` makes an existing task a member. It refuses an issue that is not a group, a closed group, an issue that is not a tracked task, a task that is done or cancelled, and a task that already belongs to another group (the error names the group; take the task out of it with `group remove` first).
-- `group remove` takes a task out of a group, and does nothing when it is not a member.
+- `task new ... --group 40` creates the task and makes it a member in one step. The group is checked first, so a number that is not an open group creates nothing. When the link fails after that, the task still exists and the error says to run `sdlc group add 40 <issue>`.
+- `group add` makes an existing task a member. It refuses an issue that is not a group, a closed group, an issue that is not a tracked task, a task that is done or cancelled, a task that already belongs to another group (the error names the group; take the task out of it with `group remove` first), and a task whose parent is in another repository.
+- `group remove` takes a task out of a group, open or closed. It refuses an issue that is not a group, and does nothing when the task is not a member.
 
 ### The rule: every member but one stays inert
 
-Tasks merge to your default branch as soon as their own checks pass. A member that merges before its group is complete must therefore not change what your users see. So every member but the one that wires the group in leaves its code **inert** when it merges: not wired in, or behind a switch that is off. The member that wires it in, the one that turns the group on, does not. Release planning is coming: it will hold a release while a merged member of an unfinished group is not inert.
+Tasks merge to your default branch as soon as their own checks pass. A member that merges before its group is complete must therefore not change what your users see. So every member but the one that wires the group in leaves its code **inert** when it merges: not wired in, or behind a switch that is off. The member that wires it in, the one that turns the group on, does not. Nothing yet stops a member that is not inert from being released before its group is complete: the keys record the promise, and you check it when you read the plan and the PR.
 
 The agent says so in each member's Ready block, with two keys:
 

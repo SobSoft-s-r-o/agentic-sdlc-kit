@@ -197,9 +197,9 @@ sdlc group remove <group> <issue>
 ```
 
 - `group new` creates the issue with the label `sdlc:group`, puts it on the board and prints its number.
-- `task new ... --group <group>` creates the task and makes it a member in one step; it works with `--issue` (adopt) and `--backlog` too. When the link fails, the task exists anyway and the error says to run `sdlc group add <group> <issue>`.
-- `group add` refuses an issue that is not a feature group, a closed group, an issue that is not a tracked task, a task that is done or cancelled, and a task that already belongs to another group (the error names it: take it out with `group remove` first). A task that is already a member stays one.
-- `group remove` takes a task out of a group. It does nothing when the task is not a member.
+- `task new ... --group <group>` creates the task and makes it a member in one step; it works with `--issue` (adopt) and `--backlog` too. The group is checked first: an issue that is not an open feature group is refused before anything is created. When the link fails after that, the task exists anyway and the error says to run `sdlc group add <group> <issue>`.
+- `group add` refuses an issue that is not a feature group, a closed group, an issue that is not a tracked task, a task that is done or cancelled, a task that already belongs to another group (the error names it: take it out with `group remove` first), and a task whose parent is in another repository. A task that is already a member stays one.
+- `group remove` takes a task out of a group, open or closed. It refuses an issue that is not a feature group, and does nothing when the task is not a member.
 
 ### The plan of a member
 
@@ -230,7 +230,7 @@ The checked Ready section of the plan comment shows the two keys in its YAML, an
 
 ### The group on the board
 
-- `sdlc status` has a `Groups (<n>)` section with each open group, its progress and how many of its members have merged: `#40 Search overhaul: awaiting deployment (2/3, 1 cancelled)`. A cancelled member does not count in the numbers. `--json` has the same as `groups`.
+- `sdlc status` has a `Groups (<n>)` section with each open group, its progress and how many of its members have merged: `#40 Search overhaul: in progress (2/3, 1 cancelled)`. A cancelled member does not count in the numbers. `--json` has the same as `groups`.
 - `sdlc reconcile` (a full run, not `--issue`) keeps the group in line with its members. It closes the group when every member is done or cancelled and at least one is done (action `group_closed`). It reopens a closed group that has a member that is not done, with a comment naming the member (`group_reopened`). It sets the group's board Status: In progress, Awaiting deployment when every member is awaiting deployment or done, Done when every member is done, cancelled members left out (`group_status`). A group with no member, or only cancelled ones, is never done.
 - Never close or reopen a group by hand: reconcile undoes it.
 {{/if}}

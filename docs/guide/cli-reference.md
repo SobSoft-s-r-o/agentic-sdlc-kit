@@ -13,7 +13,7 @@ Every `sdlc` command in one line each, with the options you will use most. For t
 | `task new --type <id> --title "<t>" --summary "<s>" [--body "<b>"]` | Create a task: issue, labels, state comment, board card, first phase |
 | `task new --issue <n> --type <id> [--summary "<s>"]` | Adopt an existing issue as a task |
 | `task new ... --backlog` | With either form: file the task in the backlog. The task is Backlog, waits on no one and starts nothing until a `stage start`, and its issue gets the label `sdlc:backlog`. Needs a `flow` block; without one it is refused before anything is created. Never queued |
-| `task new ... --group <n>` | With either form: make the new task a member of feature group `<n>` once it is tracked. Needs a `flow` block; without one it is refused before anything is created. When the link fails (for example the group is closed or is not a group), the task stays created and the error says to run `sdlc group add <n> <issue>` |
+| `task new ... --group <n>` | With either form: make the new task a member of feature group `<n>` once it is tracked. Needs a `flow` block; without one it is refused before anything is created. The group is checked first: an issue that is not an open feature group is refused before anything is created. When the link fails after that (for example an adopted issue already belongs to another group), the task stays created and the error says to run `sdlc group add <n> <issue>` |
 | `task set-type <issue> <type> [--comment-url <url>]` | Change the type of a task that is not done. A type that ends on less needs an owner `/approve type <id>` in `enforce`. With a `flow` block, a task that was not pulled loses the checked Ready block of its plan when its type changes, with a warning, and its plan must be published again |
 | `task checkpoint <issue> --current "<step>" --next "<step>" [--agent <harness/role>] [--waiting-on owner\|agent\|external\|none] [--status in_progress\|blocked]` | Record progress on the board without adding a comment |
 | `task reopen <issue>` | Reopen a done task |
@@ -26,8 +26,8 @@ A feature group is an issue labelled `sdlc:group` whose sub-issues are its membe
 | Command | What it does |
 |---|---|
 | `group new --title "<t>" --summary "<s>"` | Create the group issue with the label `sdlc:group` and put it on the board. A group that was created but could not be put on the board says so |
-| `group add <group> <issue>` | Make a task a member (a sub-issue) of the group. Refuses an issue that is not a feature group, a closed group, an issue that is not a tracked task, a task that is done or cancelled, and a task that already belongs to another group (the error names it). A task that is already a member stays one |
-| `group remove <group> <issue>` | Take a task out of the group, open or closed. Does nothing when the task is not a member |
+| `group add <group> <issue>` | Make a task a member (a sub-issue) of the group. Refuses an issue that is not a feature group, a closed group, an issue that is not a tracked task, a task that is done or cancelled, a task that already belongs to another group (the error names it), and a task whose parent is in another repository (`#<issue> already has a parent in another repository`). A task that is already a member stays one |
+| `group remove <group> <issue>` | Take a task out of the group, open or closed. Refuses an issue that is not a feature group, and does nothing when the task is not a member |
 
 ## Phases, evidence, review
 

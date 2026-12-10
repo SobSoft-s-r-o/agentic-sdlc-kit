@@ -150,7 +150,7 @@ flow:
 - A task type has a commitment point when `flow` is set and the type has a `planning` phase. That is `feature`, `bugfix`, `tooling` and `production-data`, and a custom type with a `planning` phase. `analysis`, `spike` and `artifact` have no plan to approve and work as before.
 - `in_progress` limits the work past planning: tasks that were pulled (a task keeps its slot if its type is changed later), or that were already past planning when `flow` was turned on (tasks of a type with a commitment point), and that are In progress, Blocked or Paused until their final PR is merged. Design and plan do not count. `in_review` limits the tasks In review, and `awaiting_deployment` the tasks Awaiting deployment, of any type.
 - A pull is refused while any column that has a limit has reached it. The message names the column, its count, its limit and its tasks. There is no override: to pull anyway, raise the limit.
-- `flow` also turns on [feature groups](task-lifecycle.md#feature-groups): `sdlc group new | add | remove`, `sdlc task new --group <n>` and the optional `group` and `inert` keys of the Ready block. All of them are refused without a `flow` block. There is nothing to configure for them.
+- `flow` also turns on [feature groups](task-lifecycle.md#feature-groups): `sdlc group new | add | remove`, `sdlc task new --group <n>` and the optional `group` and `inert` keys of the Ready block. `sdlc group` and `sdlc task new --group` are refused without a `flow` block; without one no Ready block is checked either, so `group` and `inert` in a plan are ignored. There is nothing to configure for groups.
 
 `sdlc status` shows each limit with its count (see [The board](board.md#sdlc-status)).
 

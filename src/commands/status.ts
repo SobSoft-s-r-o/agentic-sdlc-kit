@@ -54,7 +54,7 @@ function orphanLine(orphan: OrphanWorktree): string {
   return `  ${orphan.path}${branch}: ${orphan.reason} - ${meaning[orphan.reason]}`;
 }
 
-/** `#7 Search overhaul: awaiting deployment (2/3, 1 cancelled)`: the members that have merged out of those that count. */
+/** `#7 Search overhaul: in progress (2/3, 1 cancelled)`: the members that have merged out of those that count. */
 function groupLine(group: GroupSummary): string {
   const counts = [`${group.merged}/${group.total}`, ...(group.cancelled > 0 ? [`${group.cancelled} cancelled`] : [])];
   return `  #${group.issue} ${group.title}: ${STATUS_LABELS[group.progress].toLowerCase()} (${counts.join(', ')})`;
