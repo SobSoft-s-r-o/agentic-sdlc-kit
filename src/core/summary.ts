@@ -1,15 +1,38 @@
+import { stringify } from 'yaml';
 import { cancelReasonOf, displayPhase } from './projection.js';
-import type { Phase, TaskState } from './types.js';
+import type { Phase, ReadyRecord, TaskState } from './types.js';
 
-/** A stage comment: heading, the stage's markdown, and an approval prompt when the owner must sign off. */
+/** The heading of the section that shows the checked Ready record in a plan comment; a plan must not write it itself. */
+export const CHECKED_READY_HEADING = '#### Checked Ready block';
+
+/**
+ * The section that shows the stored Ready record, rendered by the kit: the owner sees exactly what was
+ * checked and stored, whatever the author's markdown shows or hides. The fence is longer than any run
+ * of backticks in the YAML, and long values are not folded, so the block reads as it was stored.
+ */
+function checkedReadySection(ready: ReadyRecord): string {
+  const yaml = stringify(ready, { lineWidth: 0 }).trimEnd();
+  const longestRun = Math.max(0, ...(yaml.match(/`+/g) ?? []).map(run => run.length));
+  const fence = '`'.repeat(Math.max(3, longestRun + 1));
+  return `${CHECKED_READY_HEADING}\n\n${fence}yaml\n${yaml}\n${fence}`;
+}
+
+/**
+ * A stage comment: heading, the checked Ready record of a plan when there is one, the stage's markdown,
+ * and an approval prompt when the owner must sign off. The same input always gives the same body, so a
+ * re-run can find the comment it posted before.
+ */
 export function renderStageSummary(input: {
   phase: Phase;
   revision: number;
   markdown: string;
   needsApproval: boolean;
+  ready?: ReadyRecord;
 }): string {
   const heading = `### ${displayPhase(input.phase)} — revision ${input.revision}`;
-  const body = `${heading}\n\n${input.markdown.trim()}`;
+  // The kit's section comes first, so nothing in the author's markdown can hide it.
+  const ready = input.ready === undefined ? '' : `${checkedReadySection(input.ready)}\n\n`;
+  const body = `${heading}\n\n${ready}${input.markdown.trim()}`;
   return input.needsApproval ? `${body}\n\n---\n\nApprove with /approve` : body;
 }
 

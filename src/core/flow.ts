@@ -1,4 +1,4 @@
-import { beforeCommitment } from './stateMachine.js';
+import { beforeCommitment, lacksReadyBlock } from './stateMachine.js';
 import type { FlowConfig, TaskState, TaskTypeDef } from './types.js';
 
 type Types = ReadonlyMap<string, TaskTypeDef>;
@@ -75,13 +75,20 @@ const timeOf = (iso: string | undefined, missing: number): number => {
 };
 
 /**
- * The Ready tasks of a type with a commitment point, in the order they are pulled: the oldest plan
- * approval first, then the lower issue number. A task whose approval time cannot be read sorts last.
+ * The Ready tasks of a type with a commitment point whose plan carries a checked Ready block, in the
+ * order they are pulled: the oldest plan approval first, then the lower issue number. A Ready task
+ * with an approval but no block (approved before `flow`, or before the block existed) is no
+ * commitment: it is left out, so it cannot hold up the checked tasks behind it. A pull that names it
+ * is refused by the state machine. A task whose approval time cannot be read sorts last.
  */
 export function readyQueue<T extends Item>(tasks: readonly T[], types: Types): T[] {
   const approvedAt = (task: T): number => timeOf(task.state.stages.planning?.approval?.at, Number.POSITIVE_INFINITY);
   return tasks
-    .filter(task => task.state.status === 'ready' && types.get(task.state.type)?.commitment === true)
+    .filter(task => {
+      const type = types.get(task.state.type);
+      // The Ready tasks of a type with a commitment point, except those that lack the block.
+      return task.state.status === 'ready' && type?.commitment === true && !lacksReadyBlock(task.state, type);
+    })
     .sort((a, b) => byTime(approvedAt(a), approvedAt(b)) || a.issue - b.issue);
 }
 

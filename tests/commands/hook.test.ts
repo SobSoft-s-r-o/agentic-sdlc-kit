@@ -29,6 +29,7 @@ import { parseFrontMatter } from '../../src/render/frontMatter.js';
 import { renderData, renderInstructions } from '../../src/render/instructions.js';
 import { CASE_INSENSITIVE_FS, recased } from '../support/caseFs.js';
 import { FakeTracker } from '../support/fakeTracker.js';
+import { READY } from '../support/ready.js';
 import { createTestRepo, type TestRepo } from '../support/gitRepo.js';
 
 const base = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
@@ -1150,6 +1151,11 @@ const publishedStage = (phase: Phase, issue = 5): TaskState => ({
 });
 /** #`issue` is in planning and its plan is published, waiting for the owner. */
 const publishedPlan = (issue = 5): TaskState => publishedStage('planning', issue);
+/** #`issue` is in planning and its plan is published with the checked Ready block a plan carries under `flow`. */
+const checkedPlan = (issue = 5): TaskState => {
+  const state = publishedPlan(issue);
+  return { ...state, stages: { planning: { ...state.stages.planning!, ready: READY } } };
+};
 
 const sessionStart = (extra: Record<string, unknown> = {}, cwd = repo.root): string =>
   JSON.stringify({ session_id: 's1', cwd, source: 'startup', ...extra });
@@ -1489,9 +1495,9 @@ describe('runHook prompt: owner approvals', () => {
   });
 
   it('tells the agent to pull the task the approval made Ready, on a config with flow', async () => {
-    tracker.seedTask(publishedPlan());
+    tracker.seedTask(checkedPlan());
 
-    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE), cfg: { ...enforce, flow: { wip: {} } } });
+    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE), cfg: { ...enforce, flow: { wip: {}, ready: { maxTouch: 20 } } } });
 
     expect(result.stderr).toEqual([]);
     expect(contextLines(result.stdout)).toEqual([
@@ -1500,10 +1506,22 @@ describe('runHook prompt: owner approvals', () => {
     expect((await stateOf()).status).toBe('ready');
   });
 
+  it('tells the agent to publish the plan again, not to pull, when the plan the approval made Ready has no checked block', async () => {
+    tracker.seedTask(publishedPlan());
+
+    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE), cfg: { ...enforce, flow: { wip: {}, ready: { maxTouch: 20 } } } });
+
+    expect(result.stderr).toEqual([]);
+    expect(contextLines(result.stdout)).toEqual([
+      `sdlc: recorded the owner's approve for #5 (planning) from this prompt. #5's plan has no checked Ready block: publish it again with "sdlc stage publish 5 planning --file <f> --needs-approval" and get the owner's approval.`,
+    ]);
+    expect((await stateOf()).status).toBe('ready');
+  });
+
   it('adds no hint when the approval does not make the task Ready, on a config with flow', async () => {
     tracker.seedTask(publishedStage('brainstorming'));
 
-    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE), cfg: { ...enforce, flow: { wip: {} } } });
+    const result = await run('claude', 'prompt', { stdin: claudePrompt(APPROVE), cfg: { ...enforce, flow: { wip: {}, ready: { maxTouch: 20 } } } });
 
     expect(contextLines(result.stdout)).toEqual(["sdlc: recorded the owner's approve for #5 (brainstorming) from this prompt."]);
   });

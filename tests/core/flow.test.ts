@@ -3,6 +3,7 @@ import { holdsSlot, pullLosers, readyQueue, WIP_COLUMN_LABELS, wipCounts } from 
 import { applyEvent, newTask } from '../../src/core/stateMachine.js';
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
 import type { Approval, FlowConfig, TaskEvent, TaskState, TaskTypeDef } from '../../src/core/types.js';
+import { READY } from '../support/ready.js';
 
 /** ISO timestamp `n` seconds after a fixed origin; lets tests state ordering explicitly. */
 const ts = (n: number): string => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();
@@ -39,7 +40,7 @@ function ready(issue: number, approvedAt: number, def: TaskTypeDef = typeDef('fe
     def,
     newTask({ issue, type: def, summary: 'Do the thing', now: ts(0) }),
     [{ kind: 'phase_started', phase: 'planning' }, 1],
-    [{ kind: 'stage_published', phase: 'planning', needsApproval: true }, 1],
+    [{ kind: 'stage_published', phase: 'planning', needsApproval: true, ready: READY }, 1],
     [{ kind: 'stage_approved', phase: 'planning', approval: approval(ts(approvedAt)) }, approvedAt],
   );
 }
@@ -163,7 +164,7 @@ describe('holdsSlot', () => {
 
 describe('wipCounts', () => {
   it('gives the three columns in order with their limits and tasks, issues ascending', () => {
-    const flow: FlowConfig = { wip: { inProgress: 3 } };
+    const flow: FlowConfig = { wip: { inProgress: 3 }, ready: { maxTouch: 20 } };
     const inReview = { ...pulled(12, 10), status: 'in_review' as const, phase: 'review' as const };
     const tasks = [item(pulled(33, 11)), item(inReview), item(pulled(30, 10))];
 
@@ -182,6 +183,7 @@ describe('wipCounts', () => {
 
     const counts = wipCounts([item(reviewed), item(waiting), item(unknown)], types(analysis, typeDef('feature')), {
       wip: { inReview: 2, awaitingDeployment: 1 },
+      ready: { maxTouch: 20 },
     });
 
     expect(counts).toEqual([
@@ -196,14 +198,14 @@ describe('wipCounts', () => {
     const moved = { ...pulled(8, 10), type: 'analysis', phase: 'intake' as const };
     const started = { ...inFlight(9), type: 'analysis', phase: 'analysis' as const };
 
-    const counts = wipCounts([item(started), item(moved)], types(analysis, typeDef('feature')), { wip: { inProgress: 1 } });
+    const counts = wipCounts([item(started), item(moved)], types(analysis, typeDef('feature')), { wip: { inProgress: 1 }, ready: { maxTouch: 20 } });
 
     expect(counts[0]).toEqual({ column: 'inProgress', count: 1, limit: 1, issues: [8] });
   });
 
   it('leaves a task of an unknown type out of In progress, and a Ready or backlog task', () => {
     const lost = { ...pulled(8, 10), type: 'gone' };
-    const counts = wipCounts([item(lost), item(ready(9, 5))], ALL, { wip: {} });
+    const counts = wipCounts([item(lost), item(ready(9, 5))], ALL, { wip: {}, ready: { maxTouch: 20 } });
     expect(counts.map(c => [c.column, c.count])).toEqual([
       ['inProgress', 0],
       ['inReview', 0],
@@ -247,6 +249,16 @@ describe('readyQueue', () => {
     const notReady = pulled(52, 10);
     const tasks = [item(plain), item(lost), item(notReady), item(ready(53, 9))];
     expect(readyQueue(tasks, types(analysis, typeDef('feature'))).map(t => t.issue)).toEqual([53]);
+  });
+
+  it('leaves out a Ready task whose approved plan has no checked block, and ranks the checked ones as before (Review Focus 4)', () => {
+    // Approved first, before `flow`: no block, so it is not a commitment and a bare pull must go past it.
+    const unchecked = ready(40, 3);
+    delete unchecked.stages.planning!.ready;
+    expect(unchecked).toMatchObject({ status: 'ready' });
+    const tasks = [item(ready(42, 20)), item(unchecked), item(ready(41, 10))];
+    expect(readyQueue(tasks, ALL).map(t => t.issue)).toEqual([41, 42]);
+    expect(readyQueue([item(unchecked)], ALL)).toEqual([]);
   });
 
   it('returns the items it was given, not copies, and leaves the input untouched', () => {

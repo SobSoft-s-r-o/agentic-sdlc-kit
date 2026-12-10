@@ -3,13 +3,17 @@ import {
   applyEvent,
   awaitsPull,
   beforeCommitment,
+  carriesReady,
+  lacksReadyBlock,
   MAX_GAPS,
   MAX_GATES,
   newTask,
+  noReadyBlockHint,
   TransitionError,
 } from '../../src/core/stateMachine.js';
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
-import type { Approval, Gap, GateRecord, TaskEvent, TaskState, TaskTypeDef } from '../../src/core/types.js';
+import type { Approval, Gap, GateRecord, ReadyRecord, TaskEvent, TaskState, TaskTypeDef } from '../../src/core/types.js';
+import { READY } from '../support/ready.js';
 
 /** ISO timestamp `n` seconds after a fixed origin; lets tests state ordering explicitly. */
 const ts = (n: number): string => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();
@@ -38,7 +42,7 @@ const drive = (def: TaskTypeDef, from: TaskState, ...steps: Array<[TaskEvent, nu
 /** A built-in type with a commitment point, as `typeRegistry` makes it when `flow` is configured. */
 const committed = (id: string): TaskTypeDef => ({ ...typeDef(id), commitment: true });
 
-const publishPlan: TaskEvent = { kind: 'stage_published', phase: 'planning', needsApproval: true };
+const publishPlan: TaskEvent = { kind: 'stage_published', phase: 'planning', needsApproval: true, ready: READY };
 const approvePlan = (at: number): TaskEvent => ({ kind: 'stage_approved', phase: 'planning', approval: approval(ts(at)) });
 
 /** A feature task of a type with a commitment point, Ready: plan published at 10, approved at 20. */
@@ -1651,7 +1655,7 @@ describe('the commitment point', () => {
   it('takes the task out of Ready when a new plan revision is published', () => {
     const next = applyEvent(
       readyFeature(),
-      { kind: 'stage_published', phase: 'planning', needsApproval: false },
+      { kind: 'stage_published', phase: 'planning', needsApproval: false, ready: READY },
       withCommitment,
       ts(30),
     );
@@ -1679,6 +1683,72 @@ describe('the commitment point', () => {
     expect(() => applyEvent(readyFeature(), { kind: 'phase_started', phase }, withCommitment, ts(50))).toThrow(
       /is Ready: pull it with "sdlc task pull 7"/,
     );
+  });
+
+  describe('a Ready task whose plan has no checked Ready block', () => {
+    const hint = '#7\'s plan has no checked Ready block: publish it again with "sdlc stage publish 7 planning --file <f> --needs-approval" and get the owner\'s approval';
+    /** Ready, but approved before the block existed: the planning stage stores none. */
+    const unchecked = (): TaskState => {
+      const state = readyFeature();
+      delete state.stages.planning!.ready;
+      return state;
+    };
+
+    it('says what the hint says', () => {
+      expect(noReadyBlockHint(7)).toBe(hint);
+      expect(noReadyBlockHint(41)).toContain('#41\'s plan has no checked Ready block');
+      expect(noReadyBlockHint(41)).toContain('"sdlc stage publish 41 planning --file <f> --needs-approval"');
+    });
+
+    it.each(['planning', 'implementation'] as const)('is told to publish the plan again, not to pull, when %s is started', phase => {
+      expect(() => applyEvent(unchecked(), { kind: 'phase_started', phase }, withCommitment, ts(50))).toThrow(hint);
+      expect(() => applyEvent(unchecked(), { kind: 'phase_started', phase }, withCommitment, ts(50))).toThrow(TransitionError);
+      try {
+        applyEvent(unchecked(), { kind: 'phase_started', phase }, withCommitment, ts(50));
+      } catch (error) {
+        expect((error as Error).message).not.toContain('sdlc task pull');
+      }
+    });
+
+    it('keeps the pull text when the plan has its block', () => {
+      expect(() => applyEvent(readyFeature(), { kind: 'phase_started', phase: 'implementation' }, withCommitment, ts(50))).toThrow(
+        '#7 is Ready: pull it with "sdlc task pull 7", or publish its plan again',
+      );
+    });
+  });
+
+  describe('lacksReadyBlock', () => {
+    const withBlock = readyFeature;
+    const withoutBlock = (): TaskState => {
+      const state = readyFeature();
+      delete state.stages.planning!.ready;
+      return state;
+    };
+
+    it('is true for a Ready task of a type with a commitment point whose planning stage stores no block', () => {
+      expect(lacksReadyBlock(withoutBlock(), withCommitment)).toBe(true);
+    });
+
+    it('is false when the planning stage stores a block', () => {
+      expect(lacksReadyBlock(withBlock(), withCommitment)).toBe(false);
+    });
+
+    it('is false for a type without a commitment point, and for a type that is not known', () => {
+      expect(lacksReadyBlock(withoutBlock(), feature)).toBe(false);
+      expect(lacksReadyBlock(withoutBlock(), undefined)).toBe(false);
+    });
+
+    it('is false for a task that is not Ready, whatever its plan stores', () => {
+      for (const status of ['backlog', 'in_progress', 'blocked', 'paused', 'in_review', 'awaiting_deployment', 'done'] as const) {
+        expect(lacksReadyBlock({ ...withoutBlock(), status }, withCommitment), status).toBe(false);
+      }
+    });
+
+    it('is true for a Ready task with no planning stage at all, when its type has a commitment point', () => {
+      const noStage: TaskState = { ...withoutBlock(), stages: {} };
+      expect(lacksReadyBlock(noStage, withCommitment)).toBe(true);
+      expect(lacksReadyBlock(noStage, feature)).toBe(false);
+    });
   });
 
   it('moves a Ready task into implementation when it is pulled', () => {
@@ -1720,12 +1790,12 @@ describe('the commitment point', () => {
     expect(() => applyEvent(pulled(), { kind: 'task_pulled' }, withCommitment, ts(60))).toThrow('#7 was pulled already');
   });
 
-  it('pulls a task that reached an approved plan before `flow` was configured', () => {
+  it('refuses to pull a task that reached an approved plan before `flow` was configured: its plan has no checked block', () => {
     const state = transitional();
     expect(state.status).toBe('in_progress');
-    const next = applyEvent(state, { kind: 'task_pulled' }, withCommitment, ts(50));
-    expect(next.phase).toBe('implementation');
-    expect(next.pulledAt).toBe(ts(50));
+    expect(() => applyEvent(state, { kind: 'task_pulled' }, withCommitment, ts(50))).toThrow(
+      "#7 has no checked Ready block in its plan: publish the plan again (sdlc stage publish 7 planning --file <f> --needs-approval) and get the owner's approval",
+    );
   });
 
   it('refuses implementation without a pull, for a plan that is not approved', () => {
@@ -1739,17 +1809,54 @@ describe('the commitment point', () => {
   });
 
   it('refuses implementation without a pull, for an approved plan: it waits for the pull', () => {
-    expect(() =>
-      applyEvent(transitional(), { kind: 'phase_started', phase: 'implementation' }, withCommitment, ts(50)),
-    ).toThrow(
+    const waiting = applyEvent(
+      drive(withCommitment, fresh('feature'), [{ kind: 'phase_started', phase: 'planning' }, 5], [publishPlan, 10], [approvePlan(20), 20]),
+      { kind: 'stage_published', phase: 'brainstorming', needsApproval: true },
+      withCommitment,
+      ts(30),
+    );
+    expect(waiting.stages.planning?.ready).toBeDefined();
+    expect(() => applyEvent(waiting, { kind: 'phase_started', phase: 'implementation' }, withCommitment, ts(50))).toThrow(
       '#7 has an approved plan and has not been pulled: a phase cannot be started before "sdlc task pull 7"; publish its plan again to change the plan',
     );
   });
 
-  it('refuses a review handoff without a pull', () => {
+  const publishAgainHint =
+    '#7\'s plan has no checked Ready block: publish it again with "sdlc stage publish 7 planning --file <f> --needs-approval" and get the owner\'s approval';
+
+  it('says to publish the plan again when a phase is started on an approved plan that has no checked block', () => {
+    const state = transitional();
+    expect(state.stages.planning?.ready).toBeUndefined();
+    expect(() => applyEvent(state, { kind: 'phase_started', phase: 'implementation' }, withCommitment, ts(50))).toThrow(
+      publishAgainHint,
+    );
+  });
+
+  it('refuses a review handoff without a pull, saying to publish a plan without a checked block again', () => {
     expect(() =>
       applyEvent(transitional(), { kind: 'review_handoff', pr: 11, scope: 'final', targets: ['web'] }, withCommitment, ts(50)),
-    ).toThrow(/has not been pulled/);
+    ).toThrow(publishAgainHint);
+  });
+
+  it('keeps the pull text of a review handoff for an approved plan with its block', () => {
+    const waiting = drive(
+      withCommitment,
+      fresh('feature'),
+      [{ kind: 'phase_started', phase: 'planning' }, 5],
+      [publishPlan, 10],
+      [approvePlan(20), 20],
+    );
+    expect(waiting.stages.planning?.ready).toBeDefined();
+    expect(() =>
+      applyEvent(waiting, { kind: 'review_handoff', pr: 11, scope: 'final', targets: ['web'] }, withCommitment, ts(50)),
+    ).toThrow('#7 has not been pulled: an approved plan makes it Ready, then run "sdlc task pull 7"');
+  });
+
+  it('keeps the pull text of a review handoff before the plan is approved', () => {
+    const brainstorming = drive(withCommitment, fresh('feature'), [{ kind: 'phase_started', phase: 'brainstorming' }, 5]);
+    expect(() =>
+      applyEvent(brainstorming, { kind: 'review_handoff', pr: 11, scope: 'final', targets: ['web'] }, withCommitment, ts(50)),
+    ).toThrow('#7 has not been pulled: an approved plan makes it Ready, then run "sdlc task pull 7"');
   });
 
   it('does not gate a task that is already past planning', () => {
@@ -1851,9 +1958,10 @@ describe('the commitment point', () => {
       );
     });
 
-    it('refuses to start a phase on an In progress task whose plan was approved before `flow` was turned on', () => {
+    it('refuses to start a phase on an In progress task whose plan was approved before `flow` was turned on, saying to publish it again', () => {
+      // Its plan has no checked block, so a pull would be refused: the plan is published again instead.
       expect(() => applyEvent(transitional(), { kind: 'phase_started', phase: 'planning' }, withCommitment, ts(50))).toThrow(
-        waitsText(7),
+        noReadyBlockHint(7),
       );
     });
 
@@ -2011,6 +2119,194 @@ describe('the commitment point', () => {
 
     it('is false for a phase the type does not list', () => {
       expect(beforeCommitment({ phase: 'debugging' }, feature)).toBe(false);
+    });
+  });
+});
+
+describe('the Ready block of a plan', () => {
+  const feature = typeDef('feature');
+  const withCommitment = committed('feature');
+
+  describe('carriesReady', () => {
+    it('is true for the planning phase of a type with a commitment point only', () => {
+      expect(carriesReady(withCommitment, 'planning')).toBe(true);
+      for (const phase of ['intake', 'brainstorming', 'implementation', 'review', 'delivery'] as const) {
+        expect(carriesReady(withCommitment, phase), phase).toBe(false);
+      }
+    });
+
+    it('is false for a type without a commitment point, which is every type without `flow`', () => {
+      expect(carriesReady(feature, 'planning')).toBe(false);
+      expect(carriesReady({ ...feature, commitment: false }, 'planning')).toBe(false);
+    });
+  });
+  const publish = (ready?: ReadyRecord, needsApproval = true): TaskEvent => ({
+    kind: 'stage_published',
+    phase: 'planning',
+    needsApproval,
+    ...(ready !== undefined && { ready }),
+  });
+  const other: ReadyRecord = { ...READY, touch: ['src/other.ts'], risk: 'high', size: 'M' };
+  /** A task whose plan was approved before this record existed: Ready, without a stored block. */
+  const readyWithoutBlock = (): TaskState => {
+    const state = readyFeature();
+    delete state.stages.planning!.ready;
+    return state;
+  };
+
+  describe('stage_published', () => {
+    it('refuses a plan of a type with a commitment point without its block', () => {
+      expect(() => applyEvent(fresh('feature'), publish(), withCommitment, ts(1))).toThrow(TransitionError);
+      expect(() => applyEvent(fresh('feature'), publish(), withCommitment, ts(1))).toThrow(/sdlc-ready/);
+    });
+
+    it('refuses it whether or not the plan needs approval', () => {
+      expect(() => applyEvent(fresh('feature'), publish(undefined, false), withCommitment, ts(1))).toThrow(/sdlc-ready/);
+    });
+
+    it('stores the block of the plan in its stage record', () => {
+      const next = applyEvent(fresh('feature'), publish(READY), withCommitment, ts(1));
+      expect(next.stages.planning).toEqual({ revision: 1, publishedAt: ts(1), ready: READY });
+    });
+
+    it('stores a copy: the event keeps no hold on the state', () => {
+      const ready = structuredClone(READY);
+      const next = applyEvent(fresh('feature'), publish(ready), withCommitment, ts(1));
+      expect(next.stages.planning?.ready).not.toBe(ready);
+      ready.touch.push('src/changed.ts');
+      expect(next.stages.planning?.ready).toEqual(READY);
+    });
+
+    it('replaces the block with the one of the next revision', () => {
+      const next = drive(withCommitment, fresh('feature'), [publish(READY), 1], [publish(other), 2]);
+      expect(next.stages.planning).toEqual({ revision: 2, publishedAt: ts(2), ready: other });
+    });
+
+    it('does not store a block for a type without a commitment point, even when one is given', () => {
+      const first = applyEvent(fresh('feature'), publish(READY), feature, ts(1));
+      expect(first.stages.planning).toEqual({ revision: 1, publishedAt: ts(1) });
+      expect('ready' in first.stages.planning!).toBe(false);
+    });
+
+    it('does not carry a block over to a revision published without `flow`', () => {
+      const stale = drive(withCommitment, fresh('feature'), [publish(READY), 1]);
+      const next = applyEvent(stale, publish(), feature, ts(2));
+      expect(next.stages.planning).toEqual({ revision: 2, publishedAt: ts(2) });
+      expect('ready' in next.stages.planning!).toBe(false);
+    });
+
+    it.each(['brainstorming', 'implementation'] as const)('does not store a block for %s, even when one is given', phase => {
+      const next = applyEvent(fresh('feature'), { kind: 'stage_published', phase, needsApproval: false, ready: READY }, withCommitment, ts(1));
+      expect('ready' in next.stages[phase]!).toBe(false);
+      expect(next.stages.planning).toBeUndefined();
+    });
+
+    it('needs no block for a phase other than planning', () => {
+      const next = applyEvent(
+        fresh('feature'),
+        { kind: 'stage_published', phase: 'brainstorming', needsApproval: true },
+        withCommitment,
+        ts(1),
+      );
+      expect(next.stages.brainstorming?.revision).toBe(1);
+    });
+
+    it('keeps the stored block when another phase is published', () => {
+      const next = applyEvent(
+        readyFeature(),
+        { kind: 'stage_published', phase: 'brainstorming', needsApproval: false },
+        withCommitment,
+        ts(30),
+      );
+      expect(next.stages.planning?.ready).toEqual(READY);
+      expect(next.status).toBe('ready');
+    });
+
+    it('stores a block for the planning phase of a custom type with a commitment point', () => {
+      const custom: TaskTypeDef = { ...typeDef('tooling'), id: 'custom', commitment: true };
+      const next = applyEvent(fresh('tooling'), publish(READY), custom, ts(1));
+      expect(next.stages.planning?.ready).toEqual(READY);
+    });
+
+    it('leaves the state alone when it refuses', () => {
+      const before = fresh('feature');
+      const frozen = deepFreeze(structuredClone(before));
+      expect(() => applyEvent(frozen, publish(), withCommitment, ts(1))).toThrow(/sdlc-ready/);
+      expect(frozen).toEqual(before);
+    });
+  });
+
+  describe('task_pulled', () => {
+    const message = (issue: number): string =>
+      `#${issue} has no checked Ready block in its plan: publish the plan again (sdlc stage publish ${issue} planning --file <f> --needs-approval) and get the owner's approval`;
+
+    it('refuses a Ready task whose plan has no stored block', () => {
+      expect(() => applyEvent(readyWithoutBlock(), { kind: 'task_pulled' }, withCommitment, ts(50))).toThrow(TransitionError);
+      expect(() => applyEvent(readyWithoutBlock(), { kind: 'task_pulled' }, withCommitment, ts(50))).toThrow(message(7));
+    });
+
+    it('names the issue of the task', () => {
+      const state = { ...readyWithoutBlock(), issue: 31 };
+      expect(() => applyEvent(state, { kind: 'task_pulled' }, withCommitment, ts(50))).toThrow(message(31));
+    });
+
+    it('pulls a task with a stored block as before', () => {
+      const next = applyEvent(readyFeature(), { kind: 'task_pulled', agent: 'claude/lead' }, withCommitment, ts(50));
+      expect(next.status).toBe('in_progress');
+      expect(next.phase).toBe('implementation');
+      expect(next.pulledAt).toBe(ts(50));
+      expect(next.stages.planning?.ready).toEqual(READY);
+    });
+
+    it('pulls a task after its plan is published again with a block and approved', () => {
+      const again = drive(
+        withCommitment,
+        readyWithoutBlock(),
+        [publish(READY), 30],
+        [approvePlan(40), 40],
+        [{ kind: 'task_pulled' }, 50],
+      );
+      expect(again.pulledAt).toBe(ts(50));
+    });
+
+    it('keeps the order of the other refusals: they come before the missing block', () => {
+      const waiting = drive(withCommitment, fresh('feature'), [{ kind: 'phase_started', phase: 'planning' }, 5], [publish(READY), 10]);
+      delete waiting.stages.planning!.ready;
+      expect(() => applyEvent(waiting, { kind: 'task_pulled' }, withCommitment, ts(50))).toThrow(/is not Ready: its plan needs/);
+
+      const paused: TaskState = { ...readyWithoutBlock(), status: 'paused' };
+      expect(() => applyEvent(paused, { kind: 'task_pulled' }, withCommitment, ts(50))).toThrow(/is Paused, not Ready/);
+
+      const pulled = { ...applyEvent(readyFeature(), { kind: 'task_pulled' }, withCommitment, ts(50)) };
+      delete pulled.stages.planning!.ready;
+      expect(() => applyEvent(pulled, { kind: 'task_pulled' }, withCommitment, ts(60))).toThrow('#7 was pulled already');
+
+      expect(() => applyEvent(readyWithoutBlock(), { kind: 'task_pulled' }, feature, ts(50))).toThrow(/has no commitment point/);
+    });
+  });
+
+  describe('reopened', () => {
+    it('drops the stored block, keeping the published revision', () => {
+      const done = applyEvent(
+        readyFeature(),
+        { kind: 'cancelled', reason: 'on hold', approval: approval(ts(30)) },
+        withCommitment,
+        ts(31),
+      );
+      expect(done.stages.planning?.ready).toEqual(READY);
+      const reopened = applyEvent(done, { kind: 'reopened' }, withCommitment, ts(40));
+      expect(reopened.stages.planning).toEqual({ revision: 1, publishedAt: ts(10) });
+      expect('ready' in reopened.stages.planning!).toBe(false);
+    });
+
+    it('reopens a task that has no plan stage', () => {
+      const done = applyEvent(
+        fresh('feature'),
+        { kind: 'cancelled', reason: 'on hold', approval: approval(ts(1)) },
+        withCommitment,
+        ts(2),
+      );
+      expect(applyEvent(done, { kind: 'reopened' }, withCommitment, ts(3)).stages).toEqual({});
     });
   });
 });

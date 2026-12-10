@@ -43,9 +43,13 @@ export interface TaskTypeDef {
   commitment?: boolean;
 }
 
-/** Work-in-progress limits; a missing key is no limit. */
+/**
+ * The `flow` section: work-in-progress limits (a missing key is no limit) and the Ready block rules.
+ * `ready.maxTouch` is the most entries a plan's touch list may have; it is always set.
+ */
 export interface FlowConfig {
   wip: { inProgress?: number; inReview?: number; awaitingDeployment?: number };
+  ready: { maxTouch: number };
 }
 
 /** How far a test run goes: unit tests, then integration tests, then end-to-end tests. */
@@ -111,10 +115,22 @@ export interface PrRecord {
   mergeSha?: string;
 }
 
+/** The checked `sdlc-ready` block of a plan: what the task commits to. `L` never reaches it; such a plan is split first. */
+export interface ReadyRecord {
+  acceptance: string[];
+  touch: string[];
+  tests: GateLevel[];
+  targets: string[];
+  risk: 'low' | 'medium' | 'high';
+  size: 'S' | 'M';
+}
+
 export interface StageRecord {
   revision: number;
   publishedAt?: string;
   approval?: Approval;
+  /** The checked Ready block of this revision; set only for the `planning` phase of a type with a commitment point. */
+  ready?: ReadyRecord;
 }
 
 /** A `task set-type` change that weakened how the task ends, with the approval that allowed it. */
@@ -198,7 +214,13 @@ export interface TaskState {
 
 export type TaskEvent =
   | { kind: 'phase_started'; phase: Phase }
-  | { kind: 'stage_published'; phase: Phase; needsApproval: boolean }
+  | {
+      kind: 'stage_published';
+      phase: Phase;
+      needsApproval: boolean;
+      /** The checked Ready block of the plan: required for `planning` of a type with a commitment point, ignored otherwise. */
+      ready?: ReadyRecord;
+    }
   | { kind: 'stage_approved'; phase: Phase; approval: Approval }
   | { kind: 'evidence_added'; evidenceKind: EvidenceKind; ref: string }
   | { kind: 'review_handoff'; pr: number; scope: 'partial' | 'final'; targets: string[] }
