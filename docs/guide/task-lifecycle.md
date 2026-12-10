@@ -171,6 +171,8 @@ You deploy, or confirm the deploy in the current turn. Then the deployment is re
 
 With `deploy.via: actions`, a successful deployment of your own workflow is picked up by the reconcile workflow instead.
 
+With `deploy.via: release`, the task waits for a published GitHub Release that contains its merge. With a `release` block, the tasks that wait on such a target are shipped together in one release PR that you merge: see [Releases](releases.md).
+
 ![The issue timeline: the card moved to In review, then Awaiting deployment, then the Delivered report; the issue is Done](../images/task-lifecycle-07-delivered-issue.png)
 
 Finally `worktree finish 3`, run from the main checkout, removes the task's worktree and branch. It never forces anything. It refuses while there are uncommitted changes, an ignored `.env` file, a task that is neither Awaiting deployment nor Done and has no merged PR (after a reopen, no final PR has merged since), or when you run it from inside the worktree. A cancelled or accepted task finishes too; when `git branch -d` keeps the branch because it has commits that are not merged, `finish` says how many and why.
@@ -195,7 +197,7 @@ sdlc group remove 40 52
 
 ### The rule: every member but one stays inert
 
-Tasks merge to your default branch as soon as their own checks pass. A member that merges before its group is complete must therefore not change what your users see. So every member but the one that wires the group in leaves its code **inert** when it merges: not wired in, or behind a switch that is off. The member that wires it in, the one that turns the group on, does not. Nothing yet stops a member that is not inert from being released before its group is complete: the keys record the promise, and you check it when you read the plan and the PR.
+Tasks merge to your default branch as soon as their own checks pass. A member that merges before its group is complete must therefore not change what your users see. So every member but the one that wires the group in leaves its code **inert** when it merges: not wired in, or behind a switch that is off. The member that wires it in, the one that turns the group on, does not. The keys record the promise, and you check it when you read the plan and the PR. With a `release` block, `sdlc release plan` checks it again before a release: a merged member of an unfinished group that does not say `inert: true` holds the release (see [Releases](releases.md#sdlc-release-plan)). Without one, nothing stops a member that is not inert from being released before its group is complete.
 
 The agent says so in each member's Ready block, with two keys:
 
@@ -276,4 +278,4 @@ Put the command on the first line of a plain comment, not in a review. A command
 - `sdlc task checkpoint <issue> --status blocked --waiting-on external` marks a task blocked.
 - A task split across several PRs uses `Scope: partial` on all but the last.
 
-Next: [The board](board.md)
+Next: [Releases](releases.md)

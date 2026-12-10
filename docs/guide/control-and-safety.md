@@ -10,6 +10,7 @@ This page covers who decides what. It explains how the kit keeps the agent on th
 | Accepting a result (`analysis`, `spike`, `artifact`) | The task waits for your acceptance: in words in the session, `/accept`, or an `/accept` comment. |
 | Merging | `merge_policy: owner_only` (the default) tells the agent never to merge. Hooks block `gh pr merge --admin` and merges through `gh api`. Branch protection set by `init` requires a pull request (no required reviews; administrators exempt). |
 | Deploying | The instructions forbid deploying without your explicit confirmation in the current turn. |
+| Releasing | With a `release` block, a release is the merge of the release PR that `sdlc release candidate` prepares, and only you merge it. The instructions and the `deployment-manager` role forbid merging it and pushing or moving a tag, and an agent records nothing for a release by hand (see [Releases](releases.md)). |
 | Running a script against production data | A `production-data` task needs backup and dry-run evidence before review. You run the script and confirm with `/ran`. |
 | Changing the kit's settings | `sdlc config set` refuses an agent login, and the hooks block an agent that tries. |
 
@@ -102,6 +103,7 @@ The generated instructions tell the agent to delegate to these roles, rendered a
 | security-reviewer | standard | changes touching auth, input, secrets, permissions, dependencies |
 | diagnostician | deep | root cause of a bug; never edits |
 | release-manager | standard | delivery readiness and deploy checklist; never decides to deploy |
+| deployment-manager | deep | only with a `release` block: plans batched releases and opens the release PR; never merges it, tags or deploys; never edits |
 | docs-writer | standard | documentation |
 | scout | fast | quick read-only lookups |
 

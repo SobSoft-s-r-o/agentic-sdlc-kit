@@ -87,6 +87,11 @@ Use the Superpowers skills in this order: `brainstorming` (design, before any co
 {{/each}}
 {{/if}}
 
+{{#if release}}
+### Releases
+Tasks that wait on a release target ship together in one release PR that the kit prepares. `sdlc release plan` shows what a release would hold, its version and what holds it. When the owner wants a release, `sdlc release candidate` builds the branch `release/v<version>`, runs the release gate and opens the PR (`--release-version <x.y.z>` sets the version when the bump of the task types is not the one wanted). Only the owner merges the release PR. Never merge it and never push or move a tag: the tag and the release follow from the merge, and `sdlc reconcile` closes every member task and the milestone, so record nothing for a release by hand. The role `deployment-manager` runs both commands; the skill `sdlc-delivery` has the steps.
+
+{{/if}}
 {{#if productionData}}
 ### Production data
 A script that changes production data is a `production-data` task. Before review record `sdlc evidence add <issue> --kind backup --ref <link>` (a verified backup) and the same with `--kind dry_run` (the dry-run result, summarised). The PR names the script and how to run it. After the merge the owner runs it, never you, and confirms with `/ran`.

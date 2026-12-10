@@ -42,6 +42,7 @@ Coding agents are fast. They are also easy to lose track of:
 - **Worktree**: a separate checkout of the repository for one task, on its own branch `task/<issue>-<slug>`, so tasks never mix.
 - **Gap**: a rule the agent broke, recorded on the task by the hooks.
 - **Feature group**: an issue that holds several tasks which only make sense together. Its member tasks are its sub-issues (needs a `flow` block).
+- **Release PR**: the pull request that `sdlc release candidate` prepares for the tasks that wait on a release target. Merging it is your one confirmation of a release (needs a `release` block).
 - **Reconcile**: the command that applies merges, owner comments and deployments to the task and the board.
 
 ## Who it is for
@@ -58,6 +59,7 @@ It needs a GitHub repository, a GitHub Projects (v2) board, Node.js 20 or newer,
 | [How it works](how-it-works.md) | The parts: CLI, config, state comment, board, git hooks, harness hooks, reconcile, offline queue |
 | [Installation](installation.md) | Installing by asking your agent, what it asks you, what changes in your repository and on GitHub |
 | [Task lifecycle](task-lifecycle.md) | One real task from request to deployment, with every command and screenshot |
+| [Releases](releases.md) | Batched releases: `sdlc release plan` and `candidate`, the release PR, the tag after your merge |
 | [The board](board.md) | Fields, views, and how each command moves a card |
 | [Control and safety](control-and-safety.md) | What only you can do, `observe` and `enforce`, what the hooks block, secrets, roles |
 | [Configuration](configuration.md) | `sdlc.config.yaml`, key by key |

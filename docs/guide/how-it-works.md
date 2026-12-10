@@ -80,7 +80,7 @@ The hooks **fail open**: an error of their own lets the action through, with `sd
 
 ## Reconcile
 
-`sdlc reconcile` brings the state, the board and the issues in line with what happened on GitHub. That covers merged PRs, owner comments (`/approve` and the rest), and successful deployments. It also keeps the `sdlc:backlog` label of an issue in line with its task and, with a `flow` block, closes a feature group whose members are all done or cancelled, at least one done (and reopens one that has a member that is not). It is idempotent: a second run reports `0 action(s)`.
+`sdlc reconcile` brings the state, the board and the issues in line with what happened on GitHub. That covers merged PRs, owner comments (`/approve` and the rest), and successful deployments. It also keeps the `sdlc:backlog` label of an issue in line with its task and, with a `flow` block, closes a feature group whose members are all done or cancelled, at least one done (and reopens one that has a member that is not). With a `release` block it also closes a release milestone `v<x.y.z>` once all its issues are closed (see [Releases](releases.md)). It is idempotent: a second run reports `0 action(s)`.
 
 It runs from three places:
 

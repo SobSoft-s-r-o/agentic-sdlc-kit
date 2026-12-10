@@ -63,6 +63,9 @@ const QUALITY = '\nquality:\n  scopes:\n    - name: core\n      paths: ["src/**"
 /** A `flow` block: the text that turns on the backlog, Ready and the pull for `full()` and `minimal()`. */
 const FLOW = '\nflow:\n  wip:\n    in_progress: 3\n';
 
+/** A `release` block: the text that turns on the release section and the `deployment-manager` role for `full()` and `minimal()`. */
+const RELEASE = '\nrelease:\n  setup: ["npm ci"]\n';
+
 const HARNESSES: Harness[] = ['claude', 'codex', 'gemini', 'agents-md'];
 const SKILLS = ['sdlc-task-tracking', 'sdlc-delivery', 'sdlc-orientation'] as const;
 const OWNER_COMMANDS = ['approve', 'accept', 'ran', 'cancel'] as const;
@@ -244,6 +247,18 @@ describe('renderData', () => {
     expect(renderData(full()).gateCommand).toBe(false);
     // An empty block opts in too: the handoff check needs the block, not scopes.
     expect(renderData(full('quality: {}\n')).gateCommand).toBe(true);
+  });
+
+  it('sets release from the release block, and adds the deployment manager to the roles only with it', () => {
+    expect(renderData(full(RELEASE)).release).toBe(true);
+    expect(renderData(full()).release).toBe(false);
+    expect(renderData(minimal('release: {}\n')).release).toBe(true);
+    expect(renderData(full()).roles).toHaveLength(11);
+    expect(renderData(full(RELEASE)).roles).toHaveLength(12);
+    expect(renderData(full(RELEASE)).roles.map(r => r.role)).toContain('deployment-manager');
+    expect(renderData(full()).roles.map(r => r.role)).not.toContain('deployment-manager');
+    // A list passed in is used as it is, whatever the config says.
+    expect(renderData(full(RELEASE), ROLES).roles).toHaveLength(11);
   });
 
   it('sets flow from the flow block', () => {
@@ -913,6 +928,106 @@ describe('the flow block', () => {
   });
 });
 
+describe('the release block', () => {
+  const skill = (name: (typeof SKILLS)[number], cfg: Config, harness: Harness = 'claude'): string =>
+    files(changesFor(cfg, harness)).find(c => c.path.endsWith(`${name}/SKILL.md`))!.content;
+
+  /** The text a config with a release block has and one without never has. */
+  const RELEASE_TEXT = /sdlc release|deployment-manager|release PR|### Releases|## Releases/;
+
+  it.each(HARNESSES)('%s: the block has a short Releases section between the deploy authority and the worktrees', harness => {
+    const text = blockText(full(RELEASE), harness);
+    const start = text.indexOf('### Releases\n');
+    expect(start).toBeGreaterThan(text.indexOf('### Merge and deploy authority'));
+    expect(start).toBeLessThan(text.indexOf('### Worktrees'));
+    // Production data stays where it was: after the releases, before the worktrees.
+    expect(text.indexOf('### Production data')).toBeGreaterThan(start);
+    const section = text.slice(start, text.indexOf('### Production data'));
+    expect(section).toContain('`sdlc release plan`');
+    expect(section).toContain('`sdlc release candidate`');
+    expect(section).toContain('`--release-version <x.y.z>`');
+    expect(section).toContain('Only the owner merges the release PR.');
+    expect(section).toContain('Never merge it and never push or move a tag');
+    expect(section).toContain('`sdlc reconcile` closes every member task and the milestone, so record nothing for a release by hand');
+    expect(section).toContain('The role `deployment-manager` runs both commands');
+    // Short: it is a paragraph, not a manual.
+    expect(section.trim().split('\n')).toHaveLength(2);
+    expect(section.length).toBeLessThan(1100);
+  });
+
+  it.each(HARNESSES)('%s: the block lists the deployment manager as a deep role', harness => {
+    const text = blockText(full(RELEASE), harness);
+    expect(text).toMatch(/^- `deployment-manager` \(deep\): /m);
+    expect(text).toMatch(/^- `release-manager` \(standard\): /m);
+    expect(text.split('\n').length).toBeLessThan(150);
+  });
+
+  it.each(HARNESSES)('%s: sdlc-delivery has the steps of a release, between deploying and the owner-ending types', harness => {
+    const text = skill('sdlc-delivery', full(RELEASE), harness);
+    const start = text.indexOf('\n## Releases\n');
+    expect(start).toBeGreaterThan(text.indexOf('## 3. Deploy'));
+    expect(start).toBeLessThan(text.indexOf('## 4. Types that end on the owner'));
+    const section = text.slice(start, text.indexOf('## 4. Types that end on the owner'));
+    expect(section).toContain('`sdlc release plan`');
+    expect(section).toContain('`sdlc release candidate`');
+    expect(section).toContain('`--release-version <x.y.z>`');
+    expect(section).toContain('exit code 1 means it is held');
+    expect(section).toContain('`release/v<version>` in the worktree `.worktrees/release`');
+    expect(section).toContain('pushes without force');
+    expect(section).toContain('name the member task whose change broke it and propose a bugfix task or a revert; never fix it in the release branch');
+    expect(section).toContain('When `main` moved after the candidate was built, run it again before the merge.');
+    expect(section).toContain('Only the owner merges the release PR. Never merge it, never push or move a tag, never start a release workflow.');
+    expect(section).toContain('record nothing for the release by hand');
+    expect(section).toContain('`Release:`, `Base:` and `Includes`, never `Related to`');
+  });
+
+  it('keeps the numbered sections of sdlc-delivery as they are', () => {
+    const headings = (text: string) => text.split('\n').filter(line => /^## \d+\. /.test(line));
+    expect(headings(skill('sdlc-delivery', full(RELEASE)))).toEqual(headings(skill('sdlc-delivery', full())));
+  });
+
+  it('names the default branch of the repository, not main', () => {
+    const cfg = loadConfigFromString(`${FULL.replace('default_branch: main', 'default_branch: trunk')}${RELEASE}`);
+    expect(skill('sdlc-delivery', cfg)).toContain('When `trunk` moved after the candidate was built');
+  });
+
+  it('says nothing of releases, the release PR or the deployment manager without a release block', () => {
+    for (const cfg of [full(), minimal(), full(QUALITY), full(FLOW)]) {
+      expect(blockText(cfg)).not.toMatch(RELEASE_TEXT);
+      for (const name of SKILLS) expect(skill(name, cfg), name).not.toMatch(RELEASE_TEXT);
+    }
+  });
+
+  it('changes only the block and sdlc-delivery among the instruction files', () => {
+    expect(skill('sdlc-task-tracking', full(RELEASE))).toBe(skill('sdlc-task-tracking', full()));
+    expect(skill('sdlc-orientation', full(RELEASE))).toBe(skill('sdlc-orientation', full()));
+    expect(skill('sdlc-delivery', full(RELEASE))).not.toBe(skill('sdlc-delivery', full()));
+    expect(blockText(full(RELEASE))).not.toBe(blockText(full()));
+  });
+
+  it('is independent of the flow block: each adds its own text and neither needs the other', () => {
+    const both = blockText(full(`${FLOW}${RELEASE}`));
+    expect(both).toContain('### Releases\n');
+    expect(both).toContain('A change that only makes sense to users once several tasks are in');
+    expect(blockText(full(RELEASE))).not.toContain('A change that only makes sense to users once several tasks are in');
+    expect(blockText(full(FLOW))).not.toContain('### Releases');
+  });
+
+  it.each(HARNESSES)('%s: the commands of a release block are real commands with real options', harness => {
+    const cfg = full(RELEASE);
+    const program = buildProgram();
+    const release = program.commands.find(c => c.name() === 'release')!;
+    expect(release.commands.map(c => c.name()).sort()).toEqual(['candidate', 'plan']);
+    for (const command of release.commands) expect(command.options.map(o => o.long)).toContain('--release-version');
+    const found = changesFor(cfg, harness).flatMap(change => (change as { content: string }).content.match(/`sdlc release [a-z]+/g) ?? []);
+    expect(new Set(found)).toEqual(new Set(['`sdlc release plan', '`sdlc release candidate']));
+  });
+
+  it.each(HARNESSES)('%s: with a release block (golden)', harness => {
+    expectGolden(`instructions/release/${harness}`, changesFor(full(RELEASE), harness));
+  });
+});
+
 describe('the Secrets section', () => {
   it.each(HARNESSES)('%s: is present, names the keystore and forbids --no-verify', harness => {
     for (const cfg of [full(), minimal()]) {
@@ -1165,8 +1280,8 @@ describe('the commands the text shows exist', () => {
   it.each(HARNESSES)('%s: block and skills only use real commands and options', harness => {
     const problems: string[] = [];
     let checked = 0;
-    // The text of a config without `flow`, and the longer text of one with it.
-    for (const cfg of [full(), full(FLOW)]) {
+    // The text of a config without `flow`, and the longer text of one with it, and one with a `release` block.
+    for (const cfg of [full(), full(FLOW), full(RELEASE)]) {
       const data = { ...renderData(cfg), roles: ROLES.slice(0, 1) };
       for (const change of changesFor(cfg, harness, data)) {
         for (const span of spans((change as { content: string }).content)) {

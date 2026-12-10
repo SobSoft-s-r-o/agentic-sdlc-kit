@@ -54,6 +54,18 @@ npx --no-install sdlc group add <group> <issue>
 
 A group stays open until every member is done or cancelled and at least one is done. `sdlc reconcile` reopens a closed group that has a member that is not done, and posts a comment that names it. Finish or cancel the member, or take it out of the group with `sdlc group remove <group> <issue>`. Then `reconcile` closes the group itself.
 
+### `sdlc release plan` exits 1
+
+The release is held. A feature group that is not finished has a merged member that does not say `inert: true` in its stored Ready record, so its code could reach users before the group is complete. The output names the group and the members. The member that wires the group in (`inert: false`) holds the release until every other member is merged or cancelled, so finish the group, then run the plan again. Nothing was written while it was held.
+
+### The release PR was merged and no tag appeared
+
+The tag job refuses a PR it cannot trust, and comments on the PR why. The usual cause is a stale candidate: the default branch moved after `sdlc release candidate` built the PR, so the first parent of the merge commit is not the `Base:` commit of the PR body. Nothing is tagged. Run `sdlc release candidate` again, which builds a new candidate on the current default branch, and merge that. Other causes the comment names: the version file at the merge commit does not say the version of the branch, or a branch named like the tag exists. A rebase merge of a release PR with several commits always fails the first-parent rule: use a merge commit or a squash.
+
+### `sdlc release candidate` says `.worktrees/release` is left from an earlier run
+
+A failed run could not remove its worktree. Remove it with `git worktree remove .worktrees/release` (the command names it), then run the candidate again. A local branch `release/v<version>` that has commits `origin` lacks is refused too: push it or delete it yourself.
+
 ### `reconcile` says "state of #N changed since it was read"
 
 Two reconciles ran at once, for example yours and the one the `post-merge` hook started in the background after a pull. The state is protected against concurrent writes, so one of them gives up. Run `sdlc reconcile` again: it is idempotent and reports `0 action(s)` once everything is applied.

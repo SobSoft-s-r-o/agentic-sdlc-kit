@@ -167,6 +167,28 @@ A task that was already past `planning` when you turned `flow` on is not held up
 
 **What a backlog costs.** `sdlc reconcile` reads every open task, Backlog tasks included, at about three calls per task. A long backlog makes it slower. It runs in the background, from the `post-merge` hook and the workflow, so you see it only as a longer run. `reconcile` also keeps the `sdlc:backlog` label of an issue in line with the task: it adds it to a task in Backlog and removes it from any other (the action is `task_label`). The prompt hook leaves issues with that label out when it looks for decisions that wait for you, so a long backlog does not slow your prompts.
 
+### `release`
+
+Optional. It turns on [batched releases](releases.md): `sdlc release plan` and `sdlc release candidate`, which ship the tasks that wait on a `deploy.via: release` target in one release PR that you merge, and the `deployment-manager` role. Without the block both commands are refused (`release needs a release block in sdlc.config.yaml`), no role is added, and nothing the kit renders changes.
+
+```yaml
+release:
+  version_file: package.json
+  changelog: CHANGELOG.md
+  setup: ["npm ci"]
+```
+
+- `release` turns the feature on. `release: {}` turns it on with the defaults below.
+- `version_file` (default `package.json`): the file that holds the version. For `package.json` it is the `version` field; any other file must hold only the version, `x.y.z`. A release version is three whole numbers: a prerelease suffix is not one.
+- `changelog` (default `CHANGELOG.md`): the changelog in the Keep a Changelog form. It must have a `## [Unreleased]` section, which the candidate moves under the new version.
+- `setup` (default empty): shell commands run one after the other in the release worktree `.worktrees/release` before the release gate, for example `npm ci`, since a fresh worktree has no installed dependencies. A command that fails makes the gate failed. They run only with a `quality` block: without one there is no release gate and the setup is skipped.
+- Both paths must stay inside the repository: an absolute path, or one with a `..` segment, is refused before a file is read. A bare `release:` with nothing after it is a config error (write `release: {}`), and so is any other key.
+- The workflow that tags the merged release PR is not configured here. This repository has one, and [Releases](releases.md#after-the-merge-the-tag-and-the-release) gives the checks for yours.
+
+**Turning it on.** Every `sdlc` that reads the repository must be the release that adds `release` or newer: the dev dependency, any global install, and the `kit_ref` that the reconcile workflow runs. An older kit refuses a config with a key it does not know, and then every `sdlc` command and hook fails. So move `kit_ref` and the dev dependency first, and add the block after that. Then run `sdlc config validate` and `sdlc upgrade`, so the instructions and the delivery skill tell agents about releases and the `deployment-manager` role is installed. Commit the result through a task PR. The group check of a release needs a `flow` block, and works only for tasks whose plan has a stored Ready block.
+
+**Turning it off.** Remove the block, then run `sdlc upgrade`: the release text leaves the instructions and the skill, and the role file is removed. Release PRs, branches and milestones that exist stay on GitHub.
+
 ### Task types
 
 `task_types.enabled` turns built-in types on: `feature`, `bugfix`, `tooling`, `analysis`, `production-data`, `artifact` and `spike` (routes in [Task lifecycle](task-lifecycle.md#routes-of-the-built-in-types)). Keep `tooling`, because the install is a tooling task. `feature` and `bugfix` need at least one target.
@@ -231,6 +253,9 @@ A package or app that reaches users through a release gets a target with `deploy
 | types, targets, roles, models, stack, harnesses | `sdlc config validate`, then `sdlc upgrade` |
 | `flow` turned on | move `kit_ref` and the dev dependency to the release that adds `flow`, add the block, `sdlc config validate`, `sdlc upgrade`, then `sdlc board ensure` |
 | `flow` turned off | `sdlc config validate`, then `sdlc upgrade` |
+| `release` turned on | move `kit_ref` and the dev dependency to the release that adds `release`, add the block, `sdlc config validate`, then `sdlc upgrade` |
+| `release` turned off | `sdlc config validate`, then `sdlc upgrade` |
+| `release.version_file`, `changelog` or `setup` changed | `sdlc config validate`. Nothing is generated from them |
 | a `flow` limit or `flow.ready.max_touch` changed | `sdlc config validate`. Nothing is generated from a limit |
 | board fields, options, views or labels missing (for example after enabling a task type) | `sdlc board ensure` |
 | labels, branch protection | `sdlc init` (idempotent) |

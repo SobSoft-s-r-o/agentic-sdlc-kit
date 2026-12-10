@@ -29,6 +29,15 @@ A feature group is an issue labelled `sdlc:group` whose sub-issues are its membe
 | `group add <group> <issue>` | Make a task a member (a sub-issue) of the group. Refuses an issue that is not a feature group, a closed group, an issue that is not a tracked task, a task that is done or cancelled, a task that already belongs to another group (the error names it), and a task whose parent is in another repository (`#<issue> already has a parent in another repository`). A task that is already a member stays one |
 | `group remove <group> <issue>` | Take a task out of the group, open or closed. Refuses an issue that is not a feature group, and does nothing when the task is not a member |
 
+## Releases
+
+Batched releases (see [Releases](releases.md)): the tasks that wait on a `deploy.via: release` target ship together in one release PR that the owner merges. Both commands need a `release` block and are refused without one (`release needs a release block in sdlc.config.yaml`). Neither is queued for `sdlc sync`. The flag is `--release-version`, not `--version`, which belongs to the program.
+
+| Command | What it does |
+|---|---|
+| `release plan [--release-version <x.y.z>] [--json]` | Show what the next release ships, after a `git fetch origin`: the members (tasks Awaiting deployment that wait on a release target), the version and why (the highest bump of the member types, a `feature` minor and any other type a patch; `--release-version` sets it, must be greater than the current version, and is the only way to a major one), the targets each member waits on, and with a `flow` block each feature group with a member as `complete`, `inert` or `holding` (a merged member that is not `inert: true` holds the release and is named). A plan that is not held creates or renames the milestone `v<version>` and puts the members and the complete groups in it; that is all it writes. The version is read from `origin/<default branch>`. Exits 1 when the release is held, 0 when it is ready or nothing awaits a release target |
+| `release candidate [--release-version <x.y.z>] [--json]` | Run the plan and refuse while it is held or empty. Then, in the linked worktree `.worktrees/release` (never your checkout): build `release/v<version>` from `origin/<default branch>` (or merge `origin/<default branch>` into the branch that is already on `origin`), make one commit `release: v<version>` with the new version and the rebuilt changelog, run the `release.setup` commands and the release gate (`<previous v* tag>..HEAD`; none without a `quality` block), push without force, and open or update the PR `Release v<version>`. The body has the lines `Release:`, `Base:` and `Includes`, never `Related to`. A changed version closes the open PR of the earlier one with a comment and keeps its branch. A failed gate still opens the PR and exits 1. Refuses a leftover `.worktrees/release` and a local release branch with commits `origin` lacks |
+
 ## Phases, evidence, review
 
 | Command | What it does |
