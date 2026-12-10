@@ -169,9 +169,29 @@ describe('releaseCandidate refuses', () => {
     h.git.worktrees = [WT];
 
     await expect(h.candidate()).rejects.toThrow(
-      '.worktrees/release is left from an earlier run: remove it with git worktree remove .worktrees/release',
+      '.worktrees/release is left from an earlier run: check it with git -C .worktrees/release status, ' +
+        'then remove it with git worktree remove .worktrees/release; if git refuses because of leftover files, ' +
+        "removing it with --force is the owner's decision. Then run sdlc release candidate again",
     );
     expect(h.git.lines()).toEqual(['ls-remote --tags origin refs/tags/v0.5.2 refs/tags/v0.5.2^{}', 'worktree list --porcelain']);
+  });
+
+  it('when .worktrees/release exists but git does not list it as a worktree, with its own message', async () => {
+    const h = setup();
+    members(h);
+    h.git.add = { code: 128, stderr: "fatal: '.worktrees/release' already exists\n" };
+
+    const error = await h.candidate().then(
+      () => undefined,
+      (caught: unknown) => caught as Error,
+    );
+
+    expect(error?.message).toBe(
+      ".worktrees/release exists but git does not list it as a worktree (fatal: '.worktrees/release' already exists): " +
+        'look at what is in it, then move or delete the directory yourself, and run sdlc release candidate again',
+    );
+    expect(h.git.lines('main').filter(line => line.startsWith('worktree remove'))).toEqual([]);
+    expect(h.tracker.prs).toEqual([]);
   });
 
   it('when origin/main holds another version than the plan read, before a worktree is added', async () => {
@@ -652,8 +672,25 @@ describe('releaseCandidate when git fails', () => {
     h.git.removeCode = 128;
 
     await expect(h.candidate()).rejects.toThrow(
-      /push.*failed.*\.worktrees\/release is left behind: remove it with git worktree remove \.worktrees\/release/,
+      /push.*failed.*; \.worktrees\/release is left behind: check it with git -C \.worktrees\/release status, then remove it with git worktree remove \.worktrees\/release; if git refuses because of leftover files, removing it with --force is the owner's decision$/,
     );
+    expect(h.git.lines().some(line => line.split(' ').includes('--force'))).toBe(false);
+  });
+
+  it('warns with the same advice when the worktree cannot be removed after a successful run', async () => {
+    const h = setup();
+    members(h);
+    h.git.removeCode = 128;
+    const warnings: string[] = [];
+    h.ctx.err = text => warnings.push(text);
+
+    await h.candidate();
+
+    expect(warnings).toEqual([
+      "warning: .worktrees/release could not be removed (fatal: '.worktrees/release' contains modified or untracked files): " +
+        'check it with git -C .worktrees/release status, then remove it with git worktree remove .worktrees/release; ' +
+        "if git refuses because of leftover files, removing it with --force is the owner's decision",
+    ]);
   });
 
   it('a failed fetch throws before a worktree is added', async () => {

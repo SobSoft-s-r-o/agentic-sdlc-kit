@@ -142,9 +142,20 @@ async function foreignCommits(git: GitRunner, range: string, version: string, re
 /** The git path of a config path: `./a` and `a` are one file. */
 const gitPath = (path: string): string => path.replace(/^(?:\.\/)+/, '');
 
-const STALE_WORKTREE =
-  `${RELEASE_WORKTREE} is left from an earlier run: remove it with git worktree remove ${RELEASE_WORKTREE}, ` +
-  'then run sdlc release candidate again';
+/**
+ * How the owner removes a left release worktree. Setup or the gate can leave untracked files in it, and then
+ * `git worktree remove` refuses: forcing it is the owner's call, never this command's.
+ */
+const REMOVE_WORKTREE =
+  `check it with git -C ${RELEASE_WORKTREE} status, then remove it with git worktree remove ${RELEASE_WORKTREE}; ` +
+  "if git refuses because of leftover files, removing it with --force is the owner's decision";
+
+const STALE_WORKTREE = `${RELEASE_WORKTREE} is left from an earlier run: ${REMOVE_WORKTREE}. Then run sdlc release candidate again`;
+
+/** `.worktrees/release` is there, but as a plain directory: git cannot remove it, the owner looks at it. */
+const UNLISTED_WORKTREE = (why: string): string =>
+  `${RELEASE_WORKTREE} exists but git does not list it as a worktree (${why}): ` +
+  'look at what is in it, then move or delete the directory yourself, and run sdlc release candidate again';
 
 /** The worktree paths of `git worktree list --porcelain`. */
 const worktreePaths = (listing: string): string[] =>
@@ -275,7 +286,9 @@ export async function releaseCandidate(
 
   const added = await ctx.git(['worktree', 'add', '--detach', RELEASE_WORKTREE, base]);
   if (added.code !== 0) {
-    throw new Error(`git worktree add ${RELEASE_WORKTREE} failed: ${complaint(added)}; ${STALE_WORKTREE}`);
+    // `git worktree list` did not name it above, so a path that already exists is no worktree of this repository.
+    if (/already exists/i.test(added.stderr)) throw new Error(UNLISTED_WORKTREE(complaint(added)));
+    throw new Error(`git worktree add ${RELEASE_WORKTREE} failed: ${complaint(added)}`);
   }
   const inWorktree = ctx.inDir(worktree);
   const wt = inWorktree.git;
@@ -333,16 +346,11 @@ export async function releaseCandidate(
   } catch (error) {
     const removed = await ctx.git(['worktree', 'remove', RELEASE_WORKTREE]);
     if (removed.code === 0) throw error;
-    throw new Error(
-      `${reasonOf(error)}; ${RELEASE_WORKTREE} is left behind: remove it with git worktree remove ${RELEASE_WORKTREE}`,
-      { cause: error },
-    );
+    throw new Error(`${reasonOf(error)}; ${RELEASE_WORKTREE} is left behind: ${REMOVE_WORKTREE}`, { cause: error });
   }
   const removed = await ctx.git(['worktree', 'remove', RELEASE_WORKTREE]);
   if (removed.code !== 0) {
-    ctx.err?.(
-      `warning: ${RELEASE_WORKTREE} could not be removed (${complaint(removed)}): remove it with git worktree remove ${RELEASE_WORKTREE}`,
-    );
+    ctx.err?.(`warning: ${RELEASE_WORKTREE} could not be removed (${complaint(removed)}): ${REMOVE_WORKTREE}`);
   }
 
   const notes = [`Version ${plan.current} -> ${version}: ${plan.reason}.`];

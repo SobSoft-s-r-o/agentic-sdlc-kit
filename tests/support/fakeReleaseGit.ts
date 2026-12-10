@@ -55,6 +55,8 @@ export class FakeReleaseGit {
   merge: { code: number; unmerged: string[]; stderr?: string } = { code: 0, unmerged: [] };
   /** `git diff --cached --quiet` finds staged changes. */
   staged = true;
+  /** How `worktree add` fails; `undefined` when it succeeds. */
+  add: { code: number; stderr: string } | undefined;
   fetchCode = 0;
   pushCode = 0;
   removeCode = 0;
@@ -114,7 +116,9 @@ export class FakeReleaseGit {
       return this.branch !== undefined ? ok(`${REMOTE_BRANCH}\n`) : fail(1);
     }
     if (line.startsWith('rev-parse --verify --quiet refs/heads/release/')) return this.localBranch ? ok(`${BASE}\n`) : fail(1);
-    if (line === `worktree add --detach .worktrees/release ${BASE}`) return ok();
+    if (line === `worktree add --detach .worktrees/release ${BASE}`) {
+      return this.add === undefined ? ok() : fail(this.add.code, this.add.stderr);
+    }
     if (command === 'log' && args[1] === '--format=%H%x00%P%x00%s' && (args[2] ?? '').includes('..refs/heads/release/')) {
       return ok(this.localCommits.map(commit => `${commit.join('\0')}\n`).join(''));
     }
