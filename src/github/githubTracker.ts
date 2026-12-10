@@ -15,6 +15,8 @@ import {
   type ExpectedStateComment,
   type IssueComment,
   type IssueInfo,
+  type MilestoneInfo,
+  type OpenPrInfo,
   type PostedComment,
   type PrInfo,
   type ReleaseInfo,
@@ -95,6 +97,12 @@ const labelNames = (row: IssueRow): string[] => (row.labels ?? []).map(label => 
 
 const CLOSE_REASONS: Record<string, 'completed' | 'not_planned'> = { COMPLETED: 'completed', NOT_PLANNED: 'not_planned' };
 
+/** The milestone of an issue payload, as far as the tracker reads it; `null` for an issue that is in none. */
+interface RestMilestoneRef {
+  number?: unknown;
+  title?: unknown;
+}
+
 /** An issue as `repos/{repo}/issues` lists it; that list also holds pull requests, marked by `pull_request`. */
 interface RestIssue {
   number: number;
@@ -102,6 +110,22 @@ interface RestIssue {
   state: string;
   html_url: string;
   pull_request?: unknown;
+  milestone?: RestMilestoneRef | null;
+}
+
+/** A milestone as `repos/{repo}/milestones` lists it. */
+interface RestMilestone {
+  number: number;
+  title: string;
+  state: string;
+}
+
+/** An open pull request as `repos/{repo}/pulls` lists it. `head.repo` is `null` once the fork it came from is deleted. */
+interface RestPull {
+  number: number;
+  html_url: string;
+  body: string | null;
+  head?: { ref?: unknown; repo?: { full_name?: unknown } | null };
 }
 
 interface RestComment {
@@ -295,6 +319,16 @@ function readState(comment: RestComment): TaskState {
   return state;
 }
 
+/** `IssueInfo.milestone` from an issue payload: its number and title, or nothing for an issue in no milestone. */
+const milestoneOf = (milestone: RestMilestoneRef | null | undefined): Pick<IssueInfo, 'milestone'> =>
+  typeof milestone?.number === 'number' && typeof milestone.title === 'string'
+    ? { milestone: { number: milestone.number, title: milestone.title } }
+    : {};
+
+/** `patch` without the keys that are `undefined`, so the request carries only what is to change. */
+const definedOnly = <T extends object>(patch: T): Partial<T> =>
+  Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) as Partial<T>;
+
 const toIssueComment = (c: RestComment): IssueComment => ({
   id: String(c.id),
   url: c.html_url,
@@ -397,10 +431,16 @@ export class GitHubTracker implements Tracker {
   }
 
   async getIssue(issue: number): Promise<IssueInfo> {
-    const row = await ghJson<IssueRow & { url: string }>(this.run, [
-      'issue', 'view', String(issue), '--repo', this.repo, '--json', 'number,title,url,state',
+    const row = await ghJson<IssueRow & { url: string; milestone?: RestMilestoneRef | null }>(this.run, [
+      'issue', 'view', String(issue), '--repo', this.repo, '--json', 'number,title,url,state,milestone',
     ]);
-    return { number: row.number, title: row.title, url: row.url, open: row.state.toUpperCase() === 'OPEN' };
+    return {
+      number: row.number,
+      title: row.title,
+      url: row.url,
+      open: row.state.toUpperCase() === 'OPEN',
+      ...milestoneOf(row.milestone),
+    };
   }
 
   /**
@@ -485,7 +525,94 @@ export class GitHubTracker implements Tracker {
     return rows
       .filter(row => row.pull_request === undefined)
       .sort((a, b) => a.number - b.number)
-      .map(row => ({ number: row.number, title: row.title, url: row.html_url, open: row.state.toUpperCase() === 'OPEN' }));
+      .map(row => ({
+        number: row.number,
+        title: row.title,
+        url: row.html_url,
+        open: row.state.toUpperCase() === 'OPEN',
+        ...milestoneOf(row.milestone),
+      }));
+  }
+
+  /**
+   * The milestones, paged, by number. A row whose state is neither `open` nor `closed` rejects: reading it
+   * as one of them could reuse a milestone that is not open for a release.
+   */
+  async listMilestones(state: 'open' | 'all'): Promise<MilestoneInfo[]> {
+    const rows = await ghPaginated<RestMilestone>(
+      this.run,
+      `repos/${this.repo}/milestones?state=${state}&per_page=${MAX_PER_PAGE}`,
+    );
+    return rows
+      .map((row): MilestoneInfo => {
+        if (row.state !== 'open' && row.state !== 'closed') {
+          throw new Error(`GitHub returned milestone #${row.number} with state "${String(row.state)}", neither open nor closed`);
+        }
+        return { number: row.number, title: row.title, state: row.state };
+      })
+      .sort((a, b) => a.number - b.number);
+  }
+
+  /** GitHub refuses a title that another milestone has (422): the caller lists the milestones first. */
+  async createMilestone(title: string): Promise<number> {
+    const created = await this.send<{ number?: unknown }>('POST', `repos/${this.repo}/milestones`, { title });
+    if (typeof created?.number !== 'number') throw new Error('GitHub did not return the created milestone');
+    return created.number;
+  }
+
+  /** Sends only the keys the patch has; an empty patch makes no request. */
+  async updateMilestone(number: number, patch: { title?: string; state?: 'open' | 'closed' }): Promise<void> {
+    const change = definedOnly({ title: patch.title, state: patch.state });
+    if (Object.keys(change).length === 0) return;
+    await this.send('PATCH', `repos/${this.repo}/milestones/${number}`, change);
+  }
+
+  /** `milestone: null` is sent as it is: that clears the milestone, where a missing key would leave it. */
+  async setMilestone(issue: number, milestone: number | null): Promise<void> {
+    await this.send('PATCH', `repos/${this.repo}/issues/${issue}`, { milestone });
+  }
+
+  /**
+   * The open PRs, paged (`state=open` is all the endpoint filters on), kept when the head branch starts
+   * with `prefix` and the head repository is this one (letter case aside): a fork can use any branch
+   * name, and a PR whose fork is deleted has no head repository to compare.
+   */
+  async listOpenPrsByHeadPrefix(prefix: string): Promise<OpenPrInfo[]> {
+    const rows = await ghPaginated<RestPull>(this.run, `repos/${this.repo}/pulls?state=open&per_page=${MAX_PER_PAGE}`);
+    const mine: OpenPrInfo[] = [];
+    for (const row of rows) {
+      const head = row.head?.ref;
+      const fullName = row.head?.repo?.full_name;
+      if (typeof head !== 'string' || !head.startsWith(prefix)) continue;
+      if (typeof fullName !== 'string' || fullName.toLowerCase() !== this.repo.toLowerCase()) continue;
+      mine.push({ number: row.number, url: row.html_url, head, body: row.body ?? '' });
+    }
+    return mine.sort((a, b) => a.number - b.number);
+  }
+
+  async createPr(input: {
+    head: string;
+    base: string;
+    title: string;
+    body: string;
+  }): Promise<{ number: number; url: string }> {
+    const created = await this.send<{ number?: unknown; html_url?: unknown }>('POST', `repos/${this.repo}/pulls`, {
+      head: input.head,
+      base: input.base,
+      title: input.title,
+      body: input.body,
+    });
+    if (typeof created?.number !== 'number' || typeof created.html_url !== 'string') {
+      throw new Error('GitHub did not return the created pull request');
+    }
+    return { number: created.number, url: created.html_url };
+  }
+
+  /** Sends only the keys the patch has; an empty patch makes no request. */
+  async updatePr(number: number, patch: { title?: string; body?: string; state?: 'closed' }): Promise<void> {
+    const change = definedOnly({ title: patch.title, body: patch.body, state: patch.state });
+    if (Object.keys(change).length === 0) return;
+    await this.send('PATCH', `repos/${this.repo}/pulls/${number}`, change);
   }
 
   /**

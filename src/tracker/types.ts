@@ -42,6 +42,24 @@ export interface IssueInfo {
   title: string;
   url: string;
   open: boolean;
+  /** The milestone the issue is in, when the GitHub payload says it has one. */
+  milestone?: { number: number; title: string };
+}
+
+/** A milestone of the repository. */
+export interface MilestoneInfo {
+  number: number;
+  title: string;
+  state: 'open' | 'closed';
+}
+
+/** An open pull request from a branch of this repository, as `listOpenPrsByHeadPrefix` reads it. */
+export interface OpenPrInfo {
+  number: number;
+  url: string;
+  /** The name of the head branch, without a repository prefix. */
+  head: string;
+  body: string;
 }
 
 /** The state comment a write expects to replace, as it was read. */
@@ -209,6 +227,24 @@ export interface Tracker {
   removeSubIssue(group: number, issue: number): Promise<void>;
   /** The issues labelled `sdlc:group` (`GROUP_LABEL`), open and closed, oldest issue first. */
   listGroups(): Promise<IssueInfo[]>;
+  /** The milestones of the repository, by number: only the open ones for `'open'`, every one for `'all'`. */
+  listMilestones(state: 'open' | 'all'): Promise<MilestoneInfo[]>;
+  /** Creates an open milestone and returns its number. Rejects when GitHub refuses it, as for a title that exists already. */
+  createMilestone(title: string): Promise<number>;
+  /** Renames and/or opens or closes a milestone; a key left out stays as it is, and an empty patch changes nothing. */
+  updateMilestone(number: number, patch: { title?: string; state?: 'open' | 'closed' }): Promise<void>;
+  /** Puts `issue` in milestone `milestone`, or takes it out of its milestone with `null`. */
+  setMilestone(issue: number, milestone: number | null): Promise<void>;
+  /**
+   * The open pull requests whose head branch starts with `prefix` and lives in this repository, by
+   * number. A PR from a fork is left out, whatever its branch is called, and so is one whose head
+   * repository is gone (a deleted fork): the branch name alone does not say whose branch it is.
+   */
+  listOpenPrsByHeadPrefix(prefix: string): Promise<OpenPrInfo[]>;
+  /** Opens a pull request from branch `head` into `base`. Rejects when GitHub refuses it. */
+  createPr(input: { head: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }>;
+  /** Changes the title and/or body of a pull request, or closes it; a key left out stays as it is, and an empty patch changes nothing. */
+  updatePr(number: number, patch: { title?: string; body?: string; state?: 'closed' }): Promise<void>;
   /**
    * Updates the state comment in place, or posts one when there is none (or an edit is refused).
    * With `expected`, the state comment is read again first and `StateChangedError` is thrown,

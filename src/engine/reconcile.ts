@@ -155,6 +155,9 @@ function runTracker(inner: Tracker, dryRun: boolean): Tracker {
     listSubIssues: group => once(`subIssues:${group}`, () => inner.listSubIssues(group)),
     getParent: issue => inner.getParent(issue),
     listGroups: () => once('groups', () => inner.listGroups()),
+    // Not cached: a release run writes milestones and release PRs and reads them back.
+    listMilestones: state => inner.listMilestones(state),
+    listOpenPrsByHeadPrefix: prefix => inner.listOpenPrsByHeadPrefix(prefix),
     listComments: (issue, sinceIso) => inner.listComments(issue, sinceIso),
     listTaskPrs: issue => inner.listTaskPrs(issue),
     getPr: pr => inner.getPr(pr),
@@ -167,6 +170,11 @@ function runTracker(inner: Tracker, dryRun: boolean): Tracker {
     setLabels: write('setLabels', (issue, add, remove) => inner.setLabels(issue, add, remove)),
     addSubIssue: write('addSubIssue', (group, issue) => inner.addSubIssue(group, issue)),
     removeSubIssue: write('removeSubIssue', (group, issue) => inner.removeSubIssue(group, issue)),
+    createMilestone: write('createMilestone', title => inner.createMilestone(title)),
+    updateMilestone: write('updateMilestone', (number, patch) => inner.updateMilestone(number, patch)),
+    setMilestone: write('setMilestone', (issue, milestone) => inner.setMilestone(issue, milestone)),
+    createPr: write('createPr', input => inner.createPr(input)),
+    updatePr: write('updatePr', (number, patch) => inner.updatePr(number, patch)),
     syncFields: write('syncFields', (issue, fields) => inner.syncFields(issue, fields)),
     createDeployment: write('createDeployment', input => inner.createDeployment(input)),
   };
