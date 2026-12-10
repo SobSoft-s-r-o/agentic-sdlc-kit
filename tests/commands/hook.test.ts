@@ -2401,6 +2401,44 @@ describe('runHook prompt: the waiting task off a task branch', () => {
   });
 });
 
+describe('runHook prompt: a session whose worktree was removed', () => {
+  const APPROVED_44 = "sdlc: recorded the owner's approve for #44 (planning) from this prompt.";
+
+  /** The session started in `gone` (cwd and project directory), and the worktree has been finished since. */
+  const approveFrom = (gone: string): Promise<Run> =>
+    run('claude', 'prompt', { stdin: claudePrompt('/approve 44', {}, gone), env: { CLAUDE_PROJECT_DIR: gone } });
+
+  it('a prompt from a session whose worktree was removed resolves the main checkout', async () => {
+    tracker.seedTask(publishedPlan(44));
+    const gone = join(repo.root, '.worktrees', '42-gone');
+    expect(existsSync(gone)).toBe(false);
+
+    const result = await approveFrom(gone);
+
+    // Not "not inside a git repository": git ran in the nearest directory that exists, in the main checkout.
+    expect(result.stderr).toEqual([]);
+    expect(contextLines(result.stdout)).toEqual([APPROVED_44]);
+    expect((await tracker.getTask(44)).state.stages.planning?.approval).toMatchObject({ source: 'prompt', by: 'shop-owner' });
+    expect(jsonLines('prompts.jsonl')).toHaveLength(1);
+    expect(existsSync(gone)).toBe(false);
+  });
+
+  it('does the same for a worktree that git has really removed, and leaves nothing in its place', async () => {
+    tracker.seedTask(publishedPlan(44));
+    repo.git('worktree', 'add', '-q', '-b', 'task/42-gone', '.worktrees/42-gone');
+    repo.git('worktree', 'remove', '.worktrees/42-gone');
+    const gone = join(repo.root, '.worktrees', '42-gone');
+    expect(existsSync(gone)).toBe(false);
+
+    const result = await approveFrom(gone);
+
+    expect(result.stderr).toEqual([]);
+    expect(contextLines(result.stdout)).toEqual([APPROVED_44]);
+    expect(jsonLines('prompts.jsonl')).toHaveLength(1);
+    expect(existsSync(gone)).toBe(false);
+  });
+});
+
 describe('runHook prompt: the reminder of an owner decision', () => {
   const REMINDER_PLANNING_11 =
     "sdlc: #11 waits for the owner's approve of planning (revision 1), prompt key p1. " +
