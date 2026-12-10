@@ -64,7 +64,7 @@ The tag job refuses a PR it cannot trust, tags nothing and fails: open the faile
 
 ### `sdlc release candidate` says `.worktrees/release` is left from an earlier run
 
-A failed run could not remove its worktree. Remove it with `git worktree remove .worktrees/release` (the command names it), then run the candidate again. A local branch `release/v<version>` that has commits `origin` lacks is refused too: push it or delete it yourself.
+A failed run could not remove its worktree. Check it with `git -C .worktrees/release status`, then remove it with `git worktree remove .worktrees/release` (the command names both), and run the candidate again. If git refuses because setup or the gate left files in it, removing it with `--force` is your decision; the command never forces. A local branch `release/v<version>` left by a failed push is reset when it holds only the command's own commits; one with any other commit is refused: push it or delete it yourself.
 
 ### `reconcile` says "state of #N changed since it was read"
 
