@@ -18,6 +18,7 @@ import {
 import { groupBoardFields, groupProgress, memberOf } from '../core/groups.js';
 import { parsePrBody } from '../core/prBody.js';
 import { cancelReasonOf, projectTask, STATUS_LABELS, type BoardFields } from '../core/projection.js';
+import { RELEASE_MILESTONE } from '../core/release.js';
 import { applyEvent, TransitionError } from '../core/stateMachine.js';
 import {
   CANCEL_REPORT_HEADING,
@@ -33,6 +34,7 @@ import {
   NoStateCommentError,
   type IssueComment,
   type IssueInfo,
+  type MilestoneInfo,
   type PrInfo,
   type ScanOptions,
   type TaskScan,
@@ -64,6 +66,8 @@ export interface ReconcileAction {
     | 'group_reopened'
     /** The group's progress changed in this run; the detail is `<before> -> <after>`, as the board Status names them. `issue` is the group. */
     | 'group_status'
+    /** A release milestone closed: it is open, titled `v<x.y.z>`, and every issue in it is closed. `issue` is 0, as it concerns no single task; the title is in the detail. */
+    | 'milestone_closed'
     | 'skipped_unknown_type'
     /** An `sdlc:task` issue without readable state: left alone, not an error (`sdlc task new --issue` adopts it). */
     | 'untracked'
@@ -122,9 +126,10 @@ const laterOf = (stored: string, at: string): string => (byTime(stored, at) > 0 
 /**
  * Wraps `inner` for one run: the task scan, deployments, releases, ancestry, the login, the feature groups and
  * their sub-issues are read at most once per argument set (a failed read is retried by the next caller).
- * In a dry run every write rejects, so a write that slipped through cannot reach the tracker.
+ * In a dry run every write rejects, so a write that slipped through cannot reach the tracker. Exported for
+ * the tests of that refusal; the engine is its only user.
  */
-function runTracker(inner: Tracker, dryRun: boolean): Tracker {
+export function runTracker(inner: Tracker, dryRun: boolean): Tracker {
   const cache = new Map<string, Promise<unknown>>();
   const once = <T>(key: string, read: () => Promise<T>): Promise<T> => {
     const hit = cache.get(key) as Promise<T> | undefined;
@@ -227,6 +232,16 @@ function runTracker(inner: Tracker, dryRun: boolean): Tracker {
  *    that is not a task takes no part. A group whose members cannot all be read is an `error` and is
  *    neither closed nor reopened; the other groups still run.
  *
+ * 7. Only with the `release` block, in a full run (no `issue`, `only` not `deployments`), after the tasks and
+ *    the groups: each open milestone titled `v<x.y.z>` whose issues are all closed is closed
+ *    (`milestone_closed`, with `issue` 0 and the title in the detail). "All closed" is GitHub's own count
+ *    for the milestone, read once here, after the task and group passes, so an issue this run closed counts:
+ *    no open issue and at least one closed one; an empty milestone, and one with any other title, is left
+ *    alone. A dry run reads the same counts and closes nothing, so it does not count an issue it would only
+ *    close itself: the run that follows reports that milestone. A failure to list the milestones is one
+ *    `error` for the run (`issue` 0); a failure to close one is an `error` that names it, and the other
+ *    milestones still run. A config without `release` makes no call for any of this.
+ *
  * `fields_synced` is reported when the projected fields of the new state differ from those of the
  * stored state, dry run or not; a sync that repairs drift on the board alone is not reported.
  *
@@ -258,6 +273,9 @@ export async function reconcile(ctx: CommandContext, opts: ReconcileOptions = {}
   }
   if (only === 'all' && opts.issue === undefined && ctx.cfg.flow !== undefined) {
     await reconcileGroups(run, tasks, states, dryRun, actions);
+  }
+  if (only === 'all' && opts.issue === undefined && ctx.cfg.release !== undefined) {
+    await reconcileMilestones(run, dryRun, actions);
   }
   return { actions, errors: actions.filter(action => action.kind === 'error').length };
 }
@@ -800,5 +818,31 @@ async function reconcileGroup(
     }
   } catch (error) {
     push('error', reasonOf(error));
+  }
+}
+
+/**
+ * Step 7: the open release milestones. A milestone is closed when GitHub counts no open issue in it and at
+ * least one closed one; the counts are read once, here, after the task and group passes, so the issues this
+ * run closed are in them. A failure on one milestone is an `error` that names it, and the others still run.
+ */
+async function reconcileMilestones(ctx: CommandContext, dryRun: boolean, actions: ReconcileAction[]): Promise<void> {
+  let milestones: MilestoneInfo[];
+  try {
+    milestones = await trackerStep('listMilestones', undefined, () => ctx.tracker.listMilestones('open'));
+  } catch (error) {
+    actions.push({ issue: 0, kind: 'error', detail: reasonOf(error) });
+    return;
+  }
+  for (const milestone of milestones) {
+    if (!RELEASE_MILESTONE.test(milestone.title) || milestone.openIssues > 0 || milestone.closedIssues === 0) continue;
+    try {
+      if (!dryRun) {
+        await trackerStep('updateMilestone', undefined, () => ctx.tracker.updateMilestone(milestone.number, { state: 'closed' }));
+      }
+      actions.push({ issue: 0, kind: 'milestone_closed', detail: `milestone ${milestone.title} closed: its issues are all closed` });
+    } catch (error) {
+      actions.push({ issue: 0, kind: 'error', detail: `milestone ${milestone.title}: ${reasonOf(error)}` });
+    }
   }
 }

@@ -30,8 +30,8 @@ describe('FakeTracker milestones', () => {
     expect(await tracker.createMilestone('v1.3.0')).toBe(1);
     expect(await tracker.createMilestone('v1.4.0')).toBe(2);
     expect(await tracker.listMilestones('all')).toEqual([
-      { number: 1, title: 'v1.3.0', state: 'open' },
-      { number: 2, title: 'v1.4.0', state: 'open' },
+      { number: 1, title: 'v1.3.0', state: 'open', openIssues: 0, closedIssues: 0 },
+      { number: 2, title: 'v1.4.0', state: 'open', openIssues: 0, closedIssues: 0 },
     ]);
   });
 
@@ -51,7 +51,7 @@ describe('FakeTracker milestones', () => {
     await tracker.updateMilestone(first, { state: 'closed' });
     await tracker.updateMilestone(third, { state: 'closed' });
 
-    expect(await tracker.listMilestones('open')).toEqual([{ number: 2, title: 'v1.1.0', state: 'open' }]);
+    expect(await tracker.listMilestones('open')).toEqual([{ number: 2, title: 'v1.1.0', state: 'open', openIssues: 0, closedIssues: 0 }]);
     expect((await tracker.listMilestones('all')).map(m => [m.number, m.state])).toEqual([
       [1, 'closed'],
       [2, 'open'],
@@ -69,21 +69,69 @@ describe('FakeTracker milestones', () => {
     expect((await tracker.listMilestones('all'))[0]?.title).toBe('v1.3.0');
   });
 
+  it('counts the open and the closed issues in each milestone, as GitHub does', async () => {
+    const tracker = trackerWith(10, 11, 12, 13, 14);
+    const first = await tracker.createMilestone('v1.3.0');
+    const second = await tracker.createMilestone('v1.4.0');
+    await tracker.setMilestone(10, first);
+    await tracker.setMilestone(11, first);
+    await tracker.setMilestone(12, first);
+    await tracker.setMilestone(13, second);
+    tracker.issues.find(issue => issue.number === 11)!.open = false;
+    tracker.issues.find(issue => issue.number === 12)!.open = false;
+
+    expect(await tracker.listMilestones('all')).toEqual([
+      { number: first, title: 'v1.3.0', state: 'open', openIssues: 1, closedIssues: 2 },
+      { number: second, title: 'v1.4.0', state: 'open', openIssues: 1, closedIssues: 0 },
+    ]);
+  });
+
+  it('follows an issue that leaves its milestone, moves to another or is closed', async () => {
+    const tracker = trackerWith(10, 11);
+    const first = await tracker.createMilestone('v1.3.0');
+    const second = await tracker.createMilestone('v1.4.0');
+    await tracker.setMilestone(10, first);
+    await tracker.setMilestone(11, first);
+
+    await tracker.setMilestone(11, second);
+    await tracker.setMilestone(10, null);
+    tracker.issues.find(issue => issue.number === 11)!.open = false;
+
+    expect((await tracker.listMilestones('open')).map(m => [m.number, m.openIssues, m.closedIssues])).toEqual([
+      [first, 0, 0],
+      [second, 0, 1],
+    ]);
+  });
+
+  it('counts the issues of a closed milestone too, and the counts of a copy do not change the tracker', async () => {
+    const tracker = trackerWith(10);
+    const number = await tracker.createMilestone('v1.3.0');
+    await tracker.setMilestone(10, number);
+    await tracker.updateMilestone(number, { state: 'closed' });
+
+    const [listed] = await tracker.listMilestones('all');
+    expect(listed).toEqual({ number, title: 'v1.3.0', state: 'closed', openIssues: 1, closedIssues: 0 });
+    listed!.openIssues = 99;
+
+    expect((await tracker.listMilestones('all'))[0]?.openIssues).toBe(1);
+    expect(tracker.milestones).toEqual([{ number, title: 'v1.3.0', state: 'closed' }]);
+  });
+
   it('updates the title and the state, each on its own or together', async () => {
     const tracker = new FakeTracker();
     const number = await tracker.createMilestone('v1.3.0');
 
     await tracker.updateMilestone(number, { state: 'closed' });
-    expect(await tracker.listMilestones('all')).toEqual([{ number, title: 'v1.3.0', state: 'closed' }]);
+    expect(await tracker.listMilestones('all')).toEqual([{ number, title: 'v1.3.0', state: 'closed', openIssues: 0, closedIssues: 0 }]);
 
     await tracker.updateMilestone(number, { title: 'v1.3.1' });
-    expect(await tracker.listMilestones('all')).toEqual([{ number, title: 'v1.3.1', state: 'closed' }]);
+    expect(await tracker.listMilestones('all')).toEqual([{ number, title: 'v1.3.1', state: 'closed', openIssues: 0, closedIssues: 0 }]);
 
     await tracker.updateMilestone(number, { title: 'v1.3.2', state: 'open' });
-    expect(await tracker.listMilestones('all')).toEqual([{ number, title: 'v1.3.2', state: 'open' }]);
+    expect(await tracker.listMilestones('all')).toEqual([{ number, title: 'v1.3.2', state: 'open', openIssues: 0, closedIssues: 0 }]);
 
     await tracker.updateMilestone(number, {});
-    expect(await tracker.listMilestones('all')).toEqual([{ number, title: 'v1.3.2', state: 'open' }]);
+    expect(await tracker.listMilestones('all')).toEqual([{ number, title: 'v1.3.2', state: 'open', openIssues: 0, closedIssues: 0 }]);
   });
 
   it('rejects an update of a milestone that does not exist, and a rename to a title that is taken', async () => {
@@ -94,8 +142,8 @@ describe('FakeTracker milestones', () => {
     await expect(tracker.updateMilestone(9, { state: 'closed' })).rejects.toThrow(/milestone #9 not found/);
     await expect(tracker.updateMilestone(second, { title: 'v1.3.0' })).rejects.toThrow(/v1\.3\.0.*already exists/);
     expect(await tracker.listMilestones('all')).toEqual([
-      { number: 1, title: 'v1.3.0', state: 'open' },
-      { number: 2, title: 'v1.4.0', state: 'open' },
+      { number: 1, title: 'v1.3.0', state: 'open', openIssues: 0, closedIssues: 0 },
+      { number: 2, title: 'v1.4.0', state: 'open', openIssues: 0, closedIssues: 0 },
     ]);
   });
 

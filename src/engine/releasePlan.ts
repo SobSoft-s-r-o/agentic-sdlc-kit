@@ -2,7 +2,7 @@ import { isAbsolute } from 'node:path';
 import { reasonOf, trackerStep, type CommandContext } from '../commands/context.js';
 import type { Config } from '../config/schema.js';
 import { groupProgress, isCancelled, memberOf } from '../core/groups.js';
-import { nextVersion, readVersion } from '../core/release.js';
+import { nextVersion, readVersion, RELEASE_MILESTONE } from '../core/release.js';
 import type { ReleaseConfig } from '../core/types.js';
 import type { IssueInfo, MilestoneInfo, TrackedTask } from '../tracker/types.js';
 import { lookbackScan, memberTasks } from './reconcile.js';
@@ -12,9 +12,6 @@ export const RELEASE_NEEDS_BLOCK = 'release needs a release block in sdlc.config
 
 /** The reason of a plan that has no member: there is nothing to release. */
 export const NOTHING_TO_RELEASE = 'nothing awaits a release target';
-
-/** The name a release milestone has: `v` and a version. Any other milestone is not one, and never renamed. */
-const RELEASE_MILESTONE = /^v\d+\.\d+\.\d+$/;
 
 /** A task that goes into the release. */
 export interface ReleaseMember {
@@ -198,7 +195,7 @@ async function writeMilestone(
       target = { ...holding[0], title };
     } else {
       const number = await trackerStep('createMilestone', undefined, () => ctx.tracker.createMilestone(title));
-      target = { number, title, state: 'open' };
+      target = { number, title, state: 'open', openIssues: 0, closedIssues: 0 };
     }
   }
 

@@ -118,6 +118,8 @@ interface RestMilestone {
   number: number;
   title: string;
   state: string;
+  open_issues?: unknown;
+  closed_issues?: unknown;
 }
 
 /** An open pull request as `repos/{repo}/pulls` lists it. `head.repo` is `null` once the fork it came from is deleted. */
@@ -535,8 +537,10 @@ export class GitHubTracker implements Tracker {
   }
 
   /**
-   * The milestones, paged, by number. A row whose state is neither `open` nor `closed` rejects: reading it
-   * as one of them could reuse a milestone that is not open for a release.
+   * The milestones, paged, by number, with the counts GitHub keeps of their open and closed issues. A row
+   * whose state is neither `open` nor `closed` rejects: reading it as one of them could reuse a milestone
+   * that is not open for a release. So does a row whose `open_issues` or `closed_issues` is not a whole
+   * number of at least 0: a count read as 0 could close a milestone that still has an open issue.
    */
   async listMilestones(state: 'open' | 'all'): Promise<MilestoneInfo[]> {
     const rows = await ghPaginated<RestMilestone>(
@@ -548,7 +552,19 @@ export class GitHubTracker implements Tracker {
         if (row.state !== 'open' && row.state !== 'closed') {
           throw new Error(`GitHub returned milestone #${row.number} with state "${String(row.state)}", neither open nor closed`);
         }
-        return { number: row.number, title: row.title, state: row.state };
+        const { open_issues: openIssues, closed_issues: closedIssues } = row;
+        for (const [name, count] of [['open_issues', openIssues], ['closed_issues', closedIssues]] as const) {
+          if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) {
+            throw new Error(`GitHub returned milestone #${row.number} with ${name} "${String(count)}", not a whole number`);
+          }
+        }
+        return {
+          number: row.number,
+          title: row.title,
+          state: row.state,
+          openIssues: openIssues as number,
+          closedIssues: closedIssues as number,
+        };
       })
       .sort((a, b) => a.number - b.number);
   }

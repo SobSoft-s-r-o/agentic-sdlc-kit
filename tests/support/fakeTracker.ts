@@ -71,6 +71,8 @@ export type FakePr = Omit<PrInfo, 'labels' | 'headSha'> & {
   fromFork?: boolean;
   closed?: boolean;
 };
+/** A milestone as the fake holds it; the issue counts of `MilestoneInfo` are read off the issues when it is listed. */
+export type FakeMilestone = Omit<MilestoneInfo, 'openIssues' | 'closedIssues'>;
 /** `target` and `description` record what `createDeployment` was given. */
 export type FakeDeployment = DeploymentInfo & { target?: string; description?: string };
 
@@ -123,8 +125,11 @@ export class FakeTracker implements Tracker {
   /** Every entry counts as a published release (no drafts or prereleases). */
   releases: ReleaseInfo[] = [];
   fields = new Map<number, BoardFields>();
-  /** The milestones, numbered by the fake from 1, apart from the issues; `FakeIssue.milestone` points at one. */
-  milestones: MilestoneInfo[] = [];
+  /**
+   * The milestones, numbered by the fake from 1, apart from the issues; `FakeIssue.milestone` points at one.
+   * Their issue counts are not stored: `listMilestones` works them out from the issues in each, by open or closed.
+   */
+  milestones: FakeMilestone[] = [];
   /** Sub-issue links: an issue's number to the number of its parent, the group it is a member of. An issue has at most one. */
   parents = new Map<number, number>();
   /**
@@ -325,13 +330,24 @@ export class FakeTracker implements Tracker {
       .map(issue => this.toIssueInfo(issue));
   }
 
-  /** Every milestone for `'all'`, the open ones for `'open'`, by number; copies, so a caller cannot change them. */
+  /**
+   * Every milestone for `'all'`, the open ones for `'open'`, by number; copies, so a caller cannot change
+   * them. The counts are those of the issues whose `milestone` it is, open or closed (the fake holds no PR
+   * in a milestone), whatever the state of the milestone.
+   */
   async listMilestones(state: 'open' | 'all'): Promise<MilestoneInfo[]> {
     this.begin('listMilestones');
     return this.milestones
       .filter(milestone => state === 'all' || milestone.state === 'open')
       .sort((a, b) => a.number - b.number)
-      .map(milestone => ({ ...milestone }));
+      .map(milestone => {
+        const inside = this.issues.filter(issue => issue.milestone === milestone.number);
+        return {
+          ...milestone,
+          openIssues: inside.filter(issue => issue.open).length,
+          closedIssues: inside.filter(issue => !issue.open).length,
+        };
+      });
   }
 
   /** An open milestone numbered after the highest; a title another milestone has is refused, as GitHub does (422). */
@@ -586,7 +602,7 @@ export class FakeTracker implements Tracker {
     };
   }
 
-  private milestone(number: number): MilestoneInfo {
+  private milestone(number: number): FakeMilestone {
     const found = this.milestones.find(m => m.number === number);
     if (!found) throw new Error(`FakeTracker: milestone #${number} not found`);
     return found;

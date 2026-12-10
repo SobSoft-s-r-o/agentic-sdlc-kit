@@ -51,6 +51,10 @@ export interface MilestoneInfo {
   number: number;
   title: string;
   state: 'open' | 'closed';
+  /** The open issues (and pull requests) in the milestone, as GitHub counts them (`open_issues`). */
+  openIssues: number;
+  /** The closed issues (and pull requests) in the milestone, as GitHub counts them (`closed_issues`). */
+  closedIssues: number;
 }
 
 /** An open pull request from a branch of this repository, as `listOpenPrsByHeadPrefix` reads it. */
@@ -227,7 +231,7 @@ export interface Tracker {
   removeSubIssue(group: number, issue: number): Promise<void>;
   /** The issues labelled `sdlc:group` (`GROUP_LABEL`), open and closed, oldest issue first. */
   listGroups(): Promise<IssueInfo[]>;
-  /** The milestones of the repository, by number: only the open ones for `'open'`, every one for `'all'`. */
+  /** The milestones of the repository with their issue counts, by number: only the open ones for `'open'`, every one for `'all'`. */
   listMilestones(state: 'open' | 'all'): Promise<MilestoneInfo[]>;
   /** Creates an open milestone and returns its number. Rejects when GitHub refuses it, as for a title that exists already. */
   createMilestone(title: string): Promise<number>;

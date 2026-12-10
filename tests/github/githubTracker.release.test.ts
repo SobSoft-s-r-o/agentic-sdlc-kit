@@ -36,12 +36,14 @@ describe('GitHubTracker.listMilestones', () => {
     ...extra,
   });
 
-  it('reads state=all, keeps only number, title and state, and sorts by number', async () => {
-    const { run, tracker } = trackerFor([ok(milestoneList('all'), JSON.stringify([row(9, 'closed'), row(3, 'open')]))]);
+  it('reads state=all, keeps only number, title, state and the issue counts, and sorts by number', async () => {
+    const { run, tracker } = trackerFor([
+      ok(milestoneList('all'), JSON.stringify([row(9, 'closed', { open_issues: 0, closed_issues: 4 }), row(3, 'open')])),
+    ]);
 
     expect(await tracker.listMilestones('all')).toEqual([
-      { number: 3, title: 'v1.3.0', state: 'open' },
-      { number: 9, title: 'v1.9.0', state: 'closed' },
+      { number: 3, title: 'v1.3.0', state: 'open', openIssues: 2, closedIssues: 0 },
+      { number: 9, title: 'v1.9.0', state: 'closed', openIssues: 0, closedIssues: 4 },
     ]);
     expect(run.calls).toEqual([milestoneList('all')]);
   });
@@ -49,8 +51,33 @@ describe('GitHubTracker.listMilestones', () => {
   it('reads state=open when asked for the open ones', async () => {
     const { run, tracker } = trackerFor([ok(milestoneList('open'), JSON.stringify([row(3, 'open')]))]);
 
-    expect(await tracker.listMilestones('open')).toEqual([{ number: 3, title: 'v1.3.0', state: 'open' }]);
+    expect(await tracker.listMilestones('open')).toEqual([
+      { number: 3, title: 'v1.3.0', state: 'open', openIssues: 2, closedIssues: 0 },
+    ]);
     expect(run.calls).toEqual([milestoneList('open')]);
+  });
+
+  it('reads the counts from open_issues and closed_issues, whatever the other numbers of the row are', async () => {
+    const { tracker } = trackerFor([
+      ok(milestoneList('all'), JSON.stringify([row(3, 'open', { open_issues: 0, closed_issues: 7 })])),
+    ]);
+
+    expect(await tracker.listMilestones('all')).toEqual([
+      { number: 3, title: 'v1.3.0', state: 'open', openIssues: 0, closedIssues: 7 },
+    ]);
+  });
+
+  it.each([
+    ['open_issues is missing', { open_issues: undefined }],
+    ['closed_issues is missing', { closed_issues: undefined }],
+    ['open_issues is a string', { open_issues: '0' }],
+    ['closed_issues is null', { closed_issues: null }],
+    ['open_issues is negative', { open_issues: -1 }],
+    ['closed_issues is not a whole number', { closed_issues: 1.5 }],
+  ])('rejects a row whose count is unreadable (%s), as a missing 0 could close a milestone that has open issues', async (_name, extra) => {
+    const { tracker } = trackerFor([ok(milestoneList('all'), JSON.stringify([row(3, 'open', { closed_issues: 2, ...extra })]))]);
+
+    await expect(tracker.listMilestones('all')).rejects.toThrow(/milestone #3 .*(open_issues|closed_issues)/);
   });
 
   it('pages past 100 milestones, whether gh prints one array per page or one stitched array', async () => {
@@ -366,5 +393,41 @@ describe('GitHubTracker.updatePr', () => {
   it('rejects when GitHub refuses the change', async () => {
     const { tracker } = trackerFor([failing(patch, 'gh: Not Found (HTTP 404)')]);
     await expect(tracker.updatePr(31, { state: 'closed' })).rejects.toThrow(/404/);
+  });
+});
+
+describe('GitHubTracker.listTaskPrs and the release PR', () => {
+  const search = (issue: number): string[] => [
+    'pr', 'list', '--repo', 'acme/shop', '--state', 'all', '--search', `"Related to #${issue}" in:body`,
+  ];
+  const GRAPHQL = ['api', 'graphql', '--input', '-'];
+  const pr = (number: number, body: string) => ({
+    id: `PR_kwDOAcme${number}`,
+    number,
+    url: `https://github.com/acme/shop/pull/${number}`,
+    mergedAt: '2026-11-21T14:00:00Z',
+    mergeCommit: { oid: '1'.repeat(40) },
+    baseRefName: 'main',
+    headRefOid: '9'.repeat(40),
+    body,
+    labels: [],
+  });
+  const RELEASE_BODY = `Release: v0.6.0\nBase: ${'a'.repeat(40)}\nIncludes #38, #40\n\nMembers: #38, #40`;
+
+  it('drops a release PR that the search found, as its body never says "Related to": it is no task\'s PR', async () => {
+    // The search is fuzzy and returns the release PR for "Related to #38"; the body decides.
+    const rows = [pr(60, RELEASE_BODY), pr(61, 'Related to #38\nScope: final')];
+    const { tracker } = trackerFor([
+      ok(search(38), JSON.stringify(rows)),
+      ok(GRAPHQL, JSON.stringify({ data: { nodes: [{ id: 'PR_kwDOAcme61', lastEditedAt: null }] } })),
+    ]);
+
+    expect((await tracker.listTaskPrs(38)).map(p => p.number)).toEqual([61]);
+  });
+
+  it('finds no PR for a member of the release when only the release PR names it', async () => {
+    const { tracker } = trackerFor([ok(search(40), JSON.stringify([pr(60, RELEASE_BODY)]))]);
+
+    expect(await tracker.listTaskPrs(40)).toEqual([]);
   });
 });

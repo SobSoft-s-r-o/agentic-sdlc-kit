@@ -8,6 +8,9 @@
 const VERSION = /^\d+\.\d+\.\d+$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
+/** The name a release milestone has: `v` and a version. Any other milestone is not one, and is never renamed or closed by the kit. */
+export const RELEASE_MILESTONE = /^v\d+\.\d+\.\d+$/;
+
 /** Longest value an error message repeats, so a version file that holds a whole document stays readable. */
 const SHOWN = 80;
 
