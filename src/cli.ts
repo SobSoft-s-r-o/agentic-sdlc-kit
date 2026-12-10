@@ -12,6 +12,7 @@ import { registerDeployCommand } from './commands/deploy.js';
 import { registerDoctorCommand, type DoctorContext } from './commands/doctor.js';
 import { registerEvidenceCommand } from './commands/evidence.js';
 import { registerGateCommand, type GateContext } from './commands/gate.js';
+import { registerGroupCommand } from './commands/group.js';
 import {
   exitAfterFlush,
   GRAPHIFY_LOG_MAX_BYTES,
@@ -403,6 +404,7 @@ export function buildProgram(deps: CliDeps = {}): Command {
   registerGateCommand(program, makeGateContext);
   registerApproveCommand(program, makeContext);
   registerDeployCommand(program, makeContext);
+  registerGroupCommand(program, makeContext);
   registerReconcileCommand(program, makeContext);
   registerStatusCommand(program, makeContext);
   registerSyncCommand(program, makeSyncContext);

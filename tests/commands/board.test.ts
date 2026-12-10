@@ -121,6 +121,33 @@ describe('sdlc board ensure', () => {
     expect(text).toContain('Would add options to Status: Ready, In progress');
     expect(text).toContain('Would create views: In flight, Awaiting deployment, Waiting on owner');
   });
+
+  describe('the sdlc:group label', () => {
+    const flowCfg: Config = { ...cfg, flow: { wip: {}, ready: { maxTouch: 20 } } };
+    const FLOW_LABELS = [...ALL_LABELS, 'sdlc:backlog'];
+
+    it('is listed on a dry run only with a flow block', async () => {
+      const withFlow = await runBoard(['--dry-run'], [emptyProject], flowCfg, [labelListStep(FLOW_LABELS)]);
+      expect(withFlow.out.join('\n')).toContain('Would create labels: sdlc:group');
+
+      const without = await runBoard(['--dry-run'], [emptyProject], cfg, [labelListStep(FLOW_LABELS)]);
+      expect(without.out.join('\n')).not.toContain('sdlc:group');
+      expect(without.out.join('\n')).toContain('Labels are up to date');
+    });
+
+    it('is in the JSON list of the labels a dry run would create, only with a flow block', async () => {
+      const withFlow = await runBoard(['--dry-run', '--json'], [emptyProject], flowCfg, [labelListStep(FLOW_LABELS)]);
+      expect(JSON.parse(withFlow.out.join('\n')).labelsCreated).toEqual(['sdlc:group']);
+
+      const without = await runBoard(['--dry-run', '--json'], [emptyProject], cfg, [labelListStep(FLOW_LABELS)]);
+      expect(JSON.parse(without.out.join('\n')).labelsCreated).toEqual([]);
+    });
+
+    it('is up to date once it exists', async () => {
+      const { out } = await runBoard(['--dry-run'], [emptyProject], flowCfg, [labelListStep([...FLOW_LABELS, 'sdlc:group'])]);
+      expect(out.join('\n')).toContain('Labels are up to date');
+    });
+  });
 });
 
 describe('sdlc board ensure exit code', () => {
