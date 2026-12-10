@@ -20,7 +20,7 @@ const types = typeRegistry(baseCfg);
 const releaseCfg: Config = {
   ...baseCfg,
   flow: { wip: {}, ready: { maxTouch: 20 } },
-  release: { versionFile: 'package.json', changelog: 'CHANGELOG.md' },
+  release: { versionFile: 'package.json', changelog: 'CHANGELOG.md', setup: [] },
   targets: [...baseCfg.targets, { name: 'npm', environment: 'npm', deploy: { via: 'release' }, paths: [] }],
 };
 const QUALITY: QualityConfig = {
@@ -280,6 +280,23 @@ describe('releaseCandidate on a new release branch', () => {
     expect(h.git.lines('release')).toContain(`checkout -B release/v0.6.0 ${BASE}`);
   });
 
+  it('refuses a local branch with commits that are not on the start point, naming it and the count, and cleans up', async () => {
+    const h = setup();
+    members(h);
+    h.git.localBranch = true;
+    h.git.localAhead = 2;
+
+    await expect(h.candidate()).rejects.toThrow(
+      /release\/v0\.6\.0 has 2 commit\(s\) that are not on .*: push it or delete it yourself, then run sdlc release candidate again/,
+    );
+
+    expect(h.git.lines('release')).toContain(`rev-list --count ${BASE}..refs/heads/release/v0.6.0`);
+    expect(h.git.lines().some(line => line.startsWith('checkout'))).toBe(false);
+    expect(h.git.lines().some(line => line.startsWith('push'))).toBe(false);
+    expect(h.git.lines('main')).toContain('worktree remove .worktrees/release');
+    expect(h.tracker.prs).toEqual([]);
+  });
+
   it('makes no release commit when nothing changed, and still pushes', async () => {
     const h = setup();
     members(h);
@@ -332,6 +349,32 @@ describe('releaseCandidate on a release branch that exists', () => {
       rebuildChangelog(moved, { version: '0.6.0', date: '2026-12-10', members: [], file: 'CHANGELOG.md' }),
     );
     expect(h.git.written['CHANGELOG.md']).toContain('- Facets (#41)');
+  });
+
+  it('resets a local branch that is equal to or behind origin/release/v0.6.0', async () => {
+    const h = setup();
+    existing(h);
+    h.git.localBranch = true;
+    h.git.localAhead = 0;
+
+    await h.candidate();
+
+    expect(h.git.lines('release')).toEqual(
+      expect.arrayContaining([
+        'rev-list --count origin/release/v0.6.0..refs/heads/release/v0.6.0',
+        'checkout -B release/v0.6.0 origin/release/v0.6.0',
+      ]),
+    );
+  });
+
+  it('refuses a local branch with a merge made by hand that was not pushed, as it would be lost', async () => {
+    const h = setup();
+    existing(h);
+    h.git.localBranch = true;
+    h.git.localAhead = 1;
+
+    await expect(h.candidate()).rejects.toThrow(/release\/v0\.6\.0 has 1 commit\(s\) that are not on origin\/release\/v0\.6\.0/);
+    expect(h.git.lines().some(line => line.startsWith('checkout'))).toBe(false);
   });
 
   it('updates the open PR of the branch instead of opening a second one', async () => {
@@ -387,7 +430,10 @@ describe('releaseCandidate on a release branch that exists', () => {
     existing(h);
     h.git.merge = { code: 1, unmerged: ['CHANGELOG.md', 'src/app.ts'] };
 
-    await expect(h.candidate()).rejects.toThrow(/merging origin\/main into release\/v0\.6\.0 failed: conflicts in CHANGELOG\.md, src\/app\.ts/);
+    await expect(h.candidate()).rejects.toThrow(
+      'merging origin/main into release/v0.6.0 failed: conflicts in CHANGELOG.md, src/app.ts; ' +
+        'merge it on release/v0.6.0 by hand and push it, then run sdlc release candidate again',
+    );
 
     expect(h.git.lines('release')).toContain('merge --abort');
     expect(h.git.lines().some(line => line.startsWith('push'))).toBe(false);
@@ -397,7 +443,7 @@ describe('releaseCandidate on a release branch that exists', () => {
 });
 
 describe('releaseCandidate when the version changed', () => {
-  it('opens a new branch and PR, then closes the old PR with a comment naming the new one, keeping its branch', async () => {
+  it('opens a new branch and PR, then closes the old PR and comments on it naming the new one, keeping its branch', async () => {
     const h = setup();
     members(h);
     openReleasePr(h, 60, 'release/v0.5.3');
@@ -411,8 +457,8 @@ describe('releaseCandidate when the version changed', () => {
     const comment = h.tracker.comments.find(c => c.issue === 60)!;
     expect(comment.body).toContain(`#${result.pr.number}`);
     expect(comment.body).toContain('release/v0.5.3');
-    // The comment names a PR that exists: it is posted after the new PR was opened.
-    expect(h.order).toEqual(['createPr', 'postComment', 'updatePr']);
+    // The comment names a PR that exists, and comes after the close: a close that fails posts no comment to repeat.
+    expect(h.order).toEqual(['createPr', 'updatePr', 'postComment']);
     expect(h.tracker.prs.find(pr => pr.number === result.pr.number)).toMatchObject({ head: 'release/v0.6.0' });
     expect(forced(h)).toEqual([]);
     expect(h.git.lines().some(line => line.includes('release/v0.5.3'))).toBe(false);
@@ -489,6 +535,62 @@ describe('releaseCandidate and the release gate', () => {
     expect(result.gate).toBe('failed');
     expect(h.git.lines('release')).toContain('push origin release/v0.6.0');
     expect(h.tracker.prs[0]!.body).toMatch(/failed.*npm test exited 1/);
+  });
+});
+
+describe('releaseCandidate and release.setup', () => {
+  const withSetup = (setupCommands: string[], config: Config = gatedCfg): Config => ({
+    ...config,
+    release: { versionFile: 'package.json', changelog: 'CHANGELOG.md', setup: setupCommands },
+  });
+
+  it('runs the setup commands in the worktree, in order, before the gate', async () => {
+    const h = setup(withSetup(['npm ci', 'npm run build']));
+    members(h);
+
+    const result = await h.candidate();
+
+    expect(result.gate).toBe('passed');
+    expect(h.runGate.mock.calls.map(([command]) => command)).toEqual(['npm ci', 'npm run build', 'npm test']);
+    expect(h.dirs).toEqual([WT]);
+    // After the release commit, so setup runs on the tree the gate tests and the push sends.
+    const release = h.git.lines('release');
+    expect(release.indexOf('commit -m release: v0.6.0')).toBeLessThan(release.indexOf(`describe --tags --abbrev=0 --match v* ${BASE}`));
+  });
+
+  it('a failing setup command makes the gate failed with the reason, runs no further command, and still pushes and opens the PR', async () => {
+    const h = setup(withSetup(['npm ci', 'npm run build']));
+    members(h);
+    h.exits.push(0, 2);
+
+    const result = await h.candidate();
+
+    expect(result.gate).toBe('failed');
+    expect(result.gateSummary).toBe('failed: setup command npm run build exited 2');
+    expect(h.runGate.mock.calls.map(([command]) => command)).toEqual(['npm ci', 'npm run build']);
+    expect(h.git.lines('release')).toContain('push origin release/v0.6.0');
+    expect(h.tracker.prs[0]!.body).toContain('- failed: setup command npm run build exited 2');
+  });
+
+  it('a setup command that cannot start makes the gate failed with the reason', async () => {
+    const h = setup(withSetup(['npm ci']));
+    members(h);
+    h.runGate.mockRejectedValueOnce(new Error('spawn /bin/sh ENOENT'));
+
+    const result = await h.candidate();
+
+    expect(result.gate).toBe('failed');
+    expect(result.gateSummary).toBe('failed: setup command npm ci could not run: spawn /bin/sh ENOENT');
+  });
+
+  it('skips setup without a quality block: no release gate configured', async () => {
+    const h = setup(withSetup(['npm ci'], releaseCfg));
+    members(h);
+
+    const result = await h.candidate();
+
+    expect(result.gate).toBe('not configured');
+    expect(h.runGate).not.toHaveBeenCalled();
   });
 });
 

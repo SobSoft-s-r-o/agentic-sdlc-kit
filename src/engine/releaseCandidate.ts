@@ -147,8 +147,10 @@ function describeGate(ran: GateRan, range: string): string {
 
 /**
  * Runs the release gate in the worktree on `<previous tag>..HEAD`; the previous tag is the newest `v*` tag
- * reachable from `base`, or the root commit when there is none. Without a `quality` block there is no release
- * gate, and the step passes. A gate that cannot run at all counts as failed: the PR says why.
+ * reachable from `base`, or the root commit when there is none. The `release.setup` commands run first, in the
+ * worktree, one after the other (a fresh worktree has no installed dependencies); the first that fails, or cannot
+ * start, makes the gate failed and runs nothing more. Without a `quality` block there is no release gate, setup
+ * is skipped, and the step passes. A gate that cannot run at all counts as failed: the PR says why.
  */
 async function releaseGate(
   ctx: ReleaseContext,
@@ -156,6 +158,15 @@ async function releaseGate(
   base: string,
 ): Promise<{ gate: GateOutcome; summary: string }> {
   if (ctx.cfg.quality === undefined) return { gate: 'not configured', summary: 'no release gate configured' };
+  for (const command of ctx.cfg.release?.setup ?? []) {
+    let exitCode: number;
+    try {
+      exitCode = await inWorktree.runGate(command);
+    } catch (error) {
+      return { gate: 'failed', summary: `failed: setup command ${command} could not run: ${reasonOf(error)}` };
+    }
+    if (exitCode !== 0) return { gate: 'failed', summary: `failed: setup command ${command} exited ${exitCode}` };
+  }
   const tag = await answer(inWorktree.git, ['describe', '--tags', '--abbrev=0', '--match', 'v*', base]);
   const root = tag === undefined ? (await answer(inWorktree.git, ['rev-list', '--max-parents=0', base]))?.split('\n')[0] : undefined;
   const from = tag ?? root;
@@ -179,16 +190,18 @@ async function releaseGate(
  * 2. `git fetch origin`; the base is `origin/<default>`. The version file and the changelog are read from it,
  *    so neither depends on the user's checkout. A version that is not the one the plan read is refused.
  * 3. The work is done in the linked worktree `.worktrees/release`, detached at the base: a new branch from the
- *    base, or the branch from `origin` with `origin/<default>` merged into it. A merge that conflicts only in the
- *    two release files is settled with the content written anyway; any other conflict is aborted and refused.
+ *    base, or the branch from `origin` with `origin/<default>` merged into it. A local branch of that name is reset
+ *    to the start point only when it has no commit the start point lacks; otherwise the run is refused. A merge
+ *    that conflicts only in the two release files is settled with the content written anyway; any other conflict
+ *    is aborted and refused.
  * 4. The version file gets the version; the changelog is rebuilt from the base's (`rebuildChangelog`), so a
  *    re-run keeps entries that landed since. One commit, none when nothing changed.
- * 5. The release gate (`releaseGate`), then `git push origin release/v<version>`: never a force-push. A failed
- *    gate still pushes and opens the PR, which says it failed.
+ * 5. The `release.setup` commands and the release gate (`releaseGate`), then `git push origin release/v<version>`:
+ *    never a force-push. A failed setup or gate still pushes and opens the PR, which says it failed.
  * 6. The worktree is removed (`git worktree remove`, never forced), also when a step failed; one that cannot be
  *    removed is named in the error.
  * 7. The open PR of the branch is updated, or a new one opened. An open PR of another release version is then
- *    closed, with a comment that names the new one, and its branch is kept.
+ *    closed, and a comment on it names the new one; its branch is kept.
  */
 export async function releaseCandidate(
   ctx: ReleaseContext,
@@ -243,8 +256,19 @@ export async function releaseCandidate(
   let committed = false;
   let gate: { gate: GateOutcome; summary: string };
   try {
-    // A local branch of that name is this command's own, left by a run that did not push it: it is reset.
-    await must(wt, ['checkout', onLocal ? '-B' : '-b', branch, onRemote ? `origin/${branch}` : base]);
+    // A local branch of that name is this command's own, left by a run that did not push it: it is reset, but
+    // only when that loses nothing. Commits on it that the start point lacks (a merge made by hand) are the owner's.
+    const start = onRemote ? `origin/${branch}` : base;
+    if (onLocal) {
+      const ahead = Number((await must(wt, ['rev-list', '--count', `${start}..refs/heads/${branch}`])).trim());
+      if (!Number.isInteger(ahead) || ahead > 0) {
+        throw new Error(
+          `the local branch ${branch} has ${ahead} commit(s) that are not on ${start}: ` +
+            'push it or delete it yourself, then run sdlc release candidate again',
+        );
+      }
+    }
+    await must(wt, ['checkout', onLocal ? '-B' : '-b', branch, start]);
     if (onRemote) {
       const merged = await wt(['merge', '--no-edit', remote]);
       if (merged.code !== 0) {
@@ -254,7 +278,7 @@ export async function releaseCandidate(
           await wt(['merge', '--abort']);
           const why = unmerged.length > 0 ? `conflicts in ${unmerged.join(', ')}` : complaint(merged);
           throw new Error(
-            `merging ${remote} into ${branch} failed: ${why}; merge it on ${branch} by hand, then run sdlc release candidate again`,
+            `merging ${remote} into ${branch} failed: ${why}; merge it on ${branch} by hand and push it, then run sdlc release candidate again`,
           );
         }
         // The two files are rewritten below anyway: the conflict is settled with that content.
@@ -316,14 +340,15 @@ export async function releaseCandidate(
     );
   }
 
-  // The comment names the new PR, so it is posted once that PR exists; the old branch stays.
+  // The comment names the new PR, so it comes once that PR exists, and after the close: a close that fails posts
+  // no comment, so a re-run cannot post it again and again. The old branch stays.
   const superseded = open.filter(old => old.head !== branch && RELEASE_BRANCH.test(old.head));
   for (const old of superseded) {
     const comment =
       `Superseded by #${pr.number}: the release is now v${version}. ` +
       `This PR is closed by sdlc release candidate; its branch ${old.head} is kept.`;
-    await trackerStep('postComment', old.number, () => ctx.tracker.postComment(old.number, comment));
     await trackerStep('updatePr', old.number, () => ctx.tracker.updatePr(old.number, { state: 'closed' }));
+    await trackerStep('postComment', old.number, () => ctx.tracker.postComment(old.number, comment));
   }
 
   return {

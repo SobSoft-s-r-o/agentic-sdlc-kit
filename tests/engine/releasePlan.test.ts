@@ -25,7 +25,7 @@ const types = typeRegistry(baseCfg);
 const releaseCfg: Config = {
   ...baseCfg,
   flow: { wip: {}, ready: { maxTouch: 20 } },
-  release: { versionFile: 'package.json', changelog: 'CHANGELOG.md' },
+  release: { versionFile: 'package.json', changelog: 'CHANGELOG.md', setup: [] },
   targets: [...baseCfg.targets, { name: 'npm', environment: 'npm', deploy: { via: 'release' }, paths: [] }],
 };
 
@@ -139,7 +139,7 @@ describe('the version file path', () => {
     ['a Windows drive path', 'C:\\project\\package.json'],
     ['a UNC path', '\\\\server\\share\\package.json'],
   ])('refuses %s, naming the version_file key, before it reads anything', async (_name, versionFile) => {
-    const h = setup({ ...releaseCfg, release: { versionFile, changelog: 'CHANGELOG.md' } });
+    const h = setup({ ...releaseCfg, release: { versionFile, changelog: 'CHANGELOG.md', setup: [] } });
     seed(h, awaiting(1));
 
     await expect(plan(h)).rejects.toThrow(/version_file/);
@@ -149,7 +149,7 @@ describe('the version file path', () => {
   });
 
   it('accepts a path inside the repository, and a file name that merely contains two dots', async () => {
-    const h = setup({ ...releaseCfg, release: { versionFile: 'tools/VERSION..txt', changelog: 'CHANGELOG.md' } });
+    const h = setup({ ...releaseCfg, release: { versionFile: 'tools/VERSION..txt', changelog: 'CHANGELOG.md', setup: [] } });
     h.files['tools/VERSION..txt'] = '0.5.2\n';
     seed(h, awaiting(1));
 
@@ -296,7 +296,7 @@ describe('the version', () => {
   });
 
   it('is read from a plain version file as well', async () => {
-    const h = setup({ ...releaseCfg, release: { versionFile: 'VERSION', changelog: 'CHANGELOG.md' } });
+    const h = setup({ ...releaseCfg, release: { versionFile: 'VERSION', changelog: 'CHANGELOG.md', setup: [] } });
     h.files.VERSION = '2.3.4\n';
     seed(h, awaiting(1, ['npm'], 'bugfix'));
 

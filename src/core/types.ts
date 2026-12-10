@@ -60,6 +60,11 @@ export interface FlowConfig {
 export interface ReleaseConfig {
   versionFile: string;
   changelog: string;
+  /**
+   * Shell commands `sdlc release candidate` runs in the release worktree before the release gate, one after the
+   * other (a fresh worktree has no installed dependencies). Empty by default; skipped without a `quality` block.
+   */
+  setup: string[];
 }
 
 /** How far a test run goes: unit tests, then integration tests, then end-to-end tests. */

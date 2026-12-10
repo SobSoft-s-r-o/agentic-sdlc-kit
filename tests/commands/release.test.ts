@@ -21,7 +21,7 @@ const types = typeRegistry(baseCfg);
 const releaseCfg: Config = {
   ...baseCfg,
   flow: { wip: {}, ready: { maxTouch: 20 } },
-  release: { versionFile: 'package.json', changelog: 'CHANGELOG.md' },
+  release: { versionFile: 'package.json', changelog: 'CHANGELOG.md', setup: [] },
   targets: [...baseCfg.targets, { name: 'npm', environment: 'npm', deploy: { via: 'release' }, paths: [] }],
 };
 
@@ -331,7 +331,7 @@ describe('sdlc release plan', () => {
   });
 
   it('says which file it could not read when the version file is not on origin', async () => {
-    const h = setup({ ...releaseCfg, release: { versionFile: 'no/such/VERSION', changelog: 'CHANGELOG.md' } });
+    const h = setup({ ...releaseCfg, release: { versionFile: 'no/such/VERSION', changelog: 'CHANGELOG.md', setup: [] } });
     h.tracker.seedTask(awaiting(1));
 
     await run(program(h), 'release', 'plan');

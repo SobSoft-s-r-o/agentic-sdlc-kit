@@ -190,10 +190,12 @@ const repoFile = z.string().refine(text => text.trim().length > 0, { message: 'm
 const RawReleaseSchema = z.strictObject({
   version_file: repoFile.default('package.json'),
   changelog: repoFile.default('CHANGELOG.md'),
+  /** Shell commands run in the release worktree before the release gate (installing dependencies). */
+  setup: z.array(command).default([]),
 });
 
 function toReleaseConfig(raw: z.output<typeof RawReleaseSchema>): ReleaseConfig {
-  return { versionFile: raw.version_file, changelog: raw.changelog };
+  return { versionFile: raw.version_file, changelog: raw.changelog, setup: raw.setup };
 }
 
 export type TargetConfig = {

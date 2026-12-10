@@ -1001,24 +1001,41 @@ describe('release section', () => {
     expect(loadConfigFromString(withSections('\nrelease: {}\n')).release).toEqual({
       versionFile: 'package.json',
       changelog: 'CHANGELOG.md',
+      setup: [],
     });
   });
 
   it('maps snake_case YAML to camelCase', () => {
     const cfg = loadConfigFromString(withSections('\nrelease:\n  version_file: VERSION\n  changelog: docs/CHANGES.md\n'));
-    expect(cfg.release).toEqual({ versionFile: 'VERSION', changelog: 'docs/CHANGES.md' });
+    expect(cfg.release).toEqual({ versionFile: 'VERSION', changelog: 'docs/CHANGES.md', setup: [] });
   });
 
   it('defaults the key that is left out', () => {
     expect(loadConfigFromString(withSections('\nrelease:\n  version_file: VERSION\n')).release).toEqual({
       versionFile: 'VERSION',
       changelog: 'CHANGELOG.md',
+      setup: [],
     });
     expect(loadConfigFromString(withSections('\nrelease:\n  changelog: HISTORY.md\n')).release).toEqual({
       versionFile: 'package.json',
       changelog: 'HISTORY.md',
+      setup: [],
     });
   });
+
+  it('takes setup, the commands run in the release worktree before the gate, in order', () => {
+    const cfg = loadConfigFromString(withSections('\nrelease:\n  setup: [npm ci, npm run build]\n'));
+    expect(cfg.release?.setup).toEqual(['npm ci', 'npm run build']);
+  });
+
+  it.each([['[3]'], ['[""]'], ['["  "]'], ['npm ci'], ['[[npm ci]]'], ['null']])(
+    'refuses setup set to %s, naming the path',
+    value => {
+      const issues = issuesOf(withSections(`\nrelease:\n  setup: ${value}\n`));
+      expect(issues.length).toBeGreaterThan(0);
+      expect(issues.every(issue => issue.path.startsWith('release.setup'))).toBe(true);
+    },
+  );
 
   it('has no release without the block', () => {
     const cfg = loadConfigFromString(withSections(''));
