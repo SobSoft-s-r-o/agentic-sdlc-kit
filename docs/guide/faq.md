@@ -42,6 +42,18 @@ GitHub sometimes answers a board write with a temporary conflict. The issue may 
 npx --no-install sdlc task new --issue <n> --type <type> --summary "<one line>"
 ```
 
+### `task new --group` created the task but not the link
+
+The task exists and is tracked. Only the link to the group failed, for example because the group is closed or is not a feature group, and the error says why. Fix the cause, then link the task by hand:
+
+```sh
+npx --no-install sdlc group add <group> <issue>
+```
+
+### A feature group I closed was reopened
+
+A group stays open until every member is done or cancelled. `sdlc reconcile` reopens a closed group that has a member that is not done, and posts a comment that names it. Finish or cancel the member, or take it out of the group with `sdlc group remove <group> <issue>`. Then `reconcile` closes the group itself.
+
 ### `reconcile` says "state of #N changed since it was read"
 
 Two reconciles ran at once, for example yours and the one the `post-merge` hook started in the background after a pull. The state is protected against concurrent writes, so one of them gives up. Run `sdlc reconcile` again: it is idempotent and reports `0 action(s)` once everything is applied.

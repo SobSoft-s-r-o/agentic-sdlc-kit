@@ -37,6 +37,10 @@ Never `gh pr merge --admin`; never bypass checks, reviews or branch protection. 
 What a final merge does depends on the type: it ends the task (merge), waits for the deployment of every target (deploy), or leaves the task Paused and Waiting on owner (acceptance or confirmation).
 
 Partial PRs: a task may have several PRs. `Scope: partial` merges are recorded but end nothing. Only a merged `Scope: final` PR triggers the type's end. The task's targets are the union of the `Targets:` lines of its PRs, and a deployment satisfies the task only when it contains every merged PR of the task.
+{{#if flow}}
+
+Feature groups: a member of a group is merged and delivered like any other task, and its PR says `Related to #<member issue>`, not the group, which is no task. A member that merges before its group is complete must leave its code inert, as its plan said (`inert: true`); check that before the handoff. Only the member with `inert: false` wires the group in. Never close or reopen a group yourself: `sdlc reconcile` closes it when every member is done or cancelled, and reopens it, with a comment, if a member is not done. The rules are in `sdlc-task-tracking`, "Feature groups".
+{{/if}}
 
 ## 3. Deploy
 

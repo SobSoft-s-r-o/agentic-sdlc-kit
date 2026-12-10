@@ -41,6 +41,7 @@ Coding agents are fast. They are also easy to lose track of:
 - **Phase**: one step of a task's route, such as brainstorming, planning or review.
 - **Worktree**: a separate checkout of the repository for one task, on its own branch `task/<issue>-<slug>`, so tasks never mix.
 - **Gap**: a rule the agent broke, recorded on the task by the hooks.
+- **Feature group**: an issue that holds several tasks which only make sense together. Its member tasks are its sub-issues (needs a `flow` block).
 - **Reconcile**: the command that applies merges, owner comments and deployments to the task and the board.
 
 ## Who it is for

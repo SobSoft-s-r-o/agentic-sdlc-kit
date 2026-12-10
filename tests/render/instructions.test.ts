@@ -838,10 +838,74 @@ describe('the flow block', () => {
     expect(text).not.toContain('Backlog');
   });
 
-  it('changes only sdlc-task-tracking among the skills', () => {
-    for (const name of ['sdlc-delivery', 'sdlc-orientation'] as const) {
-      expect(skill(name, full(FLOW))).toBe(skill(name, full()));
-    }
+  it('changes only sdlc-task-tracking and sdlc-delivery among the skills', () => {
+    expect(skill('sdlc-orientation', full(FLOW))).toBe(skill('sdlc-orientation', full()));
+    expect(skill('sdlc-delivery', full(FLOW))).not.toBe(skill('sdlc-delivery', full()));
+  });
+
+  describe('feature groups', () => {
+    const GROUP_COMMANDS = [
+      'sdlc group new --title "<title>" --summary "<one line>"',
+      'sdlc group add <group> <issue>',
+      'sdlc group remove <group> <issue>',
+      'sdlc task new --type <id> --title "<title>" --summary "<one line>" --group <group>',
+    ];
+
+    it.each(HARNESSES)('%s: the block says what a group is, the keys and the inert rule, after the pull', harness => {
+      const text = blockText(full(FLOW), harness);
+      const group = text.slice(text.indexOf('A change that only makes sense to users once several tasks are in'), text.indexOf('### Review and pull requests'));
+      expect(group).not.toBe('');
+      expect(group).toContain('an issue labelled `sdlc:group` whose sub-issues are its member tasks');
+      expect(group).toContain('`sdlc group new --title "<title>" --summary "<one line>"`');
+      expect(group).toContain('`sdlc task new ... --group <n>`');
+      expect(group).toContain('`sdlc group add <group> <issue>`');
+      expect(group).toContain('`group: <issue number>` and `inert: true` or `inert: false`');
+      expect(group).toContain('every member but the one that wires the group in must leave its code inert when it merges');
+      expect(group).toContain('only one member may');
+      expect(group).toContain('`sdlc reconcile` closes it when every member is done or cancelled');
+      expect(text.indexOf('A change that only makes sense')).toBeGreaterThan(text.indexOf('Asked to take the next task'));
+      // The Ready paragraph tells the optional keys too.
+      expect(text).toContain('(a task of a feature group adds `group` and `inert`, see below)');
+    });
+
+    it.each(HARNESSES)('%s: sdlc-task-tracking has the commands, the rules, the errors and the group on the board', harness => {
+      const text = skill('sdlc-task-tracking', full(FLOW), harness);
+      const section = text.slice(text.indexOf('\n## Feature groups\n'), text.indexOf('\n## 4. Evidence before review'));
+      expect(section).not.toBe('');
+      for (const command of GROUP_COMMANDS) expect(section).toContain(command);
+      expect(section).toContain('groups need a flow block in sdlc.config.yaml');
+      expect(section).toContain('a task that already belongs to another group (the error names it: take it out with `group remove` first)');
+      expect(section).toContain('the error says to run `sdlc group add <group> <issue>`');
+      // The Ready block: the keys are optional, go together and have their own rows.
+      expect(text).toContain('`group` and `inert` are optional and go together');
+      expect(text).toContain('| `group` | Optional.');
+      expect(text).toContain('| `inert` | `true` or `false`');
+      // What the publish checks, and an error as the command prints it.
+      expect(section).toContain('A second `inert: false` in a group is refused, and the error names the member that has it.');
+      expect(section).toContain('group: #41 is not a sub-issue of group #40; run "sdlc group add 40 41" or name the group it belongs to');
+      expect(section).toContain('inert: #38 already has "inert: false" in group #40; only one member wires the group in');
+      expect(section).toContain('`group: #40` and `inert: yes` (or `no`)');
+      // Status and reconcile.
+      expect(section).toContain('`Groups (<n>)` section');
+      for (const action of ['group_closed', 'group_reopened', 'group_status']) expect(section).toContain(action);
+      // The section sits after the Ready block and before the evidence.
+      expect(text.indexOf('\n## Feature groups\n')).toBeGreaterThan(text.indexOf('### The Ready block of a plan'));
+    });
+
+    it.each(HARNESSES)('%s: sdlc-delivery tells a member to stay inert and leaves closing the group to reconcile', harness => {
+      const text = skill('sdlc-delivery', full(FLOW), harness);
+      expect(text).toContain('Feature groups: a member of a group is merged and delivered like any other task');
+      expect(text).toContain('must leave its code inert, as its plan said (`inert: true`)');
+      expect(text).toContain('Never close or reopen a group yourself');
+      expect(text.indexOf('Feature groups: a member')).toBeLessThan(text.indexOf('## 3. Deploy'));
+    });
+
+    it('says nothing of groups without a flow block', () => {
+      for (const cfg of [full(), minimal(), full(QUALITY)]) {
+        for (const name of SKILLS) expect(skill(name, cfg)).not.toMatch(/feature group|sdlc:group|sdlc group|inert/i);
+        expect(blockText(cfg)).not.toMatch(/feature group|sdlc:group|sdlc group|inert/i);
+      }
+    });
   });
 
   it.each(HARNESSES)('%s: with a flow block (golden)', harness => {
@@ -1125,6 +1189,11 @@ describe('the commands the text shows exist', () => {
         'sdlc task pull',
         'sdlc stage start <issue> <phase>',
         'sdlc task pull [<issue>] [--agent <name>]',
+        // The feature group commands, in the block and in the skill.
+        'sdlc group new --title "<title>" --summary "<one line>"',
+        'sdlc group add <group> <issue>',
+        'sdlc group remove <group> <issue>',
+        'sdlc task new --type <id> --title "<title>" --summary "<one line>" --group <group>',
       ]),
     );
     expect(found.flatMap(check)).toEqual([]);
