@@ -193,7 +193,8 @@ async function releaseGate(
  * release gate run on it, and the release PR into the default branch opened or updated.
  *
  * 1. The plan runs first (`write`: it assigns the milestone); a held plan, or one with no member, is refused
- *    before any git command. `readFile` is the plan's reader of the version file.
+ *    before any git command, and the plan itself refuses while `v<current>` is tagged and its release is not
+ *    finished. `readFile` is the plan's reader of the version file.
  * 2. `git fetch origin`; the base is `origin/<default>`. The version file and the changelog are read from it,
  *    so neither depends on the user's checkout. A version that is not the one the plan read is refused.
  * 3. The work is done in the linked worktree `.worktrees/release`, detached at the base: a new branch from the
@@ -220,6 +221,7 @@ export async function releaseCandidate(
   const plan = await planRelease(ctx, {
     ...(input.version !== undefined && { version: input.version }),
     readFile: input.readFile,
+    git: ctx.git,
     write: true,
   });
   if (plan.held) throw new Error(heldMessage(plan.groups));

@@ -5,6 +5,7 @@ import type { CommandContext } from '../../src/commands/context.js';
 import { loadConfig, typeRegistry, type Config } from '../../src/config/schema.js';
 import { newTask } from '../../src/core/stateMachine.js';
 import type { ReadyRecord, TaskState } from '../../src/core/types.js';
+import type { GitRunner } from '../../src/install/provision.js';
 import {
   planRelease,
   RELEASE_NEEDS_BLOCK,
@@ -53,12 +54,25 @@ function setup(config: Config = releaseCfg, version = '0.5.2') {
     if (text === undefined) throw new Error(`ENOENT: no such file ${path}`);
     return text;
   };
-  return { tracker, ctx, files, reads, readFile };
+  /** The tags on origin: name to the commit it points at (an annotated tag is listed peeled). */
+  const tags: Record<string, string> = {};
+  const gitCalls: string[] = [];
+  const git: GitRunner = async args => {
+    gitCalls.push(args.join(' '));
+    const [command, , , ref] = args;
+    if (command === 'ls-remote' && args[1] === '--tags' && args[2] === 'origin' && ref?.startsWith('refs/tags/')) {
+      const name = ref.slice('refs/tags/'.length);
+      const sha = tags[name];
+      return { stdout: sha === undefined ? '' : `${'0'.repeat(40)}\t${ref}\n${sha}\t${ref}^{}\n`, code: 0, stderr: '' };
+    }
+    throw new Error(`unexpected git ${args.join(' ')}`);
+  };
+  return { tracker, ctx, files, reads, readFile, tags, git, gitCalls };
 }
 type Harness = ReturnType<typeof setup>;
 
 const plan = (h: Harness, input: { version?: string; write?: boolean } = {}): Promise<ReleasePlan> =>
-  planRelease(h.ctx, { readFile: h.readFile, write: true, ...input });
+  planRelease(h.ctx, { readFile: h.readFile, git: h.git, write: true, ...input });
 
 function task(issue: number, type: string, overrides: Partial<TaskState> = {}): TaskState {
   return { ...newTask({ issue, type: types.get(type)!, summary: `Task ${issue}`, now: T0 }), ...overrides };
@@ -731,5 +745,93 @@ describe('the milestone', () => {
     expect(again.milestone).toEqual({ number: 1, title: 'v0.6.0' });
     expect([1, 2].map(issue => milestoneOf(h, issue))).toEqual([1, 1]);
     expect(h.tracker.milestones).toHaveLength(1);
+  });
+});
+
+describe('a current version that is tagged but whose release is not finished', () => {
+  const TAG = 't'.repeat(40);
+  const LATER = 'l'.repeat(40);
+  const REFUSED =
+    'v0.5.2 is tagged but its release is not finished: wait for the release to publish and for sdlc reconcile, or re-run its release workflow';
+
+  /** The release v0.5.2 was merged and tagged; its members #1 and #2 are still awaiting deployment, in milestone v0.5.2. */
+  function shippedNotReconciled(h: Harness): void {
+    h.tags['v0.5.2'] = TAG;
+    h.tracker.ancestors.add(`${A}>${TAG}`);
+    h.tracker.milestones.push({ number: 1, title: 'v0.5.2', state: 'open' });
+    seed(h, awaiting(1));
+    seed(h, awaiting(2, ['npm'], 'bugfix'));
+    for (const issue of [1, 2]) h.tracker.issues.find(i => i.number === issue)!.milestone = 1;
+  }
+
+  it('is refused when a member is in the tag: nothing is written and the milestone is not renamed', async () => {
+    const h = setup();
+    shippedNotReconciled(h);
+    // A member merged after the tag does not lift the refusal while a shipped one waits.
+    seed(h, awaiting(3, ['npm'], 'feature', { prs: [{ number: 53, scope: 'final', mergeSha: LATER }] }));
+
+    await expect(plan(h)).rejects.toThrow(REFUSED);
+
+    expect(h.gitCalls).toEqual(['ls-remote --tags origin refs/tags/v0.5.2 refs/tags/v0.5.2^{}']);
+    expect(h.tracker.writes).toBe(0);
+    expect(h.tracker.milestones).toEqual([{ number: 1, title: 'v0.5.2', state: 'open' }]);
+    expect([1, 2, 3].map(issue => milestoneOf(h, issue))).toEqual([1, 1, undefined]);
+  });
+
+  it('is refused also without write', async () => {
+    const h = setup();
+    shippedNotReconciled(h);
+
+    await expect(plan(h, { write: false })).rejects.toThrow(REFUSED);
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('plans the members merged after the tag, once the tagged ones are reconciled', async () => {
+    const h = setup();
+    h.tags['v0.5.2'] = TAG;
+    h.tracker.ancestors.add(`${A}>${TAG}`);
+    seed(h, done(1));
+    seed(h, awaiting(3, ['npm'], 'feature', { prs: [{ number: 53, scope: 'final', mergeSha: LATER }] }));
+
+    const result = await plan(h);
+
+    expect(result.members.map(m => m.issue)).toEqual([3]);
+    expect(result.milestone).toEqual({ number: 1, title: 'v0.6.0' });
+  });
+
+  it('keeps the current behaviour when v<current> is not tagged (a stale candidate): the plan goes on', async () => {
+    const h = setup();
+    seed(h, awaiting(1));
+
+    const result = await plan(h);
+
+    expect(result.version).toBe('0.6.0');
+    expect(result.milestone).toEqual({ number: 1, title: 'v0.6.0' });
+  });
+
+  it('names the step when origin cannot be asked for the tag, and writes nothing', async () => {
+    const h = setup();
+    seed(h, awaiting(1));
+    const git: GitRunner = async () => ({ stdout: '', code: 128, stderr: 'fatal: could not read from remote\n' });
+
+    await expect(planRelease(h.ctx, { readFile: h.readFile, git, write: true })).rejects.toThrow(
+      'cannot check whether v0.5.2 is tagged on origin: fatal: could not read from remote',
+    );
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('never renames a milestone titled v<current> or a lower version, even when it holds every member', async () => {
+    for (const title of ['v0.5.2', 'v0.5.1', 'v0.4.10']) {
+      const h = setup();
+      h.tracker.milestones.push({ number: 1, title, state: 'open' });
+      seed(h, awaiting(1));
+      h.tracker.issues.find(i => i.number === 1)!.milestone = 1;
+
+      const result = await plan(h);
+
+      expect(result.milestone, title).toEqual({ number: 2, title: 'v0.6.0' });
+      expect(h.tracker.milestones.map(m => m.title), title).toEqual([title, 'v0.6.0']);
+      expect(milestoneOf(h, 1), title).toBe(2);
+    }
   });
 });

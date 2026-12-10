@@ -42,6 +42,8 @@ export class FakeReleaseGit {
   localAhead = 0;
   /** Linked worktrees besides the main checkout. */
   worktrees: string[] = [];
+  /** The tags on origin, as `git ls-remote` lists them: name to the commit it points at. None by default. */
+  remoteTags: Record<string, string> = {};
   /** The newest `v*` tag reachable from the base; `undefined` when there is none. */
   tag: string | undefined = 'v0.5.2';
   /** What `merge --no-edit origin/main` does: its exit code and the paths it leaves unmerged. */
@@ -94,6 +96,11 @@ export class FakeReleaseGit {
     const [command] = args;
     if (line === 'worktree list --porcelain') {
       return ok([ROOT, ...this.worktrees].map(path => `worktree ${path}\nHEAD ${BASE}\nbranch refs/heads/main\n`).join('\n'));
+    }
+    if (command === 'ls-remote' && args[1] === '--tags' && args[2] === 'origin') {
+      const ref = args[3] ?? '';
+      const sha = this.remoteTags[ref.replace(/^refs\/tags\//, '')];
+      return ok(sha === undefined ? '' : `${sha}\t${ref}\n`);
     }
     if (line === 'fetch origin') return this.fetchCode === 0 ? ok() : fail(this.fetchCode, 'fatal: could not read from remote');
     if (line === 'rev-parse --verify origin/main^{commit}') return ok(`${BASE}\n`);

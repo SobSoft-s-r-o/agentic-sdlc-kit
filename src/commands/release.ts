@@ -120,6 +120,7 @@ export function registerReleaseCommand(program: Command, makeContext: ReleaseCon
           const plan = await planRelease(ctx, {
             ...(options.releaseVersion !== undefined && { version: options.releaseVersion }),
             readFile: originReader(ctx),
+            git: ctx.git,
             write: true,
           });
           // A held plan is an answer, not a failure: it is printed, and the exit code says it is not ready.

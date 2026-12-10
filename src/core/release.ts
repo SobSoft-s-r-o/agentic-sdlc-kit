@@ -128,6 +128,12 @@ const compareVersions = (a: Version, b: Version): number => {
   return 0;
 };
 
+/** Whether `version` is a valid `x.y.z` above `than` (also `x.y.z`); numbers compare as numbers. */
+export function versionAbove(version: string, than: string): boolean {
+  const [a, b] = [parseVersion(version), parseVersion(than)];
+  return a !== undefined && b !== undefined && compareVersions(a, b) > 0;
+}
+
 /**
  * The version a release gets. A feature makes it a minor bump; any other type, a bugfix included, a
  * patch. The highest bump of the types wins. A major version is only ever set by `override`, which

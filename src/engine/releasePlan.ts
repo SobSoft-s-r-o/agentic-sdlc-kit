@@ -2,9 +2,11 @@ import { isAbsolute } from 'node:path';
 import { reasonOf, trackerStep, type CommandContext } from '../commands/context.js';
 import type { Config } from '../config/schema.js';
 import { groupProgress, isCancelled, memberOf } from '../core/groups.js';
-import { nextVersion, readVersion, RELEASE_MILESTONE } from '../core/release.js';
+import { nextVersion, readVersion, RELEASE_MILESTONE, versionAbove } from '../core/release.js';
 import type { ReleaseConfig } from '../core/types.js';
+import type { GitRunner } from '../install/provision.js';
 import type { IssueInfo, MilestoneInfo, TrackedTask } from '../tracker/types.js';
+import { mergeShasOf } from './deployments.js';
 import { lookbackScan, memberTasks } from './reconcile.js';
 
 /** What every `sdlc release` command is refused with when the config has no `release` block. */
@@ -57,6 +59,11 @@ export interface ReleasePlan {
   milestone?: { number: number; title: string };
 }
 
+/** The refusal of a plan while the current version is tagged and a member that the tag holds still waits. */
+export const unfinishedRelease = (current: string): string =>
+  `v${current} is tagged but its release is not finished: wait for the release to publish and for sdlc reconcile, ` +
+  'or re-run its release workflow';
+
 /** The `release` block of the config, or a refusal that points at the file. */
 export function requireRelease(cfg: Config): ReleaseConfig {
   if (cfg.release === undefined) throw new Error(RELEASE_NEEDS_BLOCK);
@@ -105,6 +112,54 @@ function releaseMembers(cfg: Config, tasks: readonly TrackedTask[]): TrackedTask
 /** A member that merged: awaiting deployment or done, and not a cancelled task, which never ships. */
 const merged = ({ issue, state }: TrackedTask): boolean =>
   (state.status === 'awaiting_deployment' || state.status === 'done') && !isCancelled(memberOf(issue, state));
+
+/**
+ * The commit the tag `v<version>` points at on origin (an annotated tag peeled), or `undefined` when origin has
+ * no such tag. Asked with `git ls-remote`, so a tag that was not fetched counts; a failed call is an error.
+ */
+async function taggedCommit(git: GitRunner, version: string): Promise<string | undefined> {
+  const ref = `refs/tags/v${version}`;
+  const result = await git(['ls-remote', '--tags', 'origin', ref, `${ref}^{}`]);
+  if (result.code !== 0) {
+    const why = result.stderr.trim().split('\n')[0] || `exit ${result.code}`;
+    throw new Error(`cannot check whether v${version} is tagged on origin: ${why}`);
+  }
+  const shas = new Map<string, string>();
+  for (const line of result.stdout.split('\n')) {
+    const [sha, name] = line.trim().split(/\s+/);
+    if (sha && name) shas.set(name, sha);
+  }
+  return shas.get(`${ref}^{}`) ?? shas.get(ref);
+}
+
+/**
+ * Refuses the plan while `v<current>` is tagged on origin and a release member is in that tag: the release PR of
+ * `v<current>` merged, but the release was not published yet (or its workflow failed), or `sdlc reconcile` has not
+ * run since, so the members it shipped still await deployment. Planning on would bump past `v<current>` and list
+ * them again. A member is in the tag when every merge commit of its PRs is an ancestor of the tagged commit, the
+ * rule reconcile uses to mark a release target deployed. Members merged after the tag are not in it and are planned.
+ */
+async function refuseUnfinishedRelease(
+  ctx: CommandContext,
+  git: GitRunner,
+  current: string,
+  tasks: readonly TrackedTask[],
+): Promise<void> {
+  const tagged = await taggedCommit(git, current);
+  if (tagged === undefined) return;
+  for (const task of tasks) {
+    const shas = mergeShasOf(task.state);
+    if (shas.length === 0) continue;
+    let inTag = true;
+    for (const sha of shas) {
+      if (!(await trackerStep('isAncestor', task.issue, () => ctx.tracker.isAncestor(sha, tagged)))) {
+        inTag = false;
+        break;
+      }
+    }
+    if (inTag) throw new Error(unfinishedRelease(current));
+  }
+}
 
 interface GroupCheck {
   groups: ReleaseGroup[];
@@ -160,14 +215,16 @@ async function checkGroups(
  * Writes the milestone of the release and puts the members in it, and each group that ships complete.
  * The milestone is, in this order:
  * 1. the open `v<version>`, when there is one (a re-run);
- * 2. else the one open release milestone (`v<x.y.z>`) that holds any member, renamed to `v<version>`: a re-run
- *    with another version must not leave a second milestone. When members sit in two or more, none is renamed;
+ * 2. else the one open release milestone (`v<x.y.z>`) above `current` that holds any member, renamed to
+ *    `v<version>`: a re-run with another version must not leave a second milestone. When members sit in two or
+ *    more, none is renamed; a milestone of `current` or a lower version is never renamed;
  * 3. else a new one.
  * A member in another open release milestone is moved. An issue already in the milestone is left alone, so a
  * re-run writes nothing. A closed `v<version>` is refused, as GitHub refuses a second milestone with that title.
  */
 async function writeMilestone(
   ctx: CommandContext,
+  current: string,
   version: string,
   members: readonly TrackedTask[],
   check: GroupCheck,
@@ -187,8 +244,12 @@ async function writeMilestone(
   const open = all.filter(milestone => milestone.state === 'open');
   let target: MilestoneInfo | undefined = open.find(milestone => milestone.title === title);
   if (target === undefined) {
+    // A milestone of `v<current>` or a lower version belongs to a release that was cut: it is never renamed.
     const holding = open.filter(
-      milestone => RELEASE_MILESTONE.test(milestone.title) && [...read.values()].includes(milestone.number),
+      milestone =>
+        RELEASE_MILESTONE.test(milestone.title) &&
+        versionAbove(milestone.title.slice(1), current) &&
+        [...read.values()].includes(milestone.number),
     );
     if (holding.length === 1) {
       await trackerStep('updateMilestone', undefined, () => ctx.tracker.updateMilestone(holding[0].number, { title }));
@@ -219,12 +280,14 @@ async function writeMilestone(
  * groups are checked as `checkGroups` says; a plan with a `holding` group is `held`.
  *
  * With `write`, a plan that is not held writes the milestone (`writeMilestone`) and names it; a held plan
- * writes nothing. `readFile` reads a file relative to the repository root; the version file's path is
- * refused before it is read when it is absolute or has a `..` segment. Needs the `release` block.
+ * writes nothing. A plan that is not held is refused, with nothing written, while `v<current>` is tagged on origin
+ * and a member is in that tag (`refuseUnfinishedRelease`); `git` runs in the main checkout for that check.
+ * `readFile` reads a file relative to the repository root; the version file's path is refused before it is read
+ * when it is absolute or has a `..` segment. Needs the `release` block.
  */
 export async function planRelease(
   ctx: CommandContext,
-  input: { version?: string; readFile: (path: string) => Promise<string>; write: boolean },
+  input: { version?: string; readFile: (path: string) => Promise<string>; git: GitRunner; write: boolean },
 ): Promise<ReleasePlan> {
   const release = requireRelease(ctx.cfg);
   const versionFile = repoRelativePath('release.version_file', release.versionFile);
@@ -251,6 +314,7 @@ export async function planRelease(
       targets: [...task.state.pendingTargets].sort(),
     }),
   );
-  const milestone = input.write && !held ? await writeMilestone(ctx, version, tasks, check) : undefined;
+  if (!held) await refuseUnfinishedRelease(ctx, input.git, current, tasks);
+  const milestone = input.write && !held ? await writeMilestone(ctx, current, version, tasks, check) : undefined;
   return { current, version, reason, members, groups: check.groups, held, ...(milestone && { milestone }) };
 }

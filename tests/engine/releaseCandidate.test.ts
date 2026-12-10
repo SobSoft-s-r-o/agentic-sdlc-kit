@@ -171,7 +171,7 @@ describe('releaseCandidate refuses', () => {
     await expect(h.candidate()).rejects.toThrow(
       '.worktrees/release is left from an earlier run: remove it with git worktree remove .worktrees/release',
     );
-    expect(h.git.lines()).toEqual(['worktree list --porcelain']);
+    expect(h.git.lines()).toEqual(['ls-remote --tags origin refs/tags/v0.5.2 refs/tags/v0.5.2^{}', 'worktree list --porcelain']);
   });
 
   it('when origin/main holds another version than the plan read, before a worktree is added', async () => {

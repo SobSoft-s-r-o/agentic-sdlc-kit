@@ -249,6 +249,27 @@ describe('sdlc release plan', () => {
     expect(h.tracker.writes).toBe(0);
   });
 
+  it('exits 1 and writes nothing while v<current> is tagged and a member is in the tag, for plan and candidate', async () => {
+    for (const command of ['plan', 'candidate']) {
+      const h = setup();
+      const merge = 'a'.repeat(40);
+      const tagged = 't'.repeat(40);
+      h.tracker.seedTask({ ...awaiting(1), prs: [{ number: 51, scope: 'final', mergeSha: merge }] });
+      h.tracker.ancestors.add(`${merge}>${tagged}`);
+      h.git.remoteTags['v0.5.2'] = tagged;
+
+      await run(program(h), 'release', command);
+
+      expect(process.exitCode, command).toBe(1);
+      expect(h.err.join('\n'), command).toContain(
+        'v0.5.2 is tagged but its release is not finished: wait for the release to publish and for sdlc reconcile, or re-run its release workflow',
+      );
+      expect(h.tracker.writes, command).toBe(0);
+      expect(h.git.lines().some(line => line.startsWith('worktree add')), command).toBe(false);
+      process.exitCode = undefined;
+    }
+  });
+
   it('prints the plan as JSON with --json, held or not', async () => {
     const h = setup();
     h.tracker.seedTask(awaiting(1));
@@ -327,7 +348,11 @@ describe('sdlc release plan', () => {
     await run(program(h), 'release', 'plan', '--json');
 
     expect(JSON.parse(h.out[0] as string)).toMatchObject({ current: '0.5.2', version: '0.5.3' });
-    expect(h.git.lines('main')).toEqual(['fetch origin', 'show origin/main:package.json']);
+    expect(h.git.lines('main')).toEqual([
+      'fetch origin',
+      'show origin/main:package.json',
+      'ls-remote --tags origin refs/tags/v0.5.2 refs/tags/v0.5.2^{}',
+    ]);
   });
 
   it('says which file it could not read when the version file is not on origin', async () => {
