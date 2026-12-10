@@ -36,10 +36,15 @@ async function readSummary(file: string): Promise<string> {
 /** What a failed read of the tracker leaves: nothing was posted and the state is as it was. */
 const READ_HINT = 'the state was not changed';
 
-/** The stored `inert` of member `member` of a group: its checked Ready record, or `undefined` when it has none or is no task. */
+/**
+ * The stored `inert` of member `member` of a group: its checked Ready record, or `undefined` when it has none,
+ * is no task, or was cancelled. A cancelled task never merges, so it never wired the group in and does not
+ * count; a task that completed did, and does.
+ */
 async function storedInert(ctx: CommandContext, member: number): Promise<boolean | undefined> {
   try {
-    return (await ctx.tracker.getTask(member)).state.stages.planning?.ready?.inert;
+    const { state } = await ctx.tracker.getTask(member);
+    return state.outcome === 'cancelled' ? undefined : state.stages.planning?.ready?.inert;
   } catch (error) {
     // A sub-issue without a state comment is not a task: it has no Ready record to conflict with.
     if (error instanceof NoStateCommentError) return undefined;

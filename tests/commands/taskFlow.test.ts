@@ -1043,6 +1043,40 @@ describe('stagePublish', () => {
         expect(state.stages.planning).toMatchObject({ revision: 2, ready: { group, inert: false, risk: 'high' } });
       });
 
+      /** A member of `group` that ended with `outcome` and whose stored plan says `inert: false`, seeded as it was left. */
+      function seedEndedWiringMember(h: Harness, group: number, issue: number, outcome: 'completed' | 'cancelled'): void {
+        const state: TaskState = {
+          ...newTaskState({ issue, type: BUILTIN_TYPES.find(t => t.id === 'feature')!, summary: 'Wires the group in', now: BEFORE }),
+          status: 'done',
+          waitingOn: 'none',
+          outcome,
+          stages: { planning: { revision: 1, ready: { ...READY, group, inert: false } } },
+        };
+        h.tracker.seedTask(state, { open: false });
+        h.tracker.parents.set(issue, group);
+      }
+
+      it('does not let a cancelled member with inert false block another member: it never merged, so it never wired the group in', async () => {
+        const h = setup(flowCfg);
+        const { group, issue } = await groupWithTask(h);
+        seedEndedWiringMember(h, group, 50, 'cancelled');
+
+        const state = await publish(h, issue, planOf({ group, inert: false }));
+        expect(state.stages.planning?.ready).toMatchObject({ group, inert: false });
+      });
+
+      it('lets a completed member with inert false keep blocking another member: it wired the group in', async () => {
+        const h = setup(flowCfg);
+        const { group, issue } = await groupWithTask(h);
+        seedEndedWiringMember(h, group, 50, 'completed');
+
+        const error = await refusedPlan(h, issue, planOf({ group, inert: false }));
+        expect(error.message.split('\n')).toEqual([
+          HEAD(issue),
+          `  - inert: #50 already has "inert: false" in group #${group}; only one member wires the group in`,
+        ]);
+      });
+
       it('lets a member say inert false when the others say true, and when a sub-issue is not a task', async () => {
         const h = setup(flowCfg);
         const { group, issue } = await groupWithTask(h);
