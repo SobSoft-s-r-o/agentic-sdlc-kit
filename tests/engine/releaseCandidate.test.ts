@@ -667,4 +667,17 @@ describe('releasePrBody', () => {
     expect(parsePrBody(body)).toMatchObject({ issues: [], scopeRecognized: true });
     expect(body.split('\n').filter(line => /^\s*[-*]?\s*(related|scope)/i.test(line))).toEqual([]);
   });
+
+  it('writes no closing keyword nor issue reference from a title, so merging the release PR closes no issue', () => {
+    const body = releasePrBody({
+      ...input,
+      members: [{ issue: 38, title: 'Fixes #13 and closes #14', type: 'bugfix', targets: ['npm'] }],
+      groups: [{ issue: 100, title: 'Resolves #15 and owner/repo#16', state: 'complete', holding: [] }],
+    });
+
+    expect(body).not.toMatch(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#\d+/i);
+    expect(body).not.toMatch(/#1[3-6]\b/);
+    expect(body).toContain('- #38 Fixes');
+    expect(parsePrBody(body)).toMatchObject({ issues: [], scopeRecognized: true });
+  });
 });

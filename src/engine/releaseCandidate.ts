@@ -69,10 +69,17 @@ export interface ReleasePrBodyInput {
 const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /**
+ * A title on one line, with a word joiner (U+2060) after each `#` or `GH-` that a digit follows: GitHub then
+ * reads no issue reference in it, so a title such as `Fixes #13` cannot close #13 when the release PR merges.
+ */
+const titleLine = (text: string): string => oneLine(text).replace(/(#|\bGH-)(?=\d)/gi, '$1\u2060');
+
+/**
  * The body of the release PR. It starts with `Release: v<version>`, `Base: <sha>` and `Includes #a, #b`, then
  * lists the members, the groups, the gate and the notes. It never says `Related to` and has no `Scope:` line, so
  * `reconcile` never takes the release PR for a task's PR. Titles and the gate text are put on one line after a
- * fixed prefix, so a title that reads `Related to #12` cannot start a line either.
+ * fixed prefix, so a title that reads `Related to #12` cannot start a line either, and the issue references in
+ * titles are broken (`titleLine`), so a title that reads `Fixes #13` closes nothing when the PR merges.
  */
 export function releasePrBody(input: ReleasePrBodyInput): string {
   const lines = [
@@ -83,11 +90,11 @@ export function releasePrBody(input: ReleasePrBodyInput): string {
     '### Members',
     '',
     ...input.members.map(
-      member => `- #${member.issue} ${oneLine(member.title)} (${member.type}; waits on ${member.targets.join(', ')})`,
+      member => `- #${member.issue} ${titleLine(member.title)} (${member.type}; waits on ${member.targets.join(', ')})`,
     ),
   ];
   if (input.groups.length > 0) {
-    lines.push('', '### Groups', '', ...input.groups.map(group => `- #${group.issue} ${oneLine(group.title)}: ${group.state}`));
+    lines.push('', '### Groups', '', ...input.groups.map(group => `- #${group.issue} ${titleLine(group.title)}: ${group.state}`));
   }
   lines.push('', '### Release gate', '', `- ${oneLine(input.gate)}`);
   if (input.notes !== undefined && input.notes.length > 0) {
