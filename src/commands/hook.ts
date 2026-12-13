@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { dirname, relative, sep } from 'node:path';
 import type { Command } from 'commander';
-import { typeRegistry, type Config, type MergePolicy } from '../config/schema.js';
+import { DEFAULT_MERGE_POLICY, typeRegistry, type Config, type MergePolicy } from '../config/schema.js';
 import { APPROVAL_ACTIONS, normalizeCommentUrl, recordedRefs, type ApprovalAction } from '../core/approvals.js';
 import { editsAllowed } from '../core/edits.js';
 import { parseOwnerCommand } from '../core/ownerCommand.js';
@@ -94,7 +94,7 @@ export interface HookContext {
   loadConfig(root: string): Config | undefined;
   /**
    * The command line named the config file (`--config <path>`): then `loadConfig` answers with that
-   * file for every root, and the mode is not read from the main checkout (see `effectiveMode`).
+   * file for every root, and the mode and the merge policy are not read from the main checkout (see `effectiveMode`).
    */
   explicitConfig?: boolean;
   /** Called only when an event needs a task (an edit that is not cached, a session start or an approval prompt). */
@@ -171,17 +171,27 @@ const NO_OUTCOME: HookOutcome = { context: [], warnings: [] };
  * The mode a hook applies: the one of the main checkout's config, so that `sdlc config set mode` in
  * the main checkout reaches every worktree at once, without a commit. The worktree's own mode counts
  * when `--config` named the file (`explicitConfig`) or the main checkout has no usable config (none,
- * or one that does not load: the caller passes `undefined` for it). Nothing else is taken from main.
+ * or one that does not load: the caller passes `undefined` for it). Nothing else is taken from main
+ * but the merge policy (see `effectiveMergePolicy`).
  */
 export function effectiveMode(worktreeCfg: Config, mainCfg: Config | undefined, explicitConfig: boolean): Config['mode'] {
   return explicitConfig || mainCfg === undefined ? worktreeCfg.mode : mainCfg.mode;
 }
 
 /**
- * The config a hook runs on: the checkout's own, with the mode of the main checkout's (see
- * `effectiveMode`). A config of the checkout that is missing or invalid is the hook's problem, as
- * ever (it is skipped); the main checkout's is only an override, so whatever is wrong with it is
- * ignored.
+ * The merge policy a hook applies: the one of the main checkout's config, like the mode, so that a
+ * worktree cannot loosen it by editing its own `sdlc.config.yaml`. The worktree's own policy counts
+ * in the same cases as for the mode (see `effectiveMode`).
+ */
+export function effectiveMergePolicy(worktreeCfg: Config, mainCfg: Config | undefined, explicitConfig: boolean): MergePolicy {
+  return explicitConfig || mainCfg === undefined ? worktreeCfg.mergePolicy : mainCfg.mergePolicy;
+}
+
+/**
+ * The config a hook runs on: the checkout's own, with the mode and the merge policy of the main
+ * checkout's (see `effectiveMode`, `effectiveMergePolicy`). A config of the checkout that is missing
+ * or invalid is the hook's problem, as ever (it is skipped); the main checkout's is only an
+ * override, so whatever is wrong with it is ignored.
  */
 function configFor(ctx: HookContext, checkout: Checkout): Config {
   const cfg = ctx.loadConfig(checkout.root);
@@ -198,7 +208,8 @@ function configFor(ctx: HookContext, checkout: Checkout): Config {
     }
   }
   const mode = effectiveMode(cfg, mainCfg, explicit);
-  return mode === cfg.mode ? cfg : { ...cfg, mode };
+  const mergePolicy = effectiveMergePolicy(cfg, mainCfg, explicit);
+  return mode === cfg.mode && mergePolicy === cfg.mergePolicy ? cfg : { ...cfg, mode, mergePolicy };
 }
 
 /** One line for the stderr skip message: white space collapsed, and not unreasonably long. */
@@ -392,12 +403,9 @@ async function judgeEdit(env: HookEnv, tool: Extract<ToolCall, { category: 'edit
 }
 
 /**
- * The merge policy of a hook that has no config (it runs outside every checkout): the default one,
- * which is the strictest, so a `gh pr merge` there warns as the rule's own text says.
+ * The rules a shell command or a subagent dispatch breaks; they need no checkout, only the merge
+ * policy (a hook that runs outside every checkout has no config, so it passes the default one).
  */
-const DEFAULT_MERGE_POLICY: MergePolicy = 'owner_only';
-
-/** The rules a shell command or a subagent dispatch breaks; they need no checkout, only the merge policy. */
 function otherViolations(tool: Exclude<ToolCall, { category: 'edit' }>, mergePolicy: MergePolicy): Violation[] {
   return tool.category === 'shell'
     ? shellViolations(tool.command, mergePolicy)

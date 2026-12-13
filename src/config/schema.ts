@@ -48,6 +48,8 @@ export const GATE_LEVELS = ['unit', 'integration', 'e2e'] as const;
 const HARNESSES = ['claude', 'codex', 'gemini', 'agents-md'] as const;
 const DEPLOY_VIA = ['script', 'actions', 'manual', 'release'] as const;
 const MERGE_POLICIES = ['owner_only', 'agent_on_request', 'agent_when_green'] as const;
+/** The merge policy of a config that names none, and of a hook that has no config to read. */
+export const DEFAULT_MERGE_POLICY = 'owner_only' satisfies (typeof MERGE_POLICIES)[number];
 
 export type Harness = (typeof HARNESSES)[number];
 
@@ -246,7 +248,7 @@ const RawConfigSchema = z
      */
     agents: z.array(nonEmpty).default([]),
     content_language: nonEmpty.default('en'),
-    merge_policy: z.enum(MERGE_POLICIES).default('owner_only'),
+    merge_policy: z.enum(MERGE_POLICIES).default(DEFAULT_MERGE_POLICY),
     quality_gate: z.array(command).default([]),
     /** Only with `merge_policy: agent_when_green`: the paths the merge gates look at. Absent means none. */
     merge: RawMergeSchema.optional(),

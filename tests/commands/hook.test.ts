@@ -8,6 +8,7 @@ import {
   APPROVAL_OUTCOME_UNKNOWN,
   DEADLINE_MS,
   DEFAULT_DEADLINE_MS,
+  effectiveMergePolicy,
   effectiveMode,
   GIT_TIMEOUT_MS,
   PROMPT_DEADLINE_MS,
@@ -909,7 +910,7 @@ describe('runHook pre-tool: finishing the worktree the session was started in', 
   });
 });
 
-describe('runHook: the mode comes from the main checkout', () => {
+describe('runHook: the mode and the merge policy come from the main checkout', () => {
   const worktreeDir = (): string => join(repo.root, '.worktrees', '7-y');
   /** An edit outside any task, from a worktree on a branch that names none. */
   const editFromWorktree = (): string => claudeWrite(join(worktreeDir(), 'src', 'a.ts'), worktreeDir());
@@ -941,15 +942,15 @@ describe('runHook: the mode comes from the main checkout', () => {
     expect(gapLines()).toMatchObject([{ rule: 'no-task', blocked: false }]);
   });
 
-  it('takes nothing but the mode from main: the worktree keeps its own owners and the rest', async () => {
+  it('takes nothing but the mode and the merge policy from main: the worktree keeps its own owners and the rest', async () => {
     repo.git('worktree', 'add', '-q', '-b', 'task/8-z', '.worktrees/8-z');
     tracker.seedTask(feature(8, true));
     const seen: Config[] = [];
-    const worktree = { ...observe, owners: ['worktree-owner'] };
+    const worktree = { ...observe, owners: ['worktree-owner'], mergePolicy: 'agent_on_request' as const };
 
     const result = await run('claude', 'session-start', {
       stdin: sessionStart({}, join(repo.root, '.worktrees', '8-z')),
-      loadConfig: byRoot(worktree, { ...enforce, owners: ['main-owner'] }),
+      loadConfig: byRoot(worktree, { ...enforce, owners: ['main-owner'], mergePolicy: 'owner_only' }),
       makeTracker: cfg => {
         seen.push(cfg);
         return tracker;
@@ -958,6 +959,66 @@ describe('runHook: the mode comes from the main checkout', () => {
 
     expect(result.stderr).toEqual([]);
     expect(seen).toMatchObject([{ mode: 'enforce', owners: ['worktree-owner'] }]);
+  });
+
+  describe('the merge policy', () => {
+    const merge = (): string => payload(worktreeDir(), 'Bash', { command: 'gh pr merge 3' });
+    const withPolicy = (cfg: Config, mergePolicy: Config['mergePolicy']): Config => ({ ...cfg, mergePolicy });
+
+    it('comes from main: a worktree config that loosens it to agent_on_request is still held to owner_only', async () => {
+      const result = await claudePreTool(merge(), {
+        loadConfig: byRoot(withPolicy(enforce, 'agent_on_request'), withPolicy(enforce, 'owner_only')),
+      });
+
+      expect(denyReason(result.stdout)).toBe(
+        'sdlc (enforce): only the owner merges a PR; hand it over with "sdlc review handoff" and wait',
+      );
+      expect(gapLines()).toMatchObject([{ rule: 'agent-merge', blocked: true }]);
+    });
+
+    it('and the other way round: main on agent_on_request lets the merge through, whatever the worktree says', async () => {
+      const result = await claudePreTool(merge(), {
+        loadConfig: byRoot(withPolicy(enforce, 'owner_only'), withPolicy(enforce, 'agent_on_request')),
+      });
+
+      expect(result.stdout).toBe('');
+      expect(gapLines()).toEqual([]);
+    });
+
+    it('is the main one for agent_when_green too', async () => {
+      const result = await claudePreTool(merge(), {
+        loadConfig: byRoot(withPolicy(enforce, 'agent_on_request'), withPolicy(enforce, 'agent_when_green')),
+      });
+
+      expect(denyReason(result.stdout)).toContain('merge through "sdlc merge <issue> --pr <n>"');
+    });
+
+    it.each([
+      ['is missing', undefined],
+      ['holds invalid YAML', 'throw'],
+    ] as const)('falls back to the worktree policy when the main config %s', async (_name, main) => {
+      const denied = await claudePreTool(merge(), { loadConfig: byRoot(withPolicy(enforce, 'owner_only'), main) });
+      expect(denied.stderr).toEqual([]);
+      expect(denyReason(denied.stdout)).toContain('only the owner merges a PR');
+
+      const allowed = await claudePreTool(merge(), { loadConfig: byRoot(withPolicy(enforce, 'agent_on_request'), main) });
+      expect(allowed.stderr).toEqual([]);
+      expect(allowed.stdout).toBe('');
+    });
+
+    it('--config wins: the explicit file decides, and main is not asked', async () => {
+      const seen: string[] = [];
+      const result = await claudePreTool(merge(), {
+        explicitConfig: true,
+        loadConfig: dir => {
+          seen.push(dir);
+          return withPolicy(enforce, dir === root ? 'owner_only' : 'agent_on_request');
+        },
+      });
+
+      expect(result.stdout).toBe('');
+      expect(seen).toEqual([join(root, '.worktrees', '7-y')]);
+    });
   });
 
   it.each([
@@ -1022,6 +1083,18 @@ describe('effectiveMode', () => {
     expect(effectiveMode(observe, enforce, true)).toBe('observe');
     expect(effectiveMode(enforce, undefined, false)).toBe('enforce');
     expect(effectiveMode(observe, undefined, true)).toBe('observe');
+  });
+});
+
+describe('effectiveMergePolicy', () => {
+  it('is the main checkout policy, unless the config was named explicitly or main has none', () => {
+    const owner: Config = { ...enforce, mergePolicy: 'owner_only' };
+    const onRequest: Config = { ...enforce, mergePolicy: 'agent_on_request' };
+    expect(effectiveMergePolicy(onRequest, owner, false)).toBe('owner_only');
+    expect(effectiveMergePolicy(owner, onRequest, false)).toBe('agent_on_request');
+    expect(effectiveMergePolicy(onRequest, owner, true)).toBe('agent_on_request');
+    expect(effectiveMergePolicy(onRequest, undefined, false)).toBe('agent_on_request');
+    expect(effectiveMergePolicy(owner, undefined, true)).toBe('owner_only');
   });
 });
 
