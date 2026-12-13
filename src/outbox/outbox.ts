@@ -68,14 +68,24 @@ export const isQueueableCommandPath = (path: string): boolean =>
 const REFUSED_OPTIONS: readonly string[] = ['--config', '--verify', '--json', '--dry-run', '--from-prompt'];
 
 /**
+ * Options a queueable command refuses, as the words that name the command: `evidence add --pr` binds
+ * the evidence to the head commit the PR has when the command runs, and a replay later would bind
+ * whatever head it has then, so that run is never queued (the same command without `--pr` still is).
+ */
+const REFUSED_OPTIONS_BY_COMMAND: ReadonlyMap<string, readonly string[]> = new Map([['evidence add', ['--pr']]]);
+
+/**
  * Whether `argv` is a command line `sdlc sync` may run: it starts with the words of a queueable
  * command (no global option before them) and holds none of `--config`, `--verify`, `--json`,
- * `--dry-run` and `--from-prompt`, in either `--x v` or `--x=v` form. Sync checks every line with
- * this before it runs it, so a line written by hand cannot make it run anything else.
+ * `--dry-run` and `--from-prompt`, nor an option that command refuses (`evidence add --pr`), in
+ * either `--x v` or `--x=v` form. Sync checks every line with this before it runs it, so a line
+ * written by hand cannot make it run anything else.
  */
 export function isQueueableArgv(argv: readonly string[]): boolean {
-  if (!QUEUEABLE_COMMANDS.some(words => words.every((word, index) => argv[index] === word))) return false;
-  return !argv.some(arg => REFUSED_OPTIONS.some(option => arg === option || arg.startsWith(`${option}=`)));
+  const command = QUEUEABLE_COMMANDS.find(words => words.every((word, index) => argv[index] === word));
+  if (command === undefined) return false;
+  const refused = [...REFUSED_OPTIONS, ...(REFUSED_OPTIONS_BY_COMMAND.get(command.join(' ')) ?? [])];
+  return !argv.some(arg => refused.some(option => arg === option || arg.startsWith(`${option}=`)));
 }
 
 /** `argv` with the value of `--file` (both forms) as an absolute path, since sync runs from another directory. */
