@@ -69,10 +69,21 @@ export interface ReleasePrBodyInput {
 const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /**
- * A title on one line, with a word joiner (U+2060) after each `#` or `GH-` that a digit follows: GitHub then
- * reads no issue reference in it, so a title such as `Fixes #13` cannot close #13 when the release PR merges.
+ * GitHub's closing keywords (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved) as whole words,
+ * where an issue reference follows: `#13`, `GH-13`, `owner/repo#13` or an issue URL, after an optional colon.
  */
-const titleLine = (text: string): string => oneLine(text).replace(/(#|\bGH-)(?=\d)/gi, '$1\u2060');
+const CLOSING_KEYWORD =
+  /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b(?=:?\s+(?:#|GH-|https?:\/\/|[\w.-]+\/[\w.-]+#))/gi;
+
+/**
+ * A title on one line, with a word joiner (U+2060) after the first letter of each closing keyword and after each
+ * `#` or `GH-` that a digit follows. GitHub then reads neither a closing keyword nor an issue reference in it, so a
+ * title such as `Fixes #13` or `Fixes https://github.com/o/r/issues/13` closes nothing when the release PR merges.
+ */
+const titleLine = (text: string): string =>
+  oneLine(text)
+    .replace(CLOSING_KEYWORD, (word: string) => `${word[0]}\u2060${word.slice(1)}`)
+    .replace(/(#|\bGH-)(?=\d)/gi, '$1\u2060');
 
 /**
  * The body of the release PR. It starts with `Release: v<version>`, `Base: <sha>` and `Includes #a, #b`, then

@@ -833,7 +833,32 @@ describe('releasePrBody', () => {
 
     expect(body).not.toMatch(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#\d+/i);
     expect(body).not.toMatch(/#1[3-6]\b/);
-    expect(body).toContain('- #38 Fixes');
+    expect(body).toContain('- #38 F\u2060ixes');
     expect(parsePrBody(body)).toMatchObject({ issues: [], scopeRecognized: true });
+  });
+
+  it.each([
+    'Fixes https://github.com/owner/repo/issues/13',
+    'closes: https://github.com/owner/repo/issues/13',
+    'RESOLVED owner/repo#13',
+    'fix GH-13',
+  ])('writes no closing keyword GitHub would read from the title %j', title => {
+    const body = releasePrBody({
+      ...input,
+      members: [{ issue: 38, title, type: 'bugfix', targets: ['npm'] }],
+      groups: [{ issue: 100, title, state: 'complete', holding: [] }],
+    });
+
+    expect(body).not.toMatch(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b/i);
+    expect(body.replace(/\u2060/g, '')).toContain(title);
+  });
+
+  it('leaves a keyword with no issue reference after it, and words that only contain one, as they are', () => {
+    const body = releasePrBody({
+      ...input,
+      members: [{ issue: 38, title: 'Fix the cart; prefix fixtures for closeness', type: 'bugfix', targets: ['npm'] }],
+    });
+
+    expect(body).toContain('- #38 Fix the cart; prefix fixtures for closeness');
   });
 });
