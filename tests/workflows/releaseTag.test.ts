@@ -866,16 +866,16 @@ describe('CONTRIBUTING.md "Later releases"', () => {
 });
 
 describe('CHANGELOG.md', () => {
-  it('has an [Unreleased] line for the tag workflow', () => {
+  it('has a [0.6.0] line for the tag workflow', () => {
     const changelog = read('CHANGELOG.md');
-    const unreleased = changelog.slice(changelog.indexOf('## [Unreleased]'), changelog.indexOf('\n## [', changelog.indexOf('## [Unreleased]') + 1));
+    const unreleased = changelog.slice(changelog.indexOf('## [0.6.0] '), changelog.indexOf('\n## [', changelog.indexOf('## [0.6.0] ') + 1));
     expect(unreleased).toContain('release-tag.yml');
     expect(unreleased).toContain('(#44)');
   });
 
   it('says that release.yml now runs publish and github-release in the environment npm and only on a tag', () => {
     const changelog = read('CHANGELOG.md');
-    const unreleased = changelog.slice(changelog.indexOf('## [Unreleased]'), changelog.indexOf('\n## [', changelog.indexOf('## [Unreleased]') + 1));
+    const unreleased = changelog.slice(changelog.indexOf('## [0.6.0] '), changelog.indexOf('\n## [', changelog.indexOf('## [0.6.0] ') + 1));
     expect(unreleased).toContain('environment `npm`');
     expect(unreleased).toContain('refs/tags/v<version>');
     expect(unreleased).not.toContain('gains a `workflow_dispatch` trigger and nothing else');
