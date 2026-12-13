@@ -413,3 +413,91 @@ describe('the changelog', () => {
     expect(entries).toContain('#44');
   });
 });
+
+describe('release PRs, deploys on merge and the wording of the gates', () => {
+  const agentMerges = section(control, 'Agent merges');
+  const entries = unreleased();
+
+  it('keeps a release PR out of the cases `sdlc merge` hands to the owner', () => {
+    expect(lifecycle).not.toContain('and always for a release PR');
+    expect(lifecycle).toContain('A release PR is a different case: it is never handled by `sdlc merge` or `sdlc review handoff`');
+    expect(agentMerges).toContain('never goes through `sdlc merge` or `sdlc review handoff`');
+    expect(agentMerges).toContain('`review handoff` refuses it too');
+    expect(entries).toContain('so is it by `sdlc review handoff`');
+    expect(entries).toContain('a release PR is never theirs to merge');
+    for (const [name, text] of [
+      ['configuration', configuration],
+      ['control-and-safety', control],
+      ['threat-model', threatModel],
+    ] as const) {
+      expect(text, name).not.toMatch(/release PR, a PR (that touches|on) a risk path/);
+      expect(text, name).toContain('which `sdlc merge` never handles');
+    }
+  });
+
+  it('does not say a merge deploys nothing or reaches nobody, and says where it does deploy', () => {
+    expect(agentMerges).not.toContain('nothing reaches users without your confirmation');
+    expect(lifecycle).not.toContain('Nothing is deployed and no release is made until you confirm it');
+    for (const [name, text] of [
+      ['control-and-safety', agentMerges],
+      ['task-lifecycle', lifecycle],
+      ['configuration', configuration],
+      ['threat-model', threatModel],
+    ] as const) {
+      expect(text, name).toContain('where a merge is not itself a deploy');
+      expect(text, name).toContain('`deploy.via: actions` with a workflow that runs on `push`');
+    }
+    expect(agentMerges).toContain('but that is an instruction, and the merge is GitHub');
+    expect(section(control, 'What stays with you')).toContain('deploys when GitHub merges the PR');
+    expect(lifecycle).toContain('That is an instruction, not a lock.');
+    expect(entries).toContain('deploys when GitHub merges the PR');
+    expect(readme).toContain('where a merge is not itself a deploy');
+    expect(read('docs/guide/index.md')).toContain('where a merge is not itself a deploy');
+  });
+
+  it('lists the deploy on merge among the limits and the recommendations of the threat model', () => {
+    const limits = section(threatModel, 'Limits added with agent merges', '###');
+    const numbers = [...limits.matchAll(/^(\d+)\. \*\*/gm)].map(match => Number(match[1]));
+    expect(numbers.at(-1)).toBe(37);
+    expect(limits).toContain('37. **A merge can itself be a deploy.**');
+    expect(limits).toContain('Only the instructions forbid an agent to deploy');
+    expect(threatModel).toContain('items 33 to 37');
+    expect(entries).toContain('the limits 33 to 37');
+    expect(section(threatModel, 'Recommendations')).toContain('(37)');
+  });
+
+  it('names agent merges among the owner decisions and against the agent token advice', () => {
+    expect(threatModel).toContain('merges (under `agent_when_green` an agent merges task PRs through `sdlc merge`');
+    const recommendations = section(threatModel, 'Recommendations');
+    expect(recommendations).toContain('this pulls against that policy');
+    expect(recommendations).toContain('turn on auto-merge');
+  });
+
+  it('says which checks the merge adds to the handoff ones', () => {
+    expect(agentMerges).toContain('plus that it is not merged yet and that it goes into the default branch');
+    expect(entries).toContain('plus that it is not merged yet and aimed at the default branch');
+  });
+
+  it('says which gaps a hook refused and so do not count, and when the handoff warns about the gate', () => {
+    expect(agentMerges).toContain(
+      'A gap that a hook refused did not happen and does not count: that is every rule in `enforce`, and `hook-spoof` and `kit-removal` in both modes.',
+    );
+    expect(agentMerges).toContain('with a `quality` block, `sdlc review handoff` goes on with a warning');
+  });
+
+  it('says gate 6 sees only the gaps that `sdlc sync` wrote to the task', () => {
+    const caveat = 'as far as `sdlc sync` has written the gaps to the task';
+    expect(agentMerges).toContain(caveat);
+    expect(cliReference).toContain(caveat);
+    expect(readme).toContain(caveat);
+    expect(entries).toContain(caveat);
+  });
+
+  it('says what the gap `merge-head-changed` is written after, and how security evidence is recorded', () => {
+    expect(threatModel).toContain('it is written after GitHub has merged, before the state records the merge');
+    expect(agentMerges).toContain('leaves no critical or important finding open');
+    expect(lifecycle).toContain('leaves no critical or important finding open');
+    expect(cliReference).toContain('leaves no critical or important finding open');
+    expect(entries).toContain('leaves no critical or important finding open');
+  });
+});

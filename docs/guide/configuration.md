@@ -75,7 +75,9 @@ The language agents write issues, PRs and comments in (default `en`). The instru
 
 - `owner_only` (default): only you merge. The agent hands the PR over and waits.
 - `agent_on_request`: the agent may merge after review and a green gate, but only when you explicitly ask in that turn.
-- `agent_when_green`: the agent merges a task PR itself, through `sdlc merge <issue> --pr <n>`, which checks the gates recorded for the PR's head commit and then turns on GitHub auto-merge. A release PR, a PR that touches a risk path and a task with an unsafe gap stay your merge. It needs a non-empty `quality_gate`, and it takes the optional [`merge`](#merge) block. The whole route is in [Agent merges](control-and-safety.md#agent-merges).
+- `agent_when_green`: the agent merges a task PR itself, through `sdlc merge <issue> --pr <n>`, which checks the gates recorded for the PR's head commit and then turns on GitHub auto-merge. A PR that touches a risk path and a task with an unsafe gap stay your merge, and so does a release PR, which `sdlc merge` never handles. It needs a non-empty `quality_gate`, and it takes the optional [`merge`](#merge) block. The whole route is in [Agent merges](control-and-safety.md#agent-merges).
+
+Use `agent_when_green` where a merge is not itself a deploy. The instructions forbid the agent to deploy, but the merge is GitHub's: a target whose CI deploys on every push to the default branch (for example `deploy.via: actions` with a workflow that runs on `push`) deploys when GitHub merges the PR.
 
 The harness hooks follow the policy: under `owner_only` and `agent_when_green` a direct `gh pr merge` is a violation (`agent-merge`), under `agent_on_request` it is not (see [What the harness hooks check](control-and-safety.md#what-the-harness-hooks-check)).
 
