@@ -42,8 +42,8 @@ export class CommandError extends Error {
 /** The message of an error, or what was thrown when it is not one. */
 export const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** A commit id as a person reads it: its first 12 characters. */
-export const shortSha = (sha: string): string => sha.slice(0, 12);
+/** A commit id as a person reads it: its first 12 characters (defined in core, which the merge gates share). */
+export { shortSha } from '../core/text.js';
 
 /**
  * Runs one tracker call; a rejection is rethrown as a `CommandError` naming `step` and the issue,
