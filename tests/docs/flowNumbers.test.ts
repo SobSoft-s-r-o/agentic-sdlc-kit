@@ -108,35 +108,91 @@ describe('what the documents quote from the code', () => {
     });
   });
 
-  it('the sample block in the guide is what describeFlow prints', () => {
-    const DAY = 86_400_000;
-    const flow: FlowNumbers = {
-      days: 30,
-      from: '2026-11-13T12:00:00.000Z',
-      to: '2026-12-13T12:00:00.000Z',
-      leadTime: { n: 9, medianMs: 3.2 * DAY, p85Ms: 6 * DAY, clamped: 0 },
-      cycleTime: { n: 8, medianMs: 1.4 * DAY, p85Ms: 2.9 * DAY, clamped: 0 },
-      deployWait: { n: 7, medianMs: 0.75 * DAY, p85Ms: 2.1 * DAY, clamped: 1 },
-      throughput: {
-        weeks: [
-          { week: '2026-W46', done: 1 },
-          { week: '2026-W47', done: 2 },
-          { week: '2026-W48', done: 1 },
-          { week: '2026-W49', done: 3 },
-          { week: '2026-W50', done: 2 },
-        ],
-        averagePerWeek: 2.1,
-      },
-      blockedNow: [
-        { issue: 47, title: 'Move the billing job', waitingOn: 'owner' },
-        { issue: 58, title: 'Run the data fix', sinceMs: 7.5 * 3_600_000, waitingOn: 'external' },
-        { issue: 61, title: 'Choose the export format', sinceMs: 2.5 * DAY, waitingOn: 'owner' },
+  const DAY = 86_400_000;
+  const flow: FlowNumbers = {
+    days: 30,
+    from: '2026-11-13T12:00:00.000Z',
+    to: '2026-12-13T12:00:00.000Z',
+    leadTime: { n: 9, medianMs: 3.2 * DAY, p85Ms: 6 * DAY, clamped: 0 },
+    cycleTime: { n: 8, medianMs: 1.4 * DAY, p85Ms: 2.9 * DAY, clamped: 0 },
+    deployWait: { n: 7, medianMs: 0.75 * DAY, p85Ms: 2.1 * DAY, clamped: 1 },
+    throughput: {
+      weeks: [
+        { week: '2026-W46', done: 1 },
+        { week: '2026-W47', done: 2 },
+        { week: '2026-W48', done: 1 },
+        { week: '2026-W49', done: 3 },
+        { week: '2026-W50', done: 2 },
       ],
-      blockedTime: { totalMs: 3.5 * DAY, tasks: 6, unknown: 3 },
-      cancelled: 1,
-      doneFromClosedAt: 3,
-      unknownDone: 1,
-    };
+      averagePerWeek: 2.1,
+    },
+    blockedNow: [
+      { issue: 47, title: 'Move the billing job', waitingOn: 'owner' },
+      { issue: 58, title: 'Run the data fix', sinceMs: 7.5 * 3_600_000, waitingOn: 'external' },
+      { issue: 61, title: 'Choose the export format', sinceMs: 2.5 * DAY, waitingOn: 'owner' },
+    ],
+    blockedTime: { totalMs: 3.5 * DAY, tasks: 6, unknown: 3 },
+    cancelled: 1,
+    doneFromClosedAt: 3,
+    unknownDone: 1,
+  };
+
+  it('the sample block in the guide is what describeFlow prints', () => {
     expect(board).toContain(describeFlow({ flow }));
+  });
+
+  describe('the JSON example in the guide', () => {
+    const example = /```json\n([\s\S]*?)\n```/.exec(board)?.[1];
+    const parsed = (example === undefined ? {} : JSON.parse(example)) as { flow?: Record<string, unknown> };
+
+    it('has the fields of the flow numbers, and the guide names each of them', () => {
+      expect(example, 'the guide has no json block').toBeDefined();
+      expect(Object.keys(parsed.flow ?? {}).sort()).toEqual(Object.keys(flow).sort());
+      for (const field of Object.keys(flow)) expect(board, `"${field}" is not named`).toContain(`\`${field}\``);
+    });
+
+    it('lists blockedNow by issue number, where the text lists the longest blocked first, and the guide says so', () => {
+      const issues = ((parsed.flow?.blockedNow ?? []) as { issue: number }[]).map(entry => entry.issue);
+      expect(issues.length).toBeGreaterThan(1);
+      expect(issues).toEqual([...issues].sort((a, b) => a - b));
+      // The sample of the text has the same tasks, in the order of describeFlow: not by issue number.
+      const printed = describeFlow({ flow }).split('\n').filter(line => /^ {2}#\d+ /.test(line));
+      expect(printed.map(line => Number(/#(\d+)/.exec(line)?.[1]))).toEqual([61, 58, 47]);
+      expect(issues).toEqual([47, 58, 61]);
+      expect(board).toContain('`blockedNow` is sorted by issue number');
+    });
+  });
+
+  it('says that a task created before this version has an unknown time blocked, and one done before it has the close time as its Done time', () => {
+    const phrases: [string, string, string[]][] = [
+      [
+        'docs/guide/cli-reference.md',
+        cliReference,
+        ['a task created before this version has an unknown time blocked', "became Done before this version has the issue's close time as its Done time"],
+      ],
+      [
+        'docs/guide/board.md',
+        board,
+        [
+          'A task created before it has no record',
+          'of a task that became Done before this version is not in its state',
+          "take the issue's close time instead",
+        ],
+      ],
+      [
+        'CHANGELOG.md',
+        unreleased(changelog),
+        [
+          'a task created before this version has an unknown time blocked',
+          "a task done before it gets its Done time from the issue's close time",
+        ],
+      ],
+    ];
+    for (const [name, text, expected] of phrases) {
+      const flat = text.replace(/\s+/g, ' ');
+      for (const phrase of expected) expect(flat, `${name} lacks "${phrase}"`).toContain(phrase);
+      // The wording that gave the close time to the tasks created, not done, before this version.
+      expect(flat, `${name} gives the close time to the tasks created before this version`).not.toContain("their Done time is the issue's close time");
+    }
   });
 });
