@@ -1,5 +1,5 @@
 import { STATUS_LABELS } from './projection.js';
-import type { Approval, EndsOn, Gap, Phase, PrRecord, TaskEvent, TaskState, TaskTypeDef } from './types.js';
+import type { Approval, BlockedPeriod, EndsOn, Gap, Phase, PrRecord, TaskEvent, TaskState, TaskTypeDef } from './types.js';
 import { UNSAFE_GAP_RULES } from './unsafeGaps.js';
 
 export class TransitionError extends Error {
@@ -268,10 +268,69 @@ function assertNever(event: never): never {
 }
 
 /**
+ * Records what the move from `before` to `after` means for flow numbers, with the event's own `now` (never a
+ * wall clock): `doneAt` when the task ends and not when it is open again, and the blocked periods when the
+ * status enters or leaves `blocked`. The state is the only record, so every transition goes through this.
+ * A state without `blocked` (written before the field existed) records nothing about blocking. `after` is not
+ * changed; the result shares nothing with it that this function writes.
+ */
+export function recordFlow(before: TaskState, after: TaskState, now: string): TaskState {
+  const result: TaskState = { ...after };
+
+  if (after.status !== 'done') delete result.doneAt;
+  else if (before.status !== 'done') result.doneAt = now;
+
+  if (before.blocked === undefined || after.blocked === undefined) return result;
+
+  const periods = after.blocked.map(period => ({ ...period }));
+  if (before.status !== 'blocked' && after.status === 'blocked') {
+    periods.push({ from: now, waitingOn: after.waitingOn });
+  } else if (before.status === 'blocked' && after.status !== 'blocked') {
+    const open = periods.filter(period => period.to === undefined).at(-1);
+    if (open) open.to = now;
+  }
+
+  let droppedMs = 0;
+  let dropped = false;
+  // The oldest closed periods go first; the open one (always the newest) is never dropped.
+  while (periods.length > MAX_BLOCKED_PERIODS) {
+    const oldest = periods.findIndex(period => period.to !== undefined);
+    if (oldest < 0) break;
+    const [gone] = periods.splice(oldest, 1);
+    const length = periodMs(gone);
+    if (length === undefined) {
+      // A length that cannot be read is unknown, never 0: the task no longer knows its time blocked, and
+      // without `blocked` nothing more is recorded about blocking for it.
+      delete result.blocked;
+      delete result.blockedMs;
+      return result;
+    }
+    droppedMs += length;
+    dropped = true;
+  }
+  result.blocked = periods;
+  if (dropped) result.blockedMs = (after.blockedMs ?? 0) + droppedMs;
+  return result;
+}
+
+/** The length of a closed period in milliseconds; `undefined` when a time cannot be read. A period that runs backwards counts 0. */
+function periodMs(period: BlockedPeriod): number | undefined {
+  if (period.to === undefined) return undefined;
+  const length = Date.parse(period.to) - Date.parse(period.from);
+  return Number.isNaN(length) ? undefined : Math.max(0, length);
+}
+
+/**
  * Applies one event and returns a new state; `state` is never mutated. Throws `TransitionError`
- * when the event is not valid for the current state or task type.
+ * when the event is not valid for the current state or task type. The new state carries the flow
+ * record of the move (`recordFlow`).
  */
 export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef, now: string): TaskState {
+  return recordFlow(state, transition(state, event, type, now), now);
+}
+
+/** The transition itself: the state after `event`, before the flow record is added. */
+function transition(state: TaskState, event: TaskEvent, type: TaskTypeDef, now: string): TaskState {
   // A gap is a note about the task, not work on it: it is recorded in any status (an edit on a done task is a gap).
   if (
     state.status === 'done' &&
