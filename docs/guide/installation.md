@@ -95,7 +95,7 @@ The agent then adds the kit as a dev dependency (`npm install --save-dev agentic
 
 **In git config** (local, not committed): `core.hooksPath = .sdlc/githooks`.
 
-**On GitHub**: the board with its fields, statuses and views; the labels `sdlc:task`, `sdlc:partial` and one `type:<id>` per enabled task type; default-branch protection (pull request required, no required reviews, administrators exempt, no force pushes or deletions), set only when the branch has none; secret scanning push protection, where your plan allows it.
+**On GitHub**: the board with its fields, statuses and views; the labels `sdlc:task`, `sdlc:partial` and one `type:<id>` per enabled task type, and `sdlc:backlog` and `sdlc:group` with a `flow` block; default-branch protection (pull request required, no required reviews, administrators exempt, no force pushes or deletions), set only when the branch has none; secret scanning push protection, where your plan allows it.
 
 ## Step 4: Verify
 

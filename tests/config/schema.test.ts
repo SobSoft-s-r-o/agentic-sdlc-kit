@@ -996,6 +996,78 @@ describe('flow section', () => {
   });
 });
 
+describe('release section', () => {
+  it('accepts an empty block and fills the defaults: package.json and CHANGELOG.md', () => {
+    expect(loadConfigFromString(withSections('\nrelease: {}\n')).release).toEqual({
+      versionFile: 'package.json',
+      changelog: 'CHANGELOG.md',
+      setup: [],
+    });
+  });
+
+  it('maps snake_case YAML to camelCase', () => {
+    const cfg = loadConfigFromString(withSections('\nrelease:\n  version_file: VERSION\n  changelog: docs/CHANGES.md\n'));
+    expect(cfg.release).toEqual({ versionFile: 'VERSION', changelog: 'docs/CHANGES.md', setup: [] });
+  });
+
+  it('defaults the key that is left out', () => {
+    expect(loadConfigFromString(withSections('\nrelease:\n  version_file: VERSION\n')).release).toEqual({
+      versionFile: 'VERSION',
+      changelog: 'CHANGELOG.md',
+      setup: [],
+    });
+    expect(loadConfigFromString(withSections('\nrelease:\n  changelog: HISTORY.md\n')).release).toEqual({
+      versionFile: 'package.json',
+      changelog: 'HISTORY.md',
+      setup: [],
+    });
+  });
+
+  it('takes setup, the commands run in the release worktree before the gate, in order', () => {
+    const cfg = loadConfigFromString(withSections('\nrelease:\n  setup: [npm ci, npm run build]\n'));
+    expect(cfg.release?.setup).toEqual(['npm ci', 'npm run build']);
+  });
+
+  it.each([['[3]'], ['[""]'], ['["  "]'], ['npm ci'], ['[[npm ci]]'], ['null']])(
+    'refuses setup set to %s, naming the path',
+    value => {
+      const issues = issuesOf(withSections(`\nrelease:\n  setup: ${value}\n`));
+      expect(issues.length).toBeGreaterThan(0);
+      expect(issues.every(issue => issue.path.startsWith('release.setup'))).toBe(true);
+    },
+  );
+
+  it('has no release without the block', () => {
+    const cfg = loadConfigFromString(withSections(''));
+    expect(cfg.release).toBeUndefined();
+    expect('release' in cfg).toBe(true);
+  });
+
+  it('refuses an unknown key under release, naming it', () => {
+    const issues = issuesOf(withSections('\nrelease:\n  tag_prefix: v\n'));
+    expect(issues.map(i => i.path)).toEqual(['release']);
+    expect(issues[0].message).toContain('tag_prefix');
+  });
+
+  it.each([
+    ['version_file', '""'],
+    ['version_file', '"   "'],
+    ['version_file', '3'],
+    ['version_file', 'null'],
+    ['changelog', '""'],
+    ['changelog', '"\t"'],
+    ['changelog', '[CHANGELOG.md]'],
+    ['changelog', 'null'],
+  ])('refuses %s set to %s, naming the path', (key, value) => {
+    const issues = issuesOf(withSections(`\nrelease:\n  ${key}: ${value}\n`));
+    expect(issues.map(i => i.path)).toEqual([`release.${key}`]);
+  });
+
+  it('refuses a release block that is not a mapping', () => {
+    expect(issuesOf(withSections('\nrelease: yes\n')).map(i => i.path)).toEqual(['release']);
+  });
+});
+
 describe('typeRegistry and the commitment point', () => {
   const ALL_TYPES = `
 task_types:

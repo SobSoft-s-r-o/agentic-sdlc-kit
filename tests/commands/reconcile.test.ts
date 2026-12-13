@@ -32,6 +32,15 @@ describe('describeReconcile', () => {
     ]);
   });
 
+  it('prints an action with issue 0, such as a closed milestone, without an issue number', () => {
+    const closed: ReconcileAction = { issue: 0, kind: 'milestone_closed', detail: 'milestone v0.6.0 closed: its issues are all closed' };
+    expect(describeReconcile({ actions: [closed, merged], errors: 0 }).split('\n')).toEqual([
+      'milestone_closed: milestone v0.6.0 closed: its issues are all closed',
+      '#12 pr_merged: PR #50 merged (final) as abc',
+      '2 action(s), 0 error(s)',
+    ]);
+  });
+
   it('prints no summary line when nothing was ignored', () => {
     const result: ReconcileResult = { actions: [merged], errors: 0 };
     expect(describeReconcile(result)).toBe('#12 pr_merged: PR #50 merged (final) as abc\n1 action(s), 0 error(s)');

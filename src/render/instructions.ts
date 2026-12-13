@@ -56,6 +56,8 @@ export type RenderData = {
   gateCommand: boolean;
   /** A `flow` block is configured: tasks can be filed to a backlog, and an approved plan is pulled. */
   flow: boolean;
+  /** A `release` block is configured: `sdlc release plan` and `candidate` work, and the deployment manager role exists. */
+  release: boolean;
   graphify: boolean;
   superpowers: boolean;
   contentLanguage: string;
@@ -156,10 +158,11 @@ function secretFlags(localStore: string): RenderData['secrets'] {
 
 /**
  * The data every template (instructions, skills, agents, GitHub files) is rendered with. `roles`
- * is the role library the block lists; it defaults to the built-in roles, and a repository with
- * custom roles passes `loadRoles(fs).roles`. Pass `[]` to leave the Roles section out.
+ * is the role library the block lists; it defaults to the built-in roles of `cfg` (the deployment manager
+ * only with a `release` block), and a repository with custom roles passes `loadRoles(fs, cfg).roles`.
+ * Pass `[]` to leave the Roles section out.
  */
-export function renderData(cfg: Config, roles: readonly RenderRole[] = builtinRoles()): RenderData {
+export function renderData(cfg: Config, roles: readonly RenderRole[] = builtinRoles(cfg)): RenderData {
   const types = [...typeRegistry(cfg).values()].map(
     (def): RenderType => ({
       id: def.id,
@@ -191,6 +194,7 @@ export function renderData(cfg: Config, roles: readonly RenderRole[] = builtinRo
     qualityGate: [...cfg.qualityGate],
     gateCommand: cfg.quality !== undefined,
     flow: cfg.flow !== undefined,
+    release: cfg.release !== undefined,
     graphify: cfg.stack.graphify,
     superpowers: cfg.stack.superpowers,
     contentLanguage: cfg.contentLanguage,

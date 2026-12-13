@@ -19,7 +19,8 @@ const QUIET_LABELS: readonly (readonly [ReconcileAction['kind'], string])[] = [
  */
 export function describeReconcile(result: ReconcileResult): string {
   const real = result.actions.filter(action => !QUIET_KINDS.has(action.kind));
-  const lines = real.map(action => `#${action.issue} ${action.kind}: ${action.detail}`);
+  // An action of no issue (issue 0, such as a closed milestone) has no `#<n> ` prefix, as in `sdlc status`.
+  const lines = real.map(action => `${action.issue > 0 ? `#${action.issue} ` : ''}${action.kind}: ${action.detail}`);
   const quiet = QUIET_LABELS.map(([kind, label]) => ({
     count: result.actions.filter(action => action.kind === kind).length,
     label,

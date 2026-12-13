@@ -39,6 +39,7 @@ One file holds every choice the kit needs. It covers which agents work here, the
 Each task is one GitHub issue with:
 
 - **labels**: `sdlc:task` and `type:<type>`, and `sdlc:backlog` while the task waits in Backlog (only with a `flow` block);
+- **parent**: with a `flow` block, a task can be a sub-issue of a feature group, an issue labelled `sdlc:group` (see [Task lifecycle](task-lifecycle.md#feature-groups)). The link is GitHub's own sub-issue link, not a field of the state;
 - **one hidden state comment**, a JSON document that `sdlc` edits in place. It ends with *"Managed by agentic-sdlc-kit. Do not edit."* It holds the type, status, phase, who the task waits on, a summary, the current and next step, the PRs, each phase's revisions and approvals, deploy targets, evidence and the recorded gaps;
 - **one readable comment per published phase**, such as "Brainstorming — revision 1", in a fixed order: Goal, Decision, Alternatives, Scope, Criteria, Approval;
 - **a card on the board**, whose fields are a projection of the state.
@@ -79,7 +80,7 @@ The hooks **fail open**: an error of their own lets the action through, with `sd
 
 ## Reconcile
 
-`sdlc reconcile` brings the state, the board and the issues in line with what happened on GitHub. That covers merged PRs, owner comments (`/approve` and the rest), and successful deployments. It also keeps the `sdlc:backlog` label of an issue in line with its task. It is idempotent: a second run reports `0 action(s)`.
+`sdlc reconcile` brings the state, the board and the issues in line with what happened on GitHub. That covers merged PRs, owner comments (`/approve` and the rest), and successful deployments. It also keeps the `sdlc:backlog` label of an issue in line with its task and, with a `flow` block, closes a feature group whose members are all done or cancelled, at least one done (and reopens one that has a member that is not). With a `release` block it also closes a release milestone `v<x.y.z>` once all its issues are closed (see [Releases](releases.md)). It is idempotent: a second run reports `0 action(s)`.
 
 It runs from three places:
 

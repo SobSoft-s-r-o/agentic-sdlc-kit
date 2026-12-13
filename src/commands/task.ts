@@ -27,6 +27,7 @@ import {
   type CommandContext,
   type ContextFactory,
 } from './context.js';
+import { groupAdd, requireGroups, requireOpenGroup } from './group.js';
 
 /** What `--backlog` is refused with when the config has no `flow` block: the board has no Backlog option then. */
 const BACKLOG_NEEDS_FLOW = '--backlog needs a "flow" block in sdlc.config.yaml; add it and run "sdlc board ensure"';
@@ -37,13 +38,34 @@ const BACKLOG_NEEDS_FLOW = '--backlog needs a "flow" block in sdlc.config.yaml; 
  * instead (see `adoptIssue`). With `backlog` the task waits in Backlog (status `backlog`, waiting
  * on none, the issue labelled `sdlc:backlog`) until a phase is started on it; that needs a `flow`
  * block in the config, and is refused before anything is created without one.
+ *
+ * With `group` (the number of a feature group, which needs a `flow` block too and is refused the
+ * same way) the group is checked first, before anything is created: an issue that is not a feature
+ * group, or a closed group, is refused and nothing is created or changed. The task is made a member
+ * of that group once it is tracked. A link that fails then (the tracker refuses it, or the group
+ * changed since) leaves the task created and tracked, and the error says to run
+ * `sdlc group add <group> <issue>`.
  */
 export async function taskNew(
   ctx: CommandContext,
-  input: { title?: string; summary?: string; type: string; body?: string; issue?: number; backlog?: boolean },
+  input: { title?: string; summary?: string; type: string; body?: string; issue?: number; backlog?: boolean; group?: number },
 ): Promise<{ issue: number; url: string }> {
   if (input.backlog === true && ctx.cfg.flow === undefined) throw new Error(BACKLOG_NEEDS_FLOW);
-  if (input.issue !== undefined) return adoptIssue(ctx, { ...input, issue: input.issue });
+  if (input.group !== undefined) {
+    requireGroups(ctx.cfg);
+    await requireOpenGroup(ctx, input.group);
+  }
+  const created =
+    input.issue !== undefined ? await adoptIssue(ctx, { ...input, issue: input.issue }) : await createTrackedIssue(ctx, input);
+  if (input.group !== undefined) await linkToGroup(ctx, input.group, created.issue);
+  return created;
+}
+
+/** Creates the issue and its state for `taskNew`: a new issue, tracked from its first phase. */
+async function createTrackedIssue(
+  ctx: CommandContext,
+  input: { title?: string; summary?: string; type: string; body?: string; backlog?: boolean },
+): Promise<{ issue: number; url: string }> {
   const title = input.title?.trim() ?? '';
   const summary = input.summary?.trim() ?? '';
   if (!title) throw new Error('A task needs a title');
@@ -63,6 +85,19 @@ export async function taskNew(
   };
   await saveAndSync(ctx, issue, state, type, true, { writeHint: untracked });
   return { issue, url: created.url };
+}
+
+/** Makes the tracked task `issue` a member of `group`; a failure says the task exists and how to link it. */
+async function linkToGroup(ctx: CommandContext, group: number, issue: number): Promise<void> {
+  try {
+    await groupAdd(ctx, { group, issue });
+  } catch (error) {
+    throw new CommandError(
+      `#${issue} is tracked but is not in group #${group}: ${reasonOf(error)}; run "sdlc group add ${group} ${issue}"`,
+      'addSubIssue',
+      { cause: error },
+    );
+  }
 }
 
 /** The labels a tracked issue gets: `sdlc:task`, its type, and `sdlc:backlog` while it waits in Backlog. */
@@ -451,6 +486,7 @@ export function registerTaskCommand(program: Command, makeContext: ContextFactor
     .option('--body <text>', 'issue body (defaults to the summary)')
     .option('--issue <number>', 'adopt this existing issue, which has no task state yet, instead of creating one')
     .option('--backlog', 'file the task in the backlog: nothing starts until a phase is started on it')
+    .option('--group <number>', 'make the task a member of this feature group (needs a flow block)')
     .option('--json', 'print machine-readable JSON')
     .action(
       async (options: {
@@ -460,21 +496,28 @@ export function registerTaskCommand(program: Command, makeContext: ContextFactor
         body?: string;
         issue?: string;
         backlog?: boolean;
+        group?: string;
         json?: boolean;
       }) => {
         await runCommand(
           makeContext,
           options,
           async ctx => {
+            const group = options.group === undefined ? undefined : parseIssueNumber(options.group, 'group number');
             if (options.issue !== undefined) {
-              return taskNew(ctx, { ...options, issue: parseIssueNumber(options.issue) });
+              return taskNew(ctx, { ...options, issue: parseIssueNumber(options.issue), group });
             }
             if (options.title === undefined) throw new Error('A new task needs --title (or --issue to adopt an existing issue)');
             if (options.summary === undefined) throw new Error('A new task needs --summary');
-            return taskNew(ctx, { ...options, issue: undefined });
+            return taskNew(ctx, { ...options, issue: undefined, group });
           },
-          created =>
-            `${options.issue !== undefined ? 'Tracking' : 'Created'} #${created.issue}${options.backlog === true ? ' in Backlog' : ''}: ${created.url}`,
+          created => {
+            const where = [
+              ...(options.backlog === true ? ['Backlog'] : []),
+              ...(options.group === undefined ? [] : [`group #${parseIssueNumber(options.group, 'group number')}`]),
+            ];
+            return `${options.issue !== undefined ? 'Tracking' : 'Created'} #${created.issue}${where.length > 0 ? ` in ${where.join(' and ')}` : ''}: ${created.url}`;
+          },
         );
       },
     );

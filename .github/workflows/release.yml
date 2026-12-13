@@ -1,6 +1,16 @@
 # Publishes the package to npm when a version tag (v*) is pushed.
 # Trusted publishing (OIDC): npm trusts this workflow file, so no npm token is stored in the repository.
 #
+# `workflow_dispatch`: release-tag.yml tags a merged release PR and dispatches this workflow on that tag (the full ref,
+# refs/tags/v<version>), because a tag created with the job token starts no workflow. A run dispatched on the tag ref sees
+# the same GITHUB_REF_NAME and GITHUB_REF_TYPE as a pushed tag, so the jobs below are the same for both.
+#
+# The tag check of the `test` job (the ref is a tag, named like the version in package.json) is a safety net against a run
+# on the wrong ref, not access control. Who may publish is decided by the `npm` environment's deployment rule (tags `v*`),
+# the npm trusted-publisher entry naming that environment, and the repository's tag rules, which the owner sets
+# (CONTRIBUTING.md, "Later releases"). `publish` and `github-release` run in the environment `npm`; `test`, which runs the
+# repository's code, does not.
+#
 # Later releases: bump the version in package.json, then push the tag v<version>. The tag must match package.json.
 # A version with a hyphen in it (0.4.0-rc.1) is published under the dist-tag `next`; any other version under the default tag.
 #
@@ -30,6 +40,7 @@ name: release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -52,6 +63,11 @@ jobs:
           package-manager-cache: false
       - name: Check the tag matches package.json
         run: |
+          # A run on a branch (a dispatch can be started on one) is refused before anything is read from it.
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            echo "::error::This run is on a ${GITHUB_REF_TYPE}, not on a tag; a release runs only on a v<version> tag"
+            exit 1
+          fi
           expected="v$(node -p "require('./package.json').version")"
           if [ "${GITHUB_REF_NAME}" != "$expected" ]; then
             echo "::error::The tag ${GITHUB_REF_NAME} does not match package.json, which says $expected"
@@ -91,6 +107,8 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # The deployment rule of this environment (tags v*) and the npm trusted-publisher entry that names it decide who can publish.
+    environment: npm
     permissions:
       contents: read
       # Required for trusted publishing: the job asks GitHub for an OIDC token that npm exchanges for a publish credential.
@@ -149,6 +167,7 @@ jobs:
     needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: npm
     permissions:
       contents: write
     steps:

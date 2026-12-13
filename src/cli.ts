@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
@@ -12,6 +13,7 @@ import { registerDeployCommand } from './commands/deploy.js';
 import { registerDoctorCommand, type DoctorContext } from './commands/doctor.js';
 import { registerEvidenceCommand } from './commands/evidence.js';
 import { registerGateCommand, type GateContext } from './commands/gate.js';
+import { registerGroupCommand } from './commands/group.js';
 import {
   exitAfterFlush,
   GRAPHIFY_LOG_MAX_BYTES,
@@ -26,6 +28,7 @@ import { GIT_TIMEOUT_MS, registerHookCommand, type HookContext } from './command
 import { registerInitCommand } from './commands/init.js';
 import type { InstallContext, InstallContextFactory } from './commands/install.js';
 import { registerReconcileCommand } from './commands/reconcile.js';
+import { registerReleaseCommand } from './commands/release.js';
 import { registerReviewCommand } from './commands/review.js';
 import { runShellCommand } from './commands/shell.js';
 import { registerStageCommand } from './commands/stage.js';
@@ -37,6 +40,7 @@ import { registerUpgradeCommand } from './commands/upgrade.js';
 import { registerWorktreeCommand, WORKTREE_GIT_TIMEOUT_MS, type WorktreeContext } from './commands/worktree.js';
 import { errorAsJson, formatCliError } from './commands/errors.js';
 import { loadConfig, type Config } from './config/schema.js';
+import type { ReleaseContext, ReleaseContextFactory } from './engine/releaseCandidate.js';
 import { defaultGhRunner } from './github/gh.js';
 import { GitHubTracker } from './github/githubTracker.js';
 import { CACHE_DIR, SYNC_LOG_FILE } from './hooks/localLog.js';
@@ -68,6 +72,8 @@ export interface CliDeps {
   makeWorktreeContext?: () => WorktreeContext | Promise<WorktreeContext>;
   /** Builds the context of `gate`; defaults to `makeContext` plus git and a shell, run in the current checkout. */
   makeGateContext?: () => GateContext | Promise<GateContext>;
+  /** Builds the context of `release`; defaults to `makeContext` plus git, run in the main checkout, and a shell. */
+  makeReleaseContext?: ReleaseContextFactory;
   /** Builds the context of `init`, `upgrade` and `uninstall`; defaults to the git root, git and `gh`. */
   makeInstallContext?: InstallContextFactory;
   /** Builds the context of `doctor`, which needs no loadable config; defaults to the git root, git, `gh` and the real PATH. */
@@ -257,6 +263,22 @@ export function buildProgram(deps: CliDeps = {}): Command {
       return { ...base, git: createGitRunner(roots.root), runGate: command => runShellCommand(command, roots.root) };
     });
 
+  const makeReleaseContext: ReleaseContextFactory =
+    deps.makeReleaseContext ??
+    (async (): Promise<ReleaseContext> => {
+      const base = await makeContext();
+      // The release branch is built in `.worktrees/release` under the main checkout, never in the user's checkout.
+      const root = base.repoRoot ?? gitRoots(process.cwd())?.mainRoot;
+      if (root === undefined) throw new Error('Not inside a git repository: run sdlc release from your repository');
+      return {
+        ...base,
+        root,
+        git: createGitRunner(root),
+        inDir: dir => ({ git: createGitRunner(dir), runGate: command => runShellCommand(command, dir) }),
+        writeFile: (path, text) => writeFile(path, text, 'utf8'),
+      };
+    });
+
   const makeInstallContext =
     deps.makeInstallContext ??
     ((): InstallContext => {
@@ -403,7 +425,9 @@ export function buildProgram(deps: CliDeps = {}): Command {
   registerGateCommand(program, makeGateContext);
   registerApproveCommand(program, makeContext);
   registerDeployCommand(program, makeContext);
+  registerGroupCommand(program, makeContext);
   registerReconcileCommand(program, makeContext);
+  registerReleaseCommand(program, makeReleaseContext);
   registerStatusCommand(program, makeContext);
   registerSyncCommand(program, makeSyncContext);
   registerWorktreeCommand(program, makeWorktreeContext);

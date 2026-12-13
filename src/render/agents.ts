@@ -14,7 +14,10 @@ export type Tier = (typeof TIERS)[number];
 /** Where project-specific roles live. The source is user-owned; the files rendered from it are managed. */
 export const CUSTOM_ROLES_DIR = '.sdlc/agents/custom';
 
-/** The built-in library: `templates/agents/<role>.md` for each name, in the order they are listed. */
+/**
+ * The built-in library: `templates/agents/<role>.md` for each name, in the order they are listed. Eleven of
+ * them go to every config; `RELEASE_ROLES` only to a config with a `release` block (see `builtinRoles`).
+ */
 export const BUILTIN_ROLES = [
   'analyst',
   'architect',
@@ -25,9 +28,13 @@ export const BUILTIN_ROLES = [
   'security-reviewer',
   'diagnostician',
   'release-manager',
+  'deployment-manager',
   'docs-writer',
   'scout',
 ] as const;
+
+/** The built-in roles that exist only with a `release` block: a config without one renders as it did before them. */
+export const RELEASE_ROLES: readonly (typeof BUILTIN_ROLES)[number][] = ['deployment-manager'];
 
 /** One role, built-in or custom, validated. */
 export type RoleDef = {
@@ -101,23 +108,27 @@ function parseRole(text: string, name: string, file: string, source: RoleDef['so
 
 let builtins: readonly RoleDef[] | undefined;
 
-/** The eleven built-in roles, read from the templates once. */
-export function builtinRoles(): RoleDef[] {
+/**
+ * The built-in roles, read from the templates once: the eleven of every config, and with a `release` block in
+ * `cfg` the twelfth, the deployment manager, after the release manager. Without `cfg` it is the eleven.
+ */
+export function builtinRoles(cfg?: Pick<Config, 'release'>): RoleDef[] {
   builtins ??= BUILTIN_ROLES.map(name => {
     const file = `agents/${name}.md`;
     return parseRole(loadTemplate(file), name, file, 'built-in');
   });
-  return [...builtins];
+  const withRelease = cfg?.release !== undefined;
+  return builtins.filter(def => withRelease || !RELEASE_ROLES.some(name => name === def.role));
 }
 
 /**
- * The built-in roles plus the custom ones in `.sdlc/agents/custom/*.md` (that directory only, not
- * below it; `README.md` is skipped). A custom role with a built-in name replaces it where it
- * stands and adds a notice; the others follow the built-ins, sorted by name. A custom file that
- * does not validate throws a `RoleError` that names it.
+ * The built-in roles (`builtinRoles(cfg)`: the deployment manager only with a `release` block) plus the
+ * custom ones in `.sdlc/agents/custom/*.md` (that directory only, not below it; `README.md` is skipped).
+ * A custom role with a built-in name replaces it where it stands and adds a notice; the others follow
+ * the built-ins, sorted by name. A custom file that does not validate throws a `RoleError` that names it.
  */
-export function loadRoles(fs: RepoFs): { roles: RoleDef[]; notices: string[] } {
-  const roles = builtinRoles();
+export function loadRoles(fs: RepoFs, cfg?: Pick<Config, 'release'>): { roles: RoleDef[]; notices: string[] } {
+  const roles = builtinRoles(cfg);
   const notices: string[] = [];
   const prefix = `${CUSTOM_ROLES_DIR}/`;
   const custom = fs

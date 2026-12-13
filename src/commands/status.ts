@@ -2,7 +2,7 @@ import type { Command } from 'commander';
 import { WIP_COLUMN_LABELS, type WipCount } from '../core/flow.js';
 import { displayPhase, STATUS_LABELS } from '../core/projection.js';
 import type { ReconcileAction } from '../engine/reconcile.js';
-import { statusReport, type StatusReport, type TaskSummary } from '../engine/status.js';
+import { statusReport, type GroupSummary, type StatusReport, type TaskSummary } from '../engine/status.js';
 import type { OrphanWorktree } from '../git/worktrees.js';
 import { createGitRunner } from '../install/provision.js';
 import { runCommand, type ContextFactory } from './context.js';
@@ -54,6 +54,12 @@ function orphanLine(orphan: OrphanWorktree): string {
   return `  ${orphan.path}${branch}: ${orphan.reason} - ${meaning[orphan.reason]}`;
 }
 
+/** `#7 Search overhaul: in progress (2/3, 1 cancelled)`: the members that have merged out of those that count. */
+function groupLine(group: GroupSummary): string {
+  const counts = [`${group.merged}/${group.total}`, ...(group.cancelled > 0 ? [`${group.cancelled} cancelled`] : [])];
+  return `  #${group.issue} ${group.title}: ${STATUS_LABELS[group.progress].toLowerCase()} (${counts.join(', ')})`;
+}
+
 function section(heading: string, lines: string[]): string {
   return [`${heading} (${lines.length})`, ...lines].join('\n');
 }
@@ -74,9 +80,9 @@ function wipLine({ column, count, limit }: WipCount): string {
 
 /**
  * Plain-text radar: the tasks grouped by status, the work-in-progress limits when the report has
- * them, then each attention section that has entries (waiting on the owner, stale ones past
- * `staleDays`, untracked issues, pending reconcile actions), a line when something waits for
- * `sdlc sync`, and the orphan worktrees last.
+ * them, the open feature groups when there are any, then each attention section that has entries
+ * (waiting on the owner, stale ones past `staleDays`, untracked issues, pending reconcile actions),
+ * a line when something waits for `sdlc sync`, and the orphan worktrees last.
  */
 export function describeStatus(report: StatusReport, staleDays: number): string {
   const groups = Object.entries(report.byStatus)
@@ -88,6 +94,7 @@ export function describeStatus(report: StatusReport, staleDays: number): string 
     });
   const blocks = groups.length > 0 ? [groups.join('\n')] : ['No tracked tasks.'];
   if (report.wip !== undefined) blocks.push(['Work in progress', ...report.wip.map(wipLine)].join('\n'));
+  if (report.groups !== undefined && report.groups.length > 0) blocks.push(section('Groups', report.groups.map(groupLine)));
 
   const attention: [string, string[]][] = [
     ['Waiting on the owner', report.waitingOnOwner.map(taskLine)],
