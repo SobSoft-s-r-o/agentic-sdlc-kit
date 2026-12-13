@@ -1,5 +1,12 @@
 import type { Command } from 'commander';
-import { applyEvent, beforeCommitment, lacksReadyBlock, newTask, TransitionError } from '../core/stateMachine.js';
+import {
+  applyEvent,
+  beforeCommitment,
+  lacksReadyBlock,
+  newTask,
+  recordFlow,
+  TransitionError,
+} from '../core/stateMachine.js';
 import { typeRegistry } from '../config/schema.js';
 import { normalizeCommentUrl, recordedRefs, validateOwnerComment } from '../core/approvals.js';
 import { pullLosers, readyQueue, WIP_COLUMN_LABELS, wipCounts } from '../core/flow.js';
@@ -263,7 +270,9 @@ export async function taskSetType(
     next.status = 'in_progress';
     next.waitingOn = 'agent';
   }
-  return persist(ctx, { task, type }, next);
+  // The status above was changed outside the state machine: the flow record (a Blocked task taken back to In
+  // progress closes its open blocked period) is made here, at the command's own time.
+  return persist(ctx, { task, type }, recordFlow(state, next, now));
 }
 
 /**

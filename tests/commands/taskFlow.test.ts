@@ -1570,6 +1570,38 @@ describe('taskSetType', () => {
       expect(h.err).toEqual([warning('feature', 5, 'delivery', 'intake')]);
     });
 
+    it('closes the open blocked period of a Blocked task it takes back to In progress, and opens no new one', async () => {
+      const h = setup(flowCfg);
+      seedAt(h, 5, 'spike', {
+        phase: 'delivery',
+        status: 'blocked',
+        waitingOn: 'owner',
+        blocked: [{ from: BEFORE, waitingOn: 'owner' }],
+      });
+
+      const state = await taskSetType(h.ctx, 5, 'feature');
+
+      expect(state).toMatchObject({ type: 'feature', phase: 'intake', status: 'in_progress', waitingOn: 'agent' });
+      // The command stamps its own clock: the period ends at the time the state was written.
+      expect(state.blocked).toEqual([{ from: BEFORE, to: state.updatedAt, waitingOn: 'owner' }]);
+      expect((await stateOf(h.tracker, 5)).blocked).toEqual([{ from: BEFORE, to: state.updatedAt, waitingOn: 'owner' }]);
+    });
+
+    it('leaves the blocked periods of a task that stays Blocked as they are', async () => {
+      const h = setup(flowCfg);
+      seedAt(h, 5, 'feature', {
+        phase: 'brainstorming',
+        status: 'blocked',
+        waitingOn: 'owner',
+        blocked: [{ from: BEFORE, waitingOn: 'owner' }],
+      });
+
+      const state = await taskSetType(h.ctx, 5, 'bugfix');
+
+      expect(state).toMatchObject({ type: 'bugfix', status: 'blocked' });
+      expect(state.blocked).toEqual([{ from: BEFORE, waitingOn: 'owner' }]);
+    });
+
     it('sends an artifact task at review back to intake and warns', async () => {
       const h = setup(flowCfg);
       seedAt(h, 5, 'artifact', { phase: 'review', status: 'in_progress', waitingOn: 'agent' });

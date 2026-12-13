@@ -296,6 +296,26 @@ describe('the cap on blocked periods', () => {
 });
 
 describe('recordFlow', () => {
+  it('does not change the state after it is given', () => {
+    const before = applyEvent(fresh('tooling'), block, tooling, ts(5));
+    const after: TaskState = { ...structuredClone(before), status: 'in_progress', waitingOn: 'agent' };
+    const copy = structuredClone(after);
+    const result = recordFlow(before, after, ts(8));
+    expect(result.blocked).toEqual([{ from: ts(5), to: ts(8), waitingOn: 'owner' }]);
+    expect(after).toEqual(copy);
+    expect(before.blocked).toEqual([{ from: ts(5), waitingOn: 'owner' }]);
+  });
+
+  it('does not change the periods of the state it is given when the cap drops one', () => {
+    const periods = Array.from({ length: MAX_BLOCKED_PERIODS }, (_, i) => ({ from: ts(10 * i), to: ts(10 * i + 1), waitingOn: 'owner' as const }));
+    const before: TaskState = { ...fresh('tooling'), blocked: periods };
+    const after: TaskState = { ...structuredClone(before), status: 'blocked', waitingOn: 'owner' };
+    const copy = structuredClone(after);
+    const result = recordFlow(before, after, ts(500));
+    expect(result.blocked).toHaveLength(MAX_BLOCKED_PERIODS);
+    expect(after).toEqual(copy);
+  });
+
   it('records a period from the state before and the state after, with the given time', () => {
     const before = fresh('tooling');
     const direct = recordFlow(before, { ...structuredClone(before), status: 'blocked', waitingOn: 'owner' }, ts(5));
