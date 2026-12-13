@@ -110,9 +110,16 @@ interface IssueRow {
   stateReason?: string | null;
   /** `gh` answers each label as an object (`id`, `name`, `description`, `color`); only the name is read. */
   labels?: { name: string }[] | null;
+  /** ISO 8601; read only as a string. */
+  createdAt?: unknown;
+  /** ISO 8601, `null` (or empty) while the issue is open; read only as a string. */
+  closedAt?: unknown;
 }
 
-const ISSUE_FIELDS = 'number,title,state,stateReason,labels';
+const ISSUE_FIELDS = 'number,title,state,stateReason,labels,createdAt,closedAt';
+
+/** A time of an issue row as given: a non-empty string, else unknown (never 0). */
+const timeOf = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined);
 
 const labelNames = (row: IssueRow): string[] => (row.labels ?? []).map(label => label.name);
 
@@ -1140,11 +1147,15 @@ export class GitHubTracker implements Tracker {
   private toTrackedTask(row: IssueRow, comment: RestComment, state: TaskState): TrackedTask {
     const issueOpen = row.state.toUpperCase() === 'OPEN';
     const closeReason = issueOpen ? undefined : CLOSE_REASONS[(row.stateReason ?? '').toUpperCase()];
+    const issueCreatedAt = timeOf(row.createdAt);
+    const issueClosedAt = issueOpen ? undefined : timeOf(row.closedAt);
     return {
       issue: row.number,
       title: row.title,
       issueOpen,
       ...(closeReason && { closeReason }),
+      ...(issueCreatedAt !== undefined && { issueCreatedAt }),
+      ...(issueClosedAt !== undefined && { issueClosedAt }),
       state,
       stateCommentId: String(comment.id),
       stateCommentUpdatedAt: comment.updated_at ?? comment.created_at,

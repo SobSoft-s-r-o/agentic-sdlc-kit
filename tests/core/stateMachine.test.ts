@@ -83,9 +83,18 @@ describe('newTask', () => {
       prs: [],
       stages: {},
       evidence: [],
+      blocked: [],
       updatedAt: ts(5),
     });
     expect('outcome' in state).toBe(false);
+  });
+
+  it('starts with no blocked periods and without doneAt or blockedMs', () => {
+    const state = newTask({ issue: 42, type: typeDef('feature'), summary: 'Add search', now: ts(5) });
+    expect(state.blocked).toEqual([]);
+    expect('doneAt' in state).toBe(false);
+    expect('blockedMs' in state).toBe(false);
+    expect(newTask({ issue: 42, type: typeDef('feature'), summary: 'x', now: ts(5), backlog: true }).blocked).toEqual([]);
   });
 });
 

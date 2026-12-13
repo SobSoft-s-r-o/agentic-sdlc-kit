@@ -30,19 +30,22 @@ const ok = (match: string[], stdout: string): FakeGhStep => ({ match, stdout });
 const fromFixture = (match: string[], name: string): FakeGhStep => ok(match, fixture(name));
 const failing = (match: string[], stderr: string): FakeGhStep => ({ match, code: 1, stderr });
 
+/** The `--json` field list of every issue read the tracker makes. */
+const ISSUE_FIELDS = 'number,title,state,stateReason,labels,createdAt,closedAt';
+
 /** `scanTasks()` without a lookback (`--all`): one query over every state. */
 const ISSUE_LIST = [
   'issue', 'list', '--repo', 'acme/shop', '--label', 'sdlc:task', '--state', 'all',
-  '--json', 'number,title,state,stateReason,labels', '--limit', '2000',
+  '--json', ISSUE_FIELDS, '--limit', '2000',
 ];
 /** `scanTasks({ closedSince })`: every open issue, then the closed ones updated since the date. */
 const OPEN_LIST = [
   'issue', 'list', '--repo', 'acme/shop', '--label', 'sdlc:task', '--state', 'open',
-  '--json', 'number,title,state,stateReason,labels', '--limit', '2000',
+  '--json', ISSUE_FIELDS, '--limit', '2000',
 ];
 const closedList = (since: string): string[] => [
   'issue', 'list', '--repo', 'acme/shop', '--label', 'sdlc:task', '--state', 'closed',
-  '--search', `updated:>=${since}`, '--json', 'number,title,state,stateReason,labels', '--limit', '1000',
+  '--search', `updated:>=${since}`, '--json', ISSUE_FIELDS, '--limit', '1000',
 ];
 const LOGIN = ok(['api', 'user', '-q', '.login'], 'octo-agent\n');
 const comments = (issue: number, name?: string): FakeGhStep =>
@@ -155,7 +158,7 @@ describe('GitHubTracker tracked tasks', () => {
 
   describe('trusted state-comment authors', () => {
     const view = (issue: number): FakeGhStep =>
-      fromFixture(['issue', 'view', String(issue), '--repo', 'acme/shop', '--json', 'number,title,state,stateReason,labels'], `issue-view-${issue}.json`);
+      fromFixture(['issue', 'view', String(issue), '--repo', 'acme/shop', '--json', ISSUE_FIELDS], `issue-view-${issue}.json`);
 
     it('trusts a state comment written by a configured owner, not only by the authenticated login', async () => {
       // Issue 17: octo-agent (the login) only chatted; the state comment is by shop-owner.
@@ -385,7 +388,7 @@ describe('GitHubTracker tracked tasks', () => {
 
   it('getTask reads one issue and its state comment', async () => {
     const { run, tracker } = trackerFor([
-      fromFixture(['issue', 'view', '12', '--repo', 'acme/shop', '--json', 'number,title,state,stateReason,labels'], 'issue-view-12.json'),
+      fromFixture(['issue', 'view', '12', '--repo', 'acme/shop', '--json', ISSUE_FIELDS], 'issue-view-12.json'),
       LOGIN,
       comments(12),
     ]);
@@ -401,7 +404,7 @@ describe('GitHubTracker tracked tasks', () => {
 
   it('getTask and the scan give the names of the labels on the issue', async () => {
     const { tracker } = trackerFor([
-      fromFixture(['issue', 'view', '12', '--repo', 'acme/shop', '--json', 'number,title,state,stateReason,labels'], 'issue-view-12.json'),
+      fromFixture(['issue', 'view', '12', '--repo', 'acme/shop', '--json', ISSUE_FIELDS], 'issue-view-12.json'),
       LOGIN,
       comments(12),
     ]);
@@ -427,6 +430,77 @@ describe('GitHubTracker tracked tasks', () => {
     const row = { number: 12, title: 'x', state: 'OPEN', stateReason: '' };
     const { tracker } = trackerFor([ok(['issue', 'view', '12'], JSON.stringify(row)), LOGIN, comments(12)]);
     expect((await tracker.getTask(12)).labels).toEqual([]);
+  });
+
+  describe('the created and closed times of the issue', () => {
+    const CREATED = '2026-11-01T08:00:00Z';
+    const CLOSED = '2026-11-20T16:30:00Z';
+    const scanOne = async (row: Record<string, unknown>) => {
+      const { run, tracker } = trackerFor([
+        ok(ISSUE_LIST, JSON.stringify([{ number: 12, title: 'x', ...row }])),
+        LOGIN,
+        comments(12),
+      ]);
+      const { tracked } = await tracker.scanTasks();
+      return { run, task: tracked[0]! };
+    };
+
+    it('asks the issue list and the issue view for createdAt and closedAt', async () => {
+      const { run } = await scanOne({ state: 'OPEN' });
+      const json = run.calls[0]![run.calls[0]!.indexOf('--json') + 1]!.split(',');
+      expect(json).toEqual(expect.arrayContaining(['createdAt', 'closedAt']));
+
+      const { run: viewRun, tracker } = trackerFor([
+        ok(['issue', 'view', '12', '--json'], fixture('issue-view-12.json')),
+        LOGIN,
+        comments(12),
+      ]);
+      await tracker.getTask(12);
+      expect(viewRun.calls[0]![viewRun.calls[0]!.indexOf('--json') + 1]!.split(',')).toEqual(
+        expect.arrayContaining(['createdAt', 'closedAt']),
+      );
+    });
+
+    it('carries both times of a closed issue into the task', async () => {
+      const { task } = await scanOne({ state: 'CLOSED', stateReason: 'COMPLETED', createdAt: CREATED, closedAt: CLOSED });
+      expect(task.issueCreatedAt).toBe(CREATED);
+      expect(task.issueClosedAt).toBe(CLOSED);
+    });
+
+    it('carries the times through getTask as well', async () => {
+      const row = { ...json<object>('issue-view-12.json'), state: 'CLOSED', stateReason: 'COMPLETED', createdAt: CREATED, closedAt: CLOSED };
+      const { tracker } = trackerFor([ok(['issue', 'view', '12'], JSON.stringify(row)), LOGIN, comments(12)]);
+      expect(await tracker.getTask(12)).toMatchObject({ issueCreatedAt: CREATED, issueClosedAt: CLOSED });
+    });
+
+    it.each([[null], [''], [undefined]])('leaves issueClosedAt out of an open issue whose closedAt is %j', async closedAt => {
+      const { task } = await scanOne({ state: 'OPEN', createdAt: CREATED, closedAt });
+      expect(task.issueCreatedAt).toBe(CREATED);
+      expect('issueClosedAt' in task).toBe(false);
+    });
+
+    it('leaves issueClosedAt out of a reopened issue even if a stale closedAt comes with it', async () => {
+      const { task } = await scanOne({ state: 'OPEN', stateReason: 'REOPENED', createdAt: CREATED, closedAt: CLOSED });
+      expect('issueClosedAt' in task).toBe(false);
+    });
+
+    it.each([[42], [{ at: CREATED }], [true], [['2026-11-01']]])('leaves a field out when its value is not a string (%j)', async value => {
+      const { task } = await scanOne({ state: 'CLOSED', stateReason: 'COMPLETED', createdAt: value, closedAt: value });
+      expect('issueCreatedAt' in task).toBe(false);
+      expect('issueClosedAt' in task).toBe(false);
+    });
+
+    it('leaves both out of a row that carries neither', async () => {
+      const { task } = await scanOne({ state: 'CLOSED', stateReason: 'COMPLETED' });
+      expect('issueCreatedAt' in task).toBe(false);
+      expect('issueClosedAt' in task).toBe(false);
+    });
+
+    it('makes no extra gh call for them', async () => {
+      const { run } = await scanOne({ state: 'CLOSED', stateReason: 'COMPLETED', createdAt: CREATED, closedAt: CLOSED });
+      // The list, the login and one comment read: the same three calls as before the two fields.
+      expect(run.calls).toHaveLength(3);
+    });
   });
 
   it('getTask throws when the issue has no state comment', async () => {

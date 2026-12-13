@@ -2,6 +2,7 @@ import type { CommandContext } from '../commands/context.js';
 import { taskIssueOf } from '../commands/githook.js';
 import { typeRegistry } from '../config/schema.js';
 import { readyQueue, wipCounts, type WipCount } from '../core/flow.js';
+import { computeFlow, type FlowNumbers } from '../core/flowNumbers.js';
 import { groupCounts, groupProgress, memberOf, type GroupProgress } from '../core/groups.js';
 import type { Phase, ReadyRecord, Status, TaskState, TaskTypeDef } from '../core/types.js';
 import { listWorktrees, orphanWorktrees, type OrphanWorktree } from '../git/worktrees.js';
@@ -128,6 +129,25 @@ function summarize(task: TrackedTask, nowMs: number): TaskSummary {
 
 const pausedOn = (state: TaskState, who: TaskState['waitingOn']): boolean =>
   state.status === 'paused' && state.waitingOn === who;
+
+/**
+ * The flow numbers of the `days` days up to the clock (see `computeFlow`), from one scan of the open `sdlc:task`
+ * issues and those closed since the start of the window (its UTC date, so a little more than the window is
+ * read). It reads nothing else: no dry-run reconcile, no groups, no worktrees, and nothing from the local queues.
+ * Writes nothing. A scan that may have missed closed issues because a list hit its size limit fails the report
+ * with the scan's own error.
+ *
+ * @throws RangeError when the clock is not a time, or the window starts at no date that can be read.
+ */
+export async function flowReport(ctx: CommandContext, options: { days: number }): Promise<{ flow: FlowNumbers }> {
+  const now = ctx.now();
+  const start = new Date(Date.parse(now) - options.days * DAY_MS);
+  if (Number.isNaN(start.getTime())) {
+    throw new RangeError(`a window of ${options.days} days up to "${now}" does not start at a time that can be read`);
+  }
+  const { tracked } = await ctx.tracker.scanTasks({ closedSince: start.toISOString().slice(0, 10) });
+  return { flow: computeFlow(tracked, typeRegistry(ctx.cfg), now, options.days) };
+}
 
 /**
  * The Ready tasks as `sdlc task pull` takes from them: the queue in pull order, then the Ready tasks
