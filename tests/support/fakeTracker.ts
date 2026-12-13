@@ -46,6 +46,10 @@ export interface FakeIssue {
    * lookback needs to set it. The fake never moves it on its own writes.
    */
   updatedAt?: string;
+  /** GitHub's `createdAt`, ISO 8601; left out when a test does not care. It reaches `TrackedTask.issueCreatedAt`. */
+  createdAt?: string;
+  /** GitHub's `closedAt`, ISO 8601. It reaches `TrackedTask.issueClosedAt` for a closed issue only, as GitHub gives none for an open one. */
+  closedAt?: string;
 }
 
 /**
@@ -206,6 +210,10 @@ export class FakeTracker implements Tracker {
       onBoard?: boolean;
       /** The issue's `updated_at`; see `FakeIssue.updatedAt`. */
       updatedAt?: string;
+      /** The issue's `createdAt`; see `FakeIssue.createdAt`. */
+      createdAt?: string;
+      /** The issue's `closedAt`; see `FakeIssue.closedAt`. */
+      closedAt?: string;
     } = {},
   ): void {
     if (this.issues.some(i => i.number === state.issue)) {
@@ -222,6 +230,8 @@ export class FakeTracker implements Tracker {
       ...(!open && { closeReason }),
       onBoard: options.onBoard ?? true,
       ...(options.updatedAt !== undefined && { updatedAt: options.updatedAt }),
+      ...(options.createdAt !== undefined && { createdAt: options.createdAt }),
+      ...(options.closedAt !== undefined && { closedAt: options.closedAt }),
     });
     this.comments.push(this.newComment(state.issue, renderStateComment(state), this.ownAuthor));
   }
@@ -760,6 +770,8 @@ export class FakeTracker implements Tracker {
       title: issue.title,
       issueOpen: issue.open,
       ...(!issue.open && issue.closeReason && { closeReason: issue.closeReason }),
+      ...(issue.createdAt !== undefined && { issueCreatedAt: issue.createdAt }),
+      ...(!issue.open && issue.closedAt !== undefined && { issueClosedAt: issue.closedAt }),
       state,
       stateCommentId: stateComment.id,
       stateCommentUpdatedAt: stateComment.updatedAt,

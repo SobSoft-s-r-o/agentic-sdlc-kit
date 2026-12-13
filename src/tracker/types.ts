@@ -18,6 +18,10 @@ export interface TrackedTask {
   issueOpen: boolean;
   /** Why a closed issue was closed, when GitHub says; `undefined` for an open issue. */
   closeReason?: 'completed' | 'not_planned';
+  /** When the issue was created (GitHub's `createdAt`, ISO 8601); left out when the read did not say. */
+  issueCreatedAt?: string;
+  /** When the issue was closed (GitHub's `closedAt`); only for a closed issue, and left out when the read did not say. */
+  issueClosedAt?: string;
   state: TaskState;
   stateCommentId: string;
   /** The state comment's `updated_at` when read: `writeState` refuses to write over a newer one. */

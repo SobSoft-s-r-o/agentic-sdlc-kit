@@ -189,6 +189,36 @@ describe('FakeTracker issues', () => {
   });
 });
 
+describe('FakeTracker issue times', () => {
+  const CREATED = '2026-03-01T08:00:00.000Z';
+  const CLOSED = '2026-03-09T17:00:00.000Z';
+
+  it('carries the seeded created and closed times of a closed issue into the task', async () => {
+    const tracker = new FakeTracker();
+    tracker.seedTask({ ...task(2), status: 'done' }, { open: false, createdAt: CREATED, closedAt: CLOSED });
+    const expected = { issueCreatedAt: CREATED, issueClosedAt: CLOSED };
+    expect(await tracker.getTask(2)).toMatchObject(expected);
+    expect((await tracker.listTrackedTasks())[0]).toMatchObject(expected);
+    expect((await tracker.scanTasks()).tracked[0]).toMatchObject(expected);
+  });
+
+  it('leaves both out when nothing is seeded', async () => {
+    const tracker = new FakeTracker();
+    tracker.seedTask(task(2));
+    const got = await tracker.getTask(2);
+    expect('issueCreatedAt' in got).toBe(false);
+    expect('issueClosedAt' in got).toBe(false);
+  });
+
+  it('leaves issueClosedAt out of an open issue, like GitHub, and keeps issueCreatedAt', async () => {
+    const tracker = new FakeTracker();
+    tracker.seedTask(task(2), { createdAt: CREATED, closedAt: CLOSED });
+    const got = await tracker.getTask(2);
+    expect(got.issueCreatedAt).toBe(CREATED);
+    expect('issueClosedAt' in got).toBe(false);
+  });
+});
+
 describe('FakeTracker state', () => {
   it('stores state as the real hidden state comment and reads it back', async () => {
     const tracker = new FakeTracker();
