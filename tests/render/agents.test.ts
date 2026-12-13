@@ -37,6 +37,13 @@ const CLAUDE_MODELS = 'models:\n  claude: { deep: opus-x, standard: sonnet-x, fa
 
 const cfgWith = (extra = ''): Config => loadConfigFromString(`${HEADER}${extra}`);
 
+/** `merge_policy: agent_when_green` (it needs a quality gate): the text that gives the final reviewer its verdict line. */
+const AGENT_CFG = 'quality_gate: [npm test]\nmerge_policy: agent_when_green\n';
+
+/** The line the final reviewer ends its report with under `agent_when_green`, as written in the template. */
+const VERDICT_LINE =
+  '- End your report with a line of its own: `Verdict: ready` when the branch can merge as it is, or `Verdict: changes` when anything must change first.';
+
 const EXPECTED = [
   { role: 'analyst', tier: 'standard', canEdit: true },
   { role: 'architect', tier: 'deep', canEdit: false },
@@ -694,3 +701,62 @@ function role(name: string, parts: { body: string }): RoleDef {
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+describe('agent merges', () => {
+  const library = (): RoleDef[] => loadRoles(memoryFs()).roles;
+  const FINAL_REVIEWER = {
+    claude: '.claude/agents/sdlc-final-reviewer.md',
+    codex: '.codex/agents/sdlc-final-reviewer.toml',
+    gemini: '.gemini/agents/sdlc-final-reviewer.md',
+  } as const;
+
+  it.each(['claude', 'codex', 'gemini'] as const)('%s: the final reviewer ends with a verdict line under agent_when_green', harness => {
+    const text = byPath(renderAgents(cfgWith(AGENT_CFG), harness, library()), FINAL_REVIEWER[harness]).content;
+    expect(text).toContain(VERDICT_LINE);
+    expect(text).toContain('Verdict: ready');
+    expect(text).toContain('Verdict: changes');
+    expect(text).not.toMatch(/\{\{|\}\}/);
+  });
+
+  it.each(['claude', 'codex', 'gemini'] as const)('%s: the final reviewer has no verdict line under owner_only or agent_on_request', harness => {
+    for (const extra of ['', 'merge_policy: agent_on_request\n']) {
+      const text = byPath(renderAgents(cfgWith(extra), harness, library()), FINAL_REVIEWER[harness]).content;
+      expect(text).not.toContain('Verdict');
+    }
+  });
+
+  it('puts the verdict line right after the line that asks for a verdict, before the escalation', () => {
+    const { body } = parseFrontMatter(byPath(renderAgents(cfgWith(AGENT_CFG), 'claude', library()), FINAL_REVIEWER.claude).content);
+    const lines = body.split('\n');
+    const ask = lines.indexOf('- Say what you ran and what it printed. Give a verdict even when you have no findings.');
+    expect(ask).toBeGreaterThan(0);
+    expect(lines[ask + 1]).toBe(VERDICT_LINE);
+    expect(lines[ask + 2]).toBe('');
+    expect(lines[ask + 3]).toMatch(/^Escalate to the main agent instead of guessing when: /);
+  });
+
+  it.each(['claude', 'codex', 'gemini'] as const)('%s: only the final reviewer changes', harness => {
+    const plain = renderAgents(cfgWith(), harness, library());
+    const agent = renderAgents(cfgWith(AGENT_CFG), harness, library());
+    expect(agent.map(c => c.path)).toEqual(plain.map(c => c.path));
+    const changed = agent.filter((change, index) => JSON.stringify(change) !== JSON.stringify(plain[index])).map(c => c.path);
+    expect(changed).toEqual([FINAL_REVIEWER[harness]]);
+  });
+
+  it('leaves a custom role as it is: the flag is only data for a template that asks for it', () => {
+    const custom = role('qa', { body: 'You are QA.\n' });
+    const [plain, agent] = [cfgWith(), cfgWith(AGENT_CFG)].map(cfg => renderAgents(cfg, 'claude', [custom]));
+    expect(agent).toEqual(plain);
+  });
+
+  it('lets a custom role use verdict_line', () => {
+    const custom = role('qa', { body: 'You are QA.\n{{#if verdict_line}}\nEnd with Verdict.\n{{/if}}\n' });
+    const text = (cfg: Config): string => byPath(renderAgents(cfg, 'claude', [custom]), '.claude/agents/sdlc-qa.md').content;
+    expect(text(cfgWith(AGENT_CFG))).toContain('End with Verdict.');
+    expect(text(cfgWith())).not.toContain('End with Verdict.');
+  });
+
+  it('golden', () => {
+    expectGolden('agents/agent-merge', renderAgents(cfgWith(AGENT_CFG), 'claude', library()));
+  });
+});

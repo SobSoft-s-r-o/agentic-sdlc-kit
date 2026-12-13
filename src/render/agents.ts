@@ -175,13 +175,20 @@ const SHARED_RULES = [
   '- Report back in this shape: {{returns}}',
 ].join('\n');
 
+/** What a role prompt can ask for beyond its own header, from the config. */
+type PromptFlags = {
+  /** The final reviewer ends its report with a `Verdict:` line: the session records review evidence from it. */
+  verdictLine: boolean;
+};
+
 /**
- * The role prompt with `returns`, `escalate_when` and the other header fields filled in, ending in
+ * The role prompt with `returns`, `escalate_when` and the other header fields filled in (and `verdict_line`, from
+ * `flags`), ending in
  * the shared rule lines and one newline. A prompt that already ends with the rule lines (whole
  * lines, in this order, `returns` filled in) is left as it is; otherwise they are appended after a
  * blank line, so a custom role cannot drop them and rendering never repeats them.
  */
-function promptOf(def: RoleDef): string {
+function promptOf(def: RoleDef, flags: PromptFlags): string {
   const data = {
     role: def.role,
     description: def.description,
@@ -189,6 +196,7 @@ function promptOf(def: RoleDef): string {
     can_edit: def.canEdit,
     returns: def.returns,
     escalate_when: def.escalateWhen,
+    verdict_line: flags.verdictLine,
   };
   // A template error starts with this name, so it says which role's prompt is wrong.
   const text = renderTemplate(def.body, data, `role "${def.role}" (${def.file})`).replace(/\s+$/, '');
@@ -198,14 +206,14 @@ function promptOf(def: RoleDef): string {
 }
 
 /** The Markdown agent file shared by Claude and Gemini: front matter, then the prompt. */
-function markdownAgent(path: string, header: Record<string, unknown>, def: RoleDef): FileChange {
-  return { kind: 'file', path, content: emitFrontMatter(header, promptOf(def)) };
+function markdownAgent(path: string, header: Record<string, unknown>, def: RoleDef, flags: PromptFlags): FileChange {
+  return { kind: 'file', path, content: emitFrontMatter(header, promptOf(def, flags)) };
 }
 
-function codexAgent(path: string, def: RoleDef, model: string | undefined): FileChange {
+function codexAgent(path: string, def: RoleDef, model: string | undefined, flags: PromptFlags): FileChange {
   let instructions: string;
   try {
-    instructions = tomlMultilineString(promptOf(def));
+    instructions = tomlMultilineString(promptOf(def, flags));
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new RoleError(`role "${def.role}" (${def.file}): ${reason}; rewrite the prompt without it`);
@@ -228,8 +236,12 @@ function codexAgent(path: string, def: RoleDef, model: string | undefined): File
  * - codex: `.codex/agents/sdlc-<role>.toml`, `model` only when `models.codex` sets it; a prompt
  *   holding `"""` throws a `RoleError` naming the role.
  * - gemini: `.gemini/agents/sdlc-<role>.md`, `model` only when `models.gemini` sets it.
+ *
+ * Under `merge_policy: agent_when_green` every prompt is rendered with `verdict_line` set, which the final reviewer
+ * uses to end its report with a `Verdict:` line (the session records review evidence only for `ready`).
  */
 export function renderAgents(cfg: Config, harness: Harness, roles: readonly RoleDef[]): Change[] {
+  const flags: PromptFlags = { verdictLine: cfg.mergePolicy === 'agent_when_green' };
   switch (harness) {
     case 'agents-md':
       return [];
@@ -244,16 +256,18 @@ export function renderAgents(cfg: Config, harness: Harness, roles: readonly Role
             ...(def.canEdit ? {} : { disallowedTools: 'Edit, Write, NotebookEdit' }),
           },
           def,
+          flags,
         ),
       );
     case 'codex':
-      return roles.map(def => codexAgent(`.codex/agents/sdlc-${def.role}.toml`, def, modelFor(cfg, harness, def.tier)));
+      return roles.map(def => codexAgent(`.codex/agents/sdlc-${def.role}.toml`, def, modelFor(cfg, harness, def.tier), flags));
     case 'gemini':
       return roles.map(def =>
         markdownAgent(
           `.gemini/agents/sdlc-${def.role}.md`,
           { name: `sdlc-${def.role}`, description: def.description, ...optional('model', modelFor(cfg, harness, def.tier)) },
           def,
+          flags,
         ),
       );
   }
