@@ -63,6 +63,9 @@ const QUALITY = '\nquality:\n  scopes:\n    - name: core\n      paths: ["src/**"
 /** A `flow` block: the text that turns on the backlog, Ready and the pull for `full()` and `minimal()`. */
 const FLOW = '\nflow:\n  wip:\n    in_progress: 3\n';
 
+/** `merge_policy: agent_when_green` with both path lists: the text that turns on the agent merge text for `full()` and `minimal()`. */
+const AGENT = '\nmerge_policy: agent_when_green\nmerge:\n  risk_paths: ["infra/**"]\n  security_paths: ["src/auth/**"]\n';
+
 /** A `release` block: the text that turns on the release section and the `deployment-manager` role for `full()` and `minimal()`. */
 const RELEASE = '\nrelease:\n  setup: ["npm ci"]\n';
 
@@ -184,7 +187,7 @@ describe('renderData', () => {
     expect(data.cfg).toBe(cfg);
     expect(data.kit).toEqual({ ref: 'v1.2.3', npx: 'npx -y agentic-sdlc-kit@1.2.3' });
     expect(data.enforce).toBe(true);
-    expect(data.mergeOwnerOnly).toBe(true);
+    expect(data.merge.ownerOnly).toBe(true);
     expect(data.graphify).toBe(true);
     expect(data.superpowers).toBe(true);
     expect(data.contentLanguage).toBe('en');
@@ -195,11 +198,40 @@ describe('renderData', () => {
 
     const other = renderData(minimal('merge_policy: agent_on_request\ncontent_language: sk\n'));
     expect(other.enforce).toBe(false);
-    expect(other.mergeOwnerOnly).toBe(false);
+    expect(other.merge.ownerOnly).toBe(false);
     expect(other.graphify).toBe(false);
     expect(other.superpowers).toBe(false);
     expect(other.contentLanguage).toBe('sk');
     expect(other.qualityGate).toEqual([]);
+  });
+
+  it('describes the merge policy and the configured merge paths', () => {
+    expect(renderData(full()).merge).toEqual({
+      policy: 'owner_only',
+      ownerOnly: true,
+      onRequest: false,
+      agentWhenGreen: false,
+      riskPaths: [],
+      securityPaths: [],
+    });
+    expect(renderData(full('merge_policy: agent_on_request\n')).merge).toEqual({
+      policy: 'agent_on_request',
+      ownerOnly: false,
+      onRequest: true,
+      agentWhenGreen: false,
+      riskPaths: [],
+      securityPaths: [],
+    });
+    expect(renderData(full(AGENT)).merge).toEqual({
+      policy: 'agent_when_green',
+      ownerOnly: false,
+      onRequest: false,
+      agentWhenGreen: true,
+      riskPaths: ['infra/**'],
+      securityPaths: ['src/auth/**'],
+    });
+    // Without a merge block the lists are empty.
+    expect(renderData(full('merge_policy: agent_when_green\n')).merge).toMatchObject({ riskPaths: [], securityPaths: [] });
   });
 
   it('describes every enabled type, built-in and custom, with its phases and how it ends', () => {
@@ -1081,6 +1113,306 @@ describe('the Secrets section', () => {
   });
 });
 
+describe('agent merges', () => {
+  const execution = (cfg: Config, harness: Harness = 'claude'): string | undefined =>
+    files(changesFor(cfg, harness)).find(c => c.path.endsWith('/sdlc-execution/SKILL.md'))?.content;
+  const delivery = (cfg: Config, harness: Harness = 'claude'): string =>
+    files(changesFor(cfg, harness)).find(c => c.path.endsWith('/sdlc-delivery/SKILL.md'))!.content;
+
+  it.each(HARNESSES)('%s: the block says to merge with sdlc merge, never with gh pr merge, and lists the paths', harness => {
+    const text = blockText(full(AGENT), harness);
+    for (const part of [
+      '`sdlc merge <issue> --pr <number>`',
+      'never with `gh pr merge`',
+      '`gh pr merge --disable-auto <number>`',
+      'sdlc evidence add <issue> --kind review --pr <number> --ref <link>',
+      '--kind security',
+      '`Verdict: ready`',
+      'sdlc task block <issue> --question "<question>"',
+      'sdlc review handoff',
+      'It writes nothing when a gate fails',
+      '  - `infra/**`',
+      '  - `src/auth/**`',
+    ]) {
+      expect(text, part).toContain(part);
+    }
+    expect(text).toMatch(/--admin/);
+    expect(text).not.toContain('Only the owner merges');
+    expect(text).not.toContain('Merge a PR only when the owner explicitly asks');
+  });
+
+  it('the block names when to block: files outside touch, three failed gates, a wrong plan, a gate that cannot be met', () => {
+    const text = blockText(full(AGENT));
+    for (const part of ['outside `touch`', 'failed three times', 'the plan is wrong', 'cannot be met']) {
+      expect(text, part).toContain(part);
+    }
+  });
+
+  it('the block hands risk paths and an unsafe gap to the owner, and pushes nothing after sdlc merge', () => {
+    const text = blockText(full(AGENT));
+    expect(text).toContain('an unsafe gap since the plan was approved');
+    expect(text).toMatch(/Push nothing after `sdlc merge`/);
+  });
+
+  describe('release PRs, security evidence and syncing', () => {
+    const line = (text: string, part: string): string => text.split('\n').find(l => l.includes(part)) ?? '';
+    const texts = (): Array<[string, string]> => [
+      ['block', blockText(full(AGENT))],
+      ['sdlc-delivery', delivery(full(AGENT))],
+      ['sdlc-execution', execution(full(FLOW + AGENT))!],
+    ];
+
+    it('a release PR is the owner\'s: sdlc merge leaves it to the owner and sdlc review handoff does not apply to it', () => {
+      for (const [name, text] of texts()) {
+        const release = line(text, 'A release PR');
+        expect(release, name).not.toBe('');
+        expect(release, name).toMatch(/owner/);
+        if (name !== 'sdlc-execution') {
+          expect(release, name).toContain('`sdlc merge` leaves it to the owner');
+          expect(release, name).toContain('`sdlc review handoff` does not apply to it');
+          expect(release, name).toContain('the owner merges it');
+        }
+      }
+    });
+
+    it('says a change to the config, .sdlc/ or the workflows is always the owner\'s merge', () => {
+      for (const name of ['block', 'sdlc-delivery'] as const) {
+        const text = texts().find(([n]) => n === name)![1];
+        const owner = line(text, '`sdlc merge` says so and writes nothing');
+        for (const path of ['`sdlc.config.yaml`', '`.sdlc/`', '`.github/workflows/`']) expect(owner, `${name}: ${path}`).toContain(path);
+      }
+      const execution = texts().find(([n]) => n === 'sdlc-execution')![1];
+      expect(line(execution, "- The owner's merge")).toContain('`.github/workflows/`');
+    });
+
+    it('the handoff sentence is for risk paths and an unsafe gap only, not for a release PR', () => {
+      for (const name of ['block', 'sdlc-delivery'] as const) {
+        const text = texts().find(([n]) => n === name)![1];
+        const owner = line(text, '`sdlc merge` says so and writes nothing');
+        expect(owner, name).toContain('sdlc review handoff <issue> --pr <number>');
+        expect(owner, name).toContain('a risk path');
+        expect(owner, name).toContain('an unsafe gap since the plan was approved');
+        expect(owner, name).not.toMatch(/release/i);
+      }
+      // The block's bullet that tells the handoff is not the one that names the release PR.
+      const block = blockText(full(AGENT));
+      expect(line(block, 'A release PR')).not.toContain('sdlc review handoff <issue>');
+    });
+
+    it('security evidence is recorded only when the security reviewer leaves no critical or important finding open', () => {
+      for (const [name, text] of texts()) {
+        expect(text, name).toContain('only when');
+        expect(text, name).toContain('leaves no critical or important finding open');
+        expect(text, name).toContain('with any such finding, fix it, run the gate and have the new head reviewed again');
+        // Only the final reviewer has a verdict line; the security reviewer's `ready` does not exist.
+        expect(text, name).not.toContain('its `ready`');
+        expect(text, name).not.toMatch(/security[^\n]*Verdict/);
+      }
+    });
+
+    it('sdlc-delivery names the policy in its description and its intro', () => {
+      const header = (cfg: Config): { description: string; intro: string } => {
+        const { data, body } = parseFrontMatter(delivery(cfg));
+        return { description: String(data.description), intro: body.split('\n').find(l => l.startsWith('The path of a task to Done')) ?? '' };
+      };
+      const agent = header(full(AGENT));
+      expect(agent.description).toContain('review, merge behind the recorded gates, deploy on explicit confirmation');
+      expect(agent.description).not.toContain('by the owner');
+      expect(agent.intro).toContain(
+        'merge (yours behind the recorded gates, the owner\'s for a release PR, a risk path or an unsafe gap since the plan was approved)',
+      );
+      expect(agent.intro).not.toContain('merge (owner)');
+      for (const extra of ['', 'merge_policy: agent_on_request\n']) {
+        const other = header(full(extra));
+        expect(other.description).toContain('review, merge by the owner, deploy on explicit confirmation');
+        expect(other.intro).toContain('review, merge (owner) and, for a type that ends on a deployment');
+      }
+    });
+
+    it('sdlc-delivery step 4 leaves the owner\'s reasons out of "fix the cause"', () => {
+      const text = delivery(full(AGENT));
+      expect(line(text, '4. Run `sdlc sync`, then `sdlc merge <issue> --pr <number>`')).toContain(
+        'fix the cause and run it again, except a reason that makes it the owner\'s merge (below), which is not yours to fix',
+      );
+    });
+
+    it('sdlc-execution says a refusal can list owner reasons, and to push nothing between the review and its evidence', () => {
+      const text = execution(full(FLOW + AGENT))!;
+      const refused = line(text, '- Refused');
+      expect(refused).toContain('A refusal can also list owner reasons (a risk path, an unsafe gap since the plan was approved): those are not yours to fix.');
+      expect(refused).toContain('Fix the rest and run it again; it then ends in the owner outcome above, and you run `sdlc review handoff <issue> --pr <number>`.');
+      expect(text).toContain('Push nothing between the review and this record: the evidence binds to the PR\'s head when `sdlc evidence add` runs');
+    });
+
+    it('tells the agent to run sdlc sync before every sdlc merge, with no condition', () => {
+      for (const [name, text] of texts()) {
+        expect(text, name).toMatch(/Run `sdlc sync`(, then| before) `sdlc merge/);
+        expect(text, name).not.toContain('first `sdlc sync` when a `Queued for sync` message was shown');
+      }
+      expect(line(blockText(full(AGENT)), 'Merge a task PR with')).toContain('Run `sdlc sync` before `sdlc merge`.');
+      // Not in the text of the other policies.
+      for (const extra of ['', 'merge_policy: agent_on_request\n']) expect(blockText(full(extra))).not.toContain('Run `sdlc sync` before `sdlc merge`');
+    });
+  });
+
+  it('without merge paths the block lists none and shows no empty list', () => {
+    const text = blockText(full('merge_policy: agent_when_green\n'));
+    expect(text).toContain('`sdlc merge <issue> --pr <number>`');
+    expect(text).toContain('No risk paths are configured');
+    expect(text).toContain('No security paths are configured');
+    expect(text).not.toContain('infra/**');
+  });
+
+  it('the block keeps the owner-only and on-request wording as it was', () => {
+    expect(blockText(full())).toContain(
+      '### Merge and deploy authority\n- Only the owner merges. Never merge a PR yourself, even when it is green: hand over and wait.\n- Never `gh pr merge --admin`;',
+    );
+    expect(blockText(full('merge_policy: agent_on_request\n'))).toContain(
+      '### Merge and deploy authority\n- Merge a PR only when the owner explicitly asks for that merge in the current turn and the required checks and reviews have passed.\n- Never `gh pr merge --admin`;',
+    );
+    for (const text of [blockText(full()), blockText(full('merge_policy: agent_on_request\n'))]) {
+      expect(text).not.toContain('sdlc merge');
+      expect(text).not.toContain('Verdict');
+      expect(text).not.toContain('--disable-auto');
+    }
+  });
+
+  it('sdlc-delivery merges with sdlc merge behind the recorded gates and hands the owner what is the owner\'s', () => {
+    const text = delivery(full(AGENT));
+    for (const part of [
+      '`sdlc merge <issue> --pr <number>`',
+      'never `gh pr merge`',
+      'gh pr merge --disable-auto <number>',
+      'sdlc evidence add <issue> --kind review --pr <number> --ref <link>',
+      '--kind security',
+      'sdlc-security-reviewer',
+      'sdlc gate run --task <issue>',
+      '`Verdict: ready`',
+      'sdlc task block <issue> --question "<question>"',
+      'sdlc review handoff',
+      'sdlc reconcile --issue <issue>',
+      '- `infra/**`',
+      '  - `src/auth/**`',
+      'no-verify',
+      'worktree-prune',
+    ]) {
+      expect(text, part).toContain(part);
+    }
+    expect(text).not.toContain('Only the owner merges');
+    expect(text).not.toContain('Merge only when the owner explicitly asks');
+    // Section 2 is the merge; section 3 is still the deploy.
+    expect(text.indexOf('`sdlc merge <issue> --pr <number>`')).toBeGreaterThan(text.indexOf('## 2. Merge'));
+    expect(text.indexOf('`sdlc merge <issue> --pr <number>`')).toBeLessThan(text.indexOf('## 3. Deploy'));
+  });
+
+  it('sdlc-delivery stays as it was for the other policies', () => {
+    expect(delivery(full())).toContain(
+      '## 2. Merge\n\nOnly the owner merges. Never merge a PR yourself, even when it is green. When the owner has merged, run `sdlc reconcile --issue <issue>`.\n',
+    );
+    expect(delivery(full('merge_policy: agent_on_request\n'))).toContain(
+      '## 2. Merge\n\nMerge only when the owner explicitly asks for that merge in the current turn and the required checks and reviews have passed. When it is merged, run `sdlc reconcile --issue <issue>`.\n',
+    );
+    for (const text of [delivery(full()), delivery(full('merge_policy: agent_on_request\n'))]) {
+      expect(text).not.toContain('sdlc merge');
+      expect(text).not.toContain('Verdict');
+    }
+  });
+
+  it.each(HARNESSES)('%s: sdlc-execution is rendered with agent merges and a flow block, after the three skills', harness => {
+    const changes = changesFor(full(FLOW + AGENT), harness);
+    expect(kitSkills(changes).map(c => c.path)).toEqual(
+      [...SKILLS, 'sdlc-execution'].map(skill => `${SKILL_DIR[harness]}/${skill}/SKILL.md`),
+    );
+    const { data, body } = parseFrontMatter(execution(full(FLOW + AGENT), harness)!);
+    expect(data.name).toBe('sdlc-execution');
+    expect(String(data.description)).toMatch(/^Use when running one Ready task on your own/);
+    expect(Object.keys(data).sort()).toEqual(['description', 'name']);
+    expect(body.trim().length).toBeGreaterThan(200);
+  });
+
+  it('sdlc-execution is left out without agent merges and without a flow block', () => {
+    expect(execution(full(AGENT))).toBeUndefined();
+    expect(execution(full(FLOW))).toBeUndefined();
+    expect(execution(full())).toBeUndefined();
+    expect(execution(full(FLOW + 'merge_policy: agent_on_request\n'))).toBeUndefined();
+    for (const harness of HARNESSES) {
+      expect(kitSkills(changesFor(full(AGENT), harness)).map(c => c.path)).toEqual(
+        SKILLS.map(skill => `${SKILL_DIR[harness]}/${skill}/SKILL.md`),
+      );
+    }
+  });
+
+  it('sdlc-execution walks one task from the pull to Awaiting deployment and never deploys', () => {
+    const text = execution(full(FLOW + AGENT))!;
+    for (const part of [
+      'sdlc task pull',
+      'sdlc worktree start <issue>',
+      'sdlc gate run --task <issue>',
+      '`touch`',
+      '`Scope: final`',
+      '`Targets: <name>, <name>`',
+      'sdlc-final-reviewer',
+      'sdlc-security-reviewer',
+      '`Verdict: ready`',
+      'sdlc evidence add <issue> --kind review --pr <number> --ref <link>',
+      '--kind security',
+      '`sdlc merge <issue> --pr <number>`',
+      'sdlc reconcile --issue <issue>',
+      'sdlc review handoff <issue> --pr <number>',
+      'sdlc task block <issue> --question "<question>"',
+      'gh pr merge --disable-auto <number>',
+      'Awaiting deployment',
+      'never deploy',
+      'release PR',
+      '  - `src/auth/**`',
+    ]) {
+      expect(text, part).toContain(part);
+    }
+    // It never records a deployment, and never merges around the gates.
+    expect(text).not.toContain('sdlc deploy record');
+    expect(text).not.toContain('--auto');
+    expect(text.indexOf('sdlc task pull')).toBeLessThan(text.indexOf('`sdlc merge <issue> --pr <number>`'));
+  });
+
+  it('sdlc-execution says so when no path is configured', () => {
+    const text = execution(loadConfigFromString(`${FULL}${FLOW}merge_policy: agent_when_green\n`))!;
+    expect(text).toContain('No security paths are configured');
+    expect(text).not.toContain('src/auth/**');
+  });
+
+  it('writes LF text with no template syntax left, and the skills are the same for every harness except where they live', () => {
+    const cfg = full(FLOW + AGENT);
+    for (const harness of HARNESSES) {
+      for (const change of changesFor(cfg, harness)) {
+        const geminiCommand = change.path.startsWith('.gemini/commands/');
+        const content = (change as { content: string }).content.replace(geminiCommand ? '{{args}}' : '', '');
+        expect(content, change.path).not.toMatch(/\{\{|\}\}/);
+        expect(content, change.path).not.toContain('\r');
+        expect(content, change.path).not.toContain('<!-- sdlc:');
+        expect(content, change.path).not.toMatch(/undefined|\[object/);
+      }
+    }
+    const strip = (harness: Harness) => kitSkills(changesFor(cfg, harness)).map(c => c.content);
+    expect(strip('claude')).toEqual(strip('gemini'));
+    expect(strip('codex')).toEqual(strip('agents-md'));
+    expect(strip('claude')).toEqual(strip('codex'));
+  });
+
+  it('is managed like the other skills: the second install changes nothing and uninstall removes it', () => {
+    const fs = memoryFs();
+    const changes = changesFor(full(FLOW + AGENT), 'claude');
+    applyPlan(planApply(changes, fs, readManifest(fs), { overwriteModified: false }), fs, { removeObsolete: false });
+    expect(fs.files.has('.claude/skills/sdlc-execution/SKILL.md')).toBe(true);
+    expect(planApply(changes, fs, readManifest(fs), { overwriteModified: false }).writes).toEqual([]);
+    applyPlan(planUninstall(fs, readManifest(fs)!), fs, { removeObsolete: false });
+    expect(fs.files.has('.claude/skills/sdlc-execution/SKILL.md')).toBe(false);
+  });
+
+  it.each(HARNESSES)('%s: with agent merges (golden)', harness => {
+    expectGolden(`instructions/agent-merge/${harness}`, changesFor(full(FLOW + AGENT), harness));
+  });
+});
+
 describe('the skills', () => {
   const skill = (name: (typeof SKILLS)[number], cfg: Config = full(), harness: Harness = 'claude'): string =>
     files(changesFor(cfg, harness)).find(c => c.path.endsWith(`${name}/SKILL.md`))!.content;
@@ -1280,8 +1612,8 @@ describe('the commands the text shows exist', () => {
   it.each(HARNESSES)('%s: block and skills only use real commands and options', harness => {
     const problems: string[] = [];
     let checked = 0;
-    // The text of a config without `flow`, and the longer text of one with it, and one with a `release` block.
-    for (const cfg of [full(), full(FLOW), full(RELEASE)]) {
+    // The text of a config without `flow`, and the longer text of one with it, one with a `release` block, and one with agent merges.
+    for (const cfg of [full(), full(FLOW), full(RELEASE), full(FLOW + AGENT)]) {
       const data = { ...renderData(cfg), roles: ROLES.slice(0, 1) };
       for (const change of changesFor(cfg, harness, data)) {
         for (const span of spans((change as { content: string }).content)) {
@@ -1309,6 +1641,24 @@ describe('the commands the text shows exist', () => {
         'sdlc group add <group> <issue>',
         'sdlc group remove <group> <issue>',
         'sdlc task new --type <id> --title "<title>" --summary "<one line>" --group <group>',
+      ]),
+    );
+    expect(found.flatMap(check)).toEqual([]);
+  });
+
+  it.each(HARNESSES)('%s: the commands of agent merges are real commands with real options', harness => {
+    const cfg = full(FLOW + AGENT);
+    const found = changesFor(cfg, harness).flatMap(change => spans((change as { content: string }).content));
+    expect(found).toEqual(
+      expect.arrayContaining([
+        'sdlc merge <issue> --pr <number>',
+        'sdlc evidence add <issue> --kind review --pr <number> --ref <link>',
+        'sdlc evidence add <issue> --kind security --pr <number> --ref <link>',
+        'sdlc task block <issue> --question "<question>"',
+        'sdlc gate run --task <issue>',
+        'sdlc worktree start <issue>',
+        'sdlc review handoff <issue> --pr <number>',
+        'sdlc reconcile --issue <issue>',
       ]),
     );
     expect(found.flatMap(check)).toEqual([]);

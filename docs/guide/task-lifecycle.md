@@ -161,7 +161,7 @@ Targets: web
 
 ## 5. You merge, you deploy
 
-You review the PR and merge it. The agent never merges, unless `merge_policy: agent_on_request` is set and you ask it to in that turn. `reconcile` notices the merge. A `feature` ends on a deploy, so the task now moves to **Awaiting deployment** with `web` as a pending target:
+You review the PR and merge it. The agent never merges, unless `merge_policy: agent_on_request` is set and you ask it to in that turn, or `merge_policy: agent_when_green` is set and the PR passes its recorded gates (see [With `agent_when_green`](#with-agent_when_green)). `reconcile` notices the merge. A `feature` ends on a deploy, so the task now moves to **Awaiting deployment** with `web` as a pending target:
 
 ![The board with the task Awaiting deployment](../images/board-04-awaiting-deployment.png)
 
@@ -176,6 +176,17 @@ With `deploy.via: release`, the task waits for a published GitHub Release that c
 ![The issue timeline: the card moved to In review, then Awaiting deployment, then the Delivered report; the issue is Done](../images/task-lifecycle-07-delivered-issue.png)
 
 Finally `worktree finish 3`, run from the main checkout, removes the task's worktree and branch. It never forces anything. It refuses while there are uncommitted changes, an ignored `.env` file, a task that is neither Awaiting deployment nor Done and has no merged PR (after a reopen, no final PR has merged since), or when you run it from inside the worktree. A cancelled or accepted task finishes too; when `git branch -d` keeps the branch because it has commits that are not merged, `finish` says how many and why.
+
+### With `agent_when_green`
+
+With `merge_policy: agent_when_green` the agent merges a task PR itself, and the route changes after the verification. The default policy does not change anything above.
+
+1. After its last commit the agent runs `sdlc gate run --task 3`, which records the result for that commit, and opens the PR.
+2. `sdlc-final-reviewer` reviews the whole branch. It is a reviewer that wrote none of the code, and it ends its report with `Verdict: ready` or `Verdict: changes`. For `ready` the agent records `sdlc evidence add 3 --kind review --pr 5 --ref <link>`. When the PR touches a file on `merge.security_paths`, `sdlc-security-reviewer` reviews it too, and `--kind security` is recorded when its report leaves no critical or important finding open (it has no verdict line).
+3. `sdlc merge 3 --pr 5` checks the gates at the PR's head commit and the settings of the repository, and then turns on GitHub auto-merge. The card stays In review and now waits on External, GitHub, instead of on you. GitHub merges once the required status checks pass.
+4. `reconcile` records the merge, and the task is Awaiting deployment, as above. The agent stops there: its instructions forbid it to deploy or to release without your confirmation. That is an instruction, not a lock. A target whose CI deploys on every push to the default branch (for example `deploy.via: actions` with a workflow that runs on `push`) deploys when GitHub merges the PR, so use `agent_when_green` where a merge is not itself a deploy.
+
+The merge is yours instead when the PR touches a file on `merge.risk_paths`, when it changes `sdlc.config.yaml`, `.sdlc/` or `.github/workflows/`, and when the task has an unsafe gap since its plan was approved. `sdlc merge` then says so, writes nothing and exits 0, and the agent hands the PR over with `sdlc review handoff` and waits, as under `owner_only`. A release PR is a different case: `sdlc merge` always leaves it to you, even when its body was edited to say `Related to #<issue>`, and `sdlc review handoff` refuses it, so the agent hands nothing over and you merge it as described in [Releases](releases.md). A push after `sdlc merge` is the agent's to avoid and is recorded as the gap `merge-head-changed` when the PR merges at another commit. The gates, the settings they need and the limits are in [Agent merges](control-and-safety.md#agent-merges).
 
 ## Feature groups
 
@@ -236,6 +247,22 @@ Groups (1)
 - It reopens a closed group that has a member that is not done, with a comment that names the member. Closing a group by hand does not stick while a member is open.
 - It sets the Status of the group's card: In progress, Awaiting deployment when every member is awaiting deployment or done, Done when every member is done. A group with no member, or only cancelled ones, is not done.
 
+## When the agent is stuck
+
+An agent that cannot go on does not guess. `sdlc task block 3 --question "src/billing/tax.ts is not in the plan's touch list: widen the plan or split the task?"` posts the question on the issue and records the status **Blocked, waiting on Owner**. The comment reads:
+
+```text
+### Blocked: a question for the owner
+
+src/billing/tax.ts is not in the plan's touch list: widen the plan or split the task?
+
+The task waits on you. Answer here or in the agent's session.
+```
+
+The command works under every merge policy. With `agent_when_green` the instructions tell the agent to use it when the change needs files outside the plan's `touch` list, when the gate failed three times, when the plan is wrong and when a gate cannot be met, and to stop instead of widening `touch`, skipping a gate or working around a refusal.
+
+You answer on the issue or in the agent's session. The block ends with the next `stage start`, with a `review handoff` or `sdlc merge`, or when the agent runs `sdlc task checkpoint 3 --status in_progress --waiting-on agent`: a checkpoint with `--status in_progress` alone leaves the task waiting on you. `task block` is refused, with nothing posted, for a task in Backlog, Ready, Awaiting deployment or Done, which has nothing to be blocked on, and for an empty question. When GitHub cannot be reached it fails and is not queued for `sdlc sync`, because a replay would post the question twice.
+
 ## What the agent keeps up to date along the way
 
 - `sdlc task checkpoint <issue> --current "<step>" --next "<step>"` after every step. It updates the Current step and Next step fields without adding comments.
@@ -276,6 +303,7 @@ Put the command on the first line of a plain comment, not in a review. A command
 
 - `sdlc task reopen <issue>` reopens a done task.
 - `sdlc task checkpoint <issue> --status blocked --waiting-on external` marks a task blocked.
+- `sdlc task block <issue> --question "<q>"` blocks a task on a question for you and posts the question (see [When the agent is stuck](#when-the-agent-is-stuck)).
 - A task split across several PRs uses `Scope: partial` on all but the last.
 
 Next: [Releases](releases.md)

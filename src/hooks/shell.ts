@@ -1,3 +1,4 @@
+import type { MergePolicy } from '../config/schema.js';
 import type { GapRule } from '../core/types.js';
 import type { Violation } from './policy.js';
 import { shellWords } from './shellWords.js';
@@ -146,6 +147,17 @@ const ADMIN_MERGE = violation(
 const API_MERGE = violation(
   'api-merge',
   'merging through gh api bypasses the merge policy; ask the owner to merge',
+);
+
+/** `gh pr merge` under `owner_only`: the owner merges, the agent hands the PR over. */
+const OWNER_ONLY_MERGE = violation(
+  'agent-merge',
+  'only the owner merges a PR; hand it over with "sdlc review handoff" and wait',
+);
+/** `gh pr merge` under `agent_when_green`: the merge goes through `sdlc merge`, which checks the recorded gates. */
+const SDLC_MERGE_ONLY = violation(
+  'agent-merge',
+  'merge through "sdlc merge <issue> --pr <n>", which checks the recorded gates; never gh pr merge',
 );
 const MODE_CHANGE = violation('mode-change', 'only the owner changes sdlc settings (`sdlc config set`); ask the owner');
 const HOOK_SPOOF = violation('hook-spoof', 'sdlc hooks are run by the harness only');
@@ -503,13 +515,107 @@ export function sdlcCommand(words: readonly string[]): string[] | undefined {
   return args === undefined ? undefined : sdlcArgs(args);
 }
 
-function callViolations(call: Invocation): Violation[] {
+/** The options of `gh pr merge` that take the next word as their value, even one that looks like a flag. */
+const MERGE_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  '-A',
+  '--author-email',
+  '-b',
+  '--body',
+  '-F',
+  '--body-file',
+  '-t',
+  '--subject',
+  '--match-head-commit',
+  '-R',
+  '--repo',
+]);
+/** The short ones among them, as letters of a cluster: in `-sb x` the `b` takes `x`. */
+const MERGE_VALUE_LETTERS = 'AbFtR';
+
+/** The options before `merge` (`gh -R <repo> pr`, `gh pr --repo <repo> merge`) that take the next word. */
+const LEADING_VALUE_OPTIONS: ReadonlySet<string> = new Set(['-R', '--repo']);
+const LEADING_VALUE_LETTERS = 'R';
+
+/**
+ * Whether the option `arg` takes the next word as its value. A short cluster does when a letter of
+ * `letters` ends it (`-sb`); a letter of `letters` before the end has the rest of the cluster as its
+ * value (`-bfoo`), and `--subject=x` carries its value inline.
+ */
+function takesNextWord(arg: string, longOptions: ReadonlySet<string>, letters: string): boolean {
+  if (longOptions.has(arg)) return true;
+  if (!SHORT_CLUSTER.test(arg)) return false;
+  for (let i = 1; i < arg.length; i += 1) {
+    if (letters.includes(arg[i] as string)) return i === arg.length - 1;
+  }
+  return false;
+}
+
+/** The index after the options that start at `from`, a value of `-R`/`--repo` skipped with its option. */
+function skipLeadingOptions(args: readonly string[], from: number): number {
+  let i = from;
+  while (i < args.length) {
+    const arg = args[i] as string;
+    if (arg === '--' || !arg.startsWith('-')) break;
+    i += takesNextWord(arg, LEADING_VALUE_OPTIONS, LEADING_VALUE_LETTERS) ? 2 : 1;
+  }
+  return i;
+}
+
+/**
+ * The words after `merge` when `args` (those of `gh`) are `gh pr merge`, in any spelling of the
+ * flags before the subcommands (`gh -R o/r pr merge`, `gh pr --repo=o/r merge`); `undefined` for any
+ * other command.
+ */
+function afterPrMerge(args: readonly string[]): readonly string[] | undefined {
+  const pr = skipLeadingOptions(args, 0);
+  if (args[pr] !== 'pr') return undefined;
+  const merge = skipLeadingOptions(args, pr + 1);
+  return args[merge] === 'merge' ? args.slice(merge + 1) : undefined;
+}
+
+/** The words of `gh pr merge` that are not the value of one of its options; a `--` ends the options, so what follows is kept as written. */
+function withoutOptionValues(args: readonly string[]): string[] {
+  const kept: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] as string;
+    kept.push(arg);
+    if (arg === '--') {
+      kept.push(...args.slice(i + 1));
+      break;
+    }
+    if (takesNextWord(arg, MERGE_VALUE_OPTIONS, MERGE_VALUE_LETTERS)) i += 1;
+  }
+  return kept;
+}
+
+/**
+ * The violations of `gh pr merge` (`after` is what follows `merge`): `--admin` is `admin-merge`, and
+ * a merge is `agent-merge` under the policies that keep it from the agent. `--disable-auto` stops a
+ * pending auto-merge instead of merging, so it is allowed under every policy (`sdlc merge` tells an
+ * agent to use it), but only as a flag of its own: not as the value of another option
+ * (`--subject --disable-auto`), nor after `--`, nor with an `=` value. Under `agent_on_request`
+ * the agent may merge, so nothing is added.
+ */
+function prMergeViolations(after: readonly string[], policy: MergePolicy): Violation[] {
+  const words = withoutOptionValues(after);
+  const found: Violation[] = [];
+  if (words.includes('--admin')) found.push(ADMIN_MERGE);
+  const dashes = words.indexOf('--');
+  const options = dashes < 0 ? words : words.slice(0, dashes);
+  if (options.includes('--disable-auto')) return found;
+  if (policy === 'owner_only') found.push(OWNER_ONLY_MERGE);
+  else if (policy === 'agent_when_green') found.push(SDLC_MERGE_ONLY);
+  return found;
+}
+
+function callViolations(call: Invocation, policy: MergePolicy): Violation[] {
   const found: Violation[] = [];
   if (runsLauncher(call)) found.push(HOOK_SPOOF);
   switch (call.name) {
     case 'gh': {
       const args = withoutTextValues(call.args);
-      if (args[0] === 'pr' && args[1] === 'merge' && args.includes('--admin')) found.push(ADMIN_MERGE);
+      const afterMerge = afterPrMerge(call.args);
+      if (afterMerge !== undefined) found.push(...prMergeViolations(afterMerge, policy));
       if (args[0] === 'api' && mergesThroughApi(call.args.slice(1))) found.push(API_MERGE);
       break;
     }
@@ -555,13 +661,16 @@ function embeddedCommand(call: Invocation): string | undefined {
   return undefined;
 }
 
-function violationsIn(command: string, depth: number): Violation[] {
+function violationsIn(command: string, policy: MergePolicy, depth: number): Violation[] {
   const found = new Map<string, Violation>();
   for (const words of shellWords(command)) {
     const call = invocation(words);
     if (call === undefined) continue;
     const embedded = depth < MAX_NESTING ? embeddedCommand(call) : undefined;
-    const violations = [...callViolations(call), ...(embedded === undefined ? [] : violationsIn(embedded, depth + 1))];
+    const violations = [
+      ...callViolations(call, policy),
+      ...(embedded === undefined ? [] : violationsIn(embedded, policy, depth + 1)),
+    ];
     for (const v of violations) found.set(`${v.rule}:${v.text}`, v);
   }
   return [...found.values()];
@@ -577,9 +686,12 @@ function violationsIn(command: string, depth: number): Violation[] {
  * nothing, and neither does the value of a message option (`-m`, `--body`, ...). One violation per
  * distinct text, in the order found.
  *
+ * `gh pr merge` is also `agent-merge` when the merge policy keeps merging away from the agent
+ * (`owner_only`, `agent_when_green`; see `prMergeViolations`), and the policy goes to nested shells.
+ *
  * Not handled: commands built at run time (`$CLI`, `$(which claude)`), `find -exec`, files written
  * and then run, and heredoc bodies fed to a shell (`cat <<EOF | sh`).
  */
-export function shellViolations(command: string): Violation[] {
-  return violationsIn(command, 0);
+export function shellViolations(command: string, mergePolicy: MergePolicy): Violation[] {
+  return violationsIn(command, mergePolicy, 0);
 }

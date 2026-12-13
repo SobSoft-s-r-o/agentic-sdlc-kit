@@ -269,6 +269,7 @@ describe('which command lines may be queued', () => {
     [['stage', 'publish', '5', 'planning', '--file=/abs/summary.md']],
     [['evidence', 'add', '5', '--kind', 'backup', '--ref', 'b1']],
     [['review', 'handoff', '5', '--pr', '9', '--targets', 'web,api']],
+    [['review', 'handoff', '7', '--pr', '12']],
     [['approve', '5', 'approve', '--unverified']],
     [['approve', '5', 'cancel', '--reason', 'no longer needed']],
     [['task', 'checkpoint', '5', '--current', 'writing the plan']],
@@ -304,6 +305,10 @@ describe('which command lines may be queued', () => {
     // The prompt text is on stdin, which a replay does not have, and an old prompt must not be replayed later.
     [['approve', '5', 'approve', '--from-prompt', 'p1']],
     [['approve', '5', 'approve', '--from-prompt=p1']],
+    // Review and security evidence is bound to the PR head read when it runs: a replay later would bind another commit.
+    [['evidence', 'add', '7', '--kind', 'review', '--pr', '12', '--ref', 'x']],
+    [['evidence', 'add', '7', '--kind', 'security', '--pr=12', '--ref', 'x']],
+    [['evidence', 'add', '7', '--kind', 'review', '--ref', 'x', '--pr', '12']],
   ])('refuses %j', argv => {
     expect(isQueueableArgv(argv)).toBe(false);
   });

@@ -8,6 +8,7 @@ import { applyApproval, approve, assertPrSpeaksFor, registerApproveCommand, unve
 import {
   loadTask,
   parseChoice,
+  parseEvidenceKind,
   parseIssueNumber,
   parseTargetList,
   persist,
@@ -3177,6 +3178,16 @@ describe('argument parsing', () => {
     expect(parseChoice('Dry-Run', ['backup', 'dry_run'], 'evidence kind')).toBe('dry_run');
     expect(() => parseChoice('x', ['backup', 'dry_run'], 'evidence kind')).toThrow(
       'Invalid evidence kind "x" (expected one of: backup, dry_run)',
+    );
+  });
+
+  it('parses the four evidence kinds, ignoring case and treating - as _, and refuses any other', () => {
+    for (const kind of ['backup', 'dry_run', 'review', 'security'] as const) {
+      expect(parseEvidenceKind(kind)).toBe(kind);
+    }
+    expect(parseEvidenceKind('Dry-Run')).toBe('dry_run');
+    expect(() => parseEvidenceKind('x')).toThrow(
+      'Invalid evidence kind "x" (expected one of: backup, dry_run, review, security)',
     );
   });
 

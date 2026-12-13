@@ -1,4 +1,5 @@
 import { compileGlob } from './glob.js';
+import { shortSha } from './text.js';
 import type { GateLevel, GateMode, GateName, GateRecord, QualityConfig, TaskState } from './types.js';
 
 export type { GateMode };
@@ -265,4 +266,22 @@ export function findGate(state: TaskState, gate: GateName, head: string): GateRe
     if (record.gate === gate && record.head.toLowerCase() === wanted) return record;
   }
   return undefined;
+}
+
+/**
+ * Why the task has no passed `task` gate for `head`, or `undefined` when it has one (a run that
+ * only skipped checks counts). `(the last one ran on <commit>)` is added when the newest run of the
+ * gate was on another commit: the usual cause is a push after the run.
+ */
+export function taskGateProblem(state: TaskState, head: string): string | undefined {
+  const record = findGate(state, 'task', head);
+  if (record?.passed) return undefined;
+  const reason = record
+    ? `the gate failed on ${shortSha(head)}`
+    : `no gate run is recorded for ${shortSha(head)}`;
+  // The newest run goes last (see the `gate_recorded` event).
+  const last = state.gates?.filter(entry => entry.gate === 'task').at(-1);
+  return last && last.head.toLowerCase() !== head.toLowerCase()
+    ? `${reason} (the last one ran on ${shortSha(last.head)})`
+    : reason;
 }

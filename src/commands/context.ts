@@ -1,10 +1,11 @@
 import { PHASES, typeRegistry, type Config } from '../config/schema.js';
 import { displayPhase, projectTask, STATUS_LABELS, WAITING_ON_LABELS } from '../core/projection.js';
 import { applyEvent, lacksReadyBlock, noReadyBlockHint } from '../core/stateMachine.js';
+import { parsePrBody } from '../core/prBody.js';
 import { ConfigError } from '../core/taskTypes.js';
 import type { EvidenceKind, Phase, TaskEvent, TaskState, TaskTypeDef, WaitingOn } from '../core/types.js';
 import { enqueue, EXIT_TEMPFAIL, isTransportError, NO_QUEUE_ENV } from '../outbox/outbox.js';
-import { backlogLabelIn, type ExpectedStateComment, type TrackedTask, type Tracker } from '../tracker/types.js';
+import { backlogLabelIn, type ExpectedStateComment, type PrInfo, type TrackedTask, type Tracker } from '../tracker/types.js';
 import { errorAsJson, formatCliError } from './errors.js';
 
 export interface CommandContext {
@@ -23,6 +24,8 @@ export interface CommandContext {
    * the outbox of a command that could not reach GitHub is queued there. Without it nothing is queued.
    */
   repoRoot?: string;
+  /** True when the config was named with `--config` rather than found in the git root: `sdlc merge` refuses then. */
+  explicitConfig?: boolean;
 }
 
 export type ContextFactory = () => CommandContext | Promise<CommandContext>;
@@ -42,8 +45,8 @@ export class CommandError extends Error {
 /** The message of an error, or what was thrown when it is not one. */
 export const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** A commit id as a person reads it: its first 12 characters. */
-export const shortSha = (sha: string): string => sha.slice(0, 12);
+/** A commit id as a person reads it: its first 12 characters (defined in core, which the merge gates share). */
+export { shortSha } from '../core/text.js';
 
 /**
  * Runs one tracker call; a rejection is rethrown as a `CommandError` naming `step` and the issue,
@@ -94,6 +97,38 @@ export async function loadTask(ctx: CommandContext, issue: number): Promise<Load
     );
   }
   return { task, type };
+}
+
+/**
+ * Reads pull request `prNumber` directly (the PR search index can lag behind a PR opened moments ago); an error
+ * `PR #<n> was not found` when there is none.
+ */
+export async function readPr(ctx: CommandContext, issue: number, prNumber: number): Promise<PrInfo> {
+  const pr = await trackerStep('getPr', issue, () => ctx.tracker.getPr(prNumber));
+  if (!pr) throw new Error(`PR #${prNumber} was not found`);
+  return pr;
+}
+
+/** Why `pr` does not count as the PR of task `issue` (its body has no `Related to #<issue>`), or `undefined`. */
+export function unlinkedProblem(pr: PrInfo, issue: number): string | undefined {
+  return parsePrBody(pr.body).issues.includes(issue)
+    ? undefined
+    : `PR #${pr.number} is not linked to #${issue} (add "Related to #${issue}" to its body)`;
+}
+
+/** Why the `Scope:` line of `pr` cannot be used (it has no recognised value), or `undefined`. */
+export function scopeProblem(pr: PrInfo): string | undefined {
+  return parsePrBody(pr.body).scopeRecognized
+    ? undefined
+    : `PR #${pr.number} has a "Scope:" line with no recognised value (accepted: "Scope: partial", "Scope: final")`;
+}
+
+/** Reads pull request `prNumber` and checks that its body links task `issue`; throws when it does not. */
+export async function readLinkedPr(ctx: CommandContext, issue: number, prNumber: number): Promise<PrInfo> {
+  const pr = await readPr(ctx, issue, prNumber);
+  const problem = unlinkedProblem(pr, issue);
+  if (problem !== undefined) throw new Error(problem);
+  return pr;
 }
 
 /** What a step after the state write says when it fails: the state is saved, and reconcile finishes the rest. */
@@ -223,7 +258,7 @@ export function parseChoice<T extends string>(value: string, choices: readonly T
 
 export const parsePhase = (value: string): Phase => parseChoice(value, PHASES, 'phase');
 export const parseEvidenceKind = (value: string): EvidenceKind =>
-  parseChoice<EvidenceKind>(value, ['backup', 'dry_run'], 'evidence kind');
+  parseChoice<EvidenceKind>(value, ['backup', 'dry_run', 'review', 'security'], 'evidence kind');
 export const parseWaitingOn = (value: string): WaitingOn =>
   parseChoice<WaitingOn>(value, ['owner', 'agent', 'external', 'none'], 'waiting-on value');
 export const parseCheckpointStatus = (value: string): 'in_progress' | 'blocked' =>

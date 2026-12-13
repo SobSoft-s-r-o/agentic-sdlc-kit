@@ -1,5 +1,6 @@
 import { STATUS_LABELS } from './projection.js';
 import type { Approval, EndsOn, Gap, Phase, PrRecord, TaskEvent, TaskState, TaskTypeDef } from './types.js';
+import { UNSAFE_GAP_RULES } from './unsafeGaps.js';
 
 export class TransitionError extends Error {
   constructor(message: string) {
@@ -142,6 +143,21 @@ function mergeGaps(existing: readonly Gap[], incoming: readonly Gap[]): Gap[] {
   return merged.slice(-MAX_GAPS);
 }
 
+/**
+ * The new `lastUnsafeGapAt`: the newest `at` of `previous` and the unblocked gaps of an unsafe rule in `incoming`, or
+ * `undefined` when there is none. A time that cannot be read is kept over any other (the first one met, `previous`
+ * first), so a date that cannot be ordered never clears the owner gate.
+ */
+function newestUnsafeGapAt(previous: string | undefined, incoming: readonly Gap[]): string | undefined {
+  const times = [
+    ...(previous === undefined ? [] : [previous]),
+    ...incoming.filter(gap => !gap.blocked && UNSAFE_GAP_RULES.has(gap.rule)).map(gap => gap.at),
+  ];
+  const unreadable = times.find(at => Number.isNaN(Date.parse(at)));
+  if (unreadable !== undefined) return unreadable;
+  return times.reduce<string | undefined>((newest, at) => (newest === undefined || isAfter(at, newest) ? at : newest), undefined);
+}
+
 /** De-duplicated concatenation, keeping first-seen order. */
 function union(...lists: readonly string[][]): string[] {
   return [...new Set(lists.flat())];
@@ -239,6 +255,7 @@ const BLOCKED_WHILE_AWAITING_DEPLOYMENT: ReadonlySet<TaskEvent['kind']> = new Se
   'stage_approved',
   'evidence_added',
   'review_handoff',
+  'auto_merge_enabled',
   'gate_recorded',
 ]);
 
@@ -349,7 +366,12 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
     }
 
     case 'evidence_added': {
-      next.evidence.push({ kind: event.evidenceKind, ref: event.ref, at: now });
+      next.evidence.push({
+        kind: event.evidenceKind,
+        ref: event.ref,
+        at: now,
+        ...(event.head !== undefined && { head: event.head }),
+      });
       break;
     }
 
@@ -372,10 +394,26 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       break;
     }
 
+    case 'auto_merge_enabled': {
+      const pr = next.prs.find(record => record.number === event.pr);
+      if (!pr) throw new TransitionError(`PR #${event.pr} is not handed over on #${state.issue}`);
+      pr.autoMergeHead = event.head;
+      pr.autoMergeAt = now;
+      // Auto-merge is on: the task waits on GitHub's required checks, not on the owner. The status stays.
+      next.waitingOn = 'external';
+      break;
+    }
+
     case 'pr_merged': {
+      const autoMerged = state.prs.some(pr => pr.number === event.pr && pr.autoMergeHead !== undefined);
       upsertPr(next, event.pr, { scope: event.scope, mergeSha: event.mergeSha });
       next.targets = union(next.targets, event.targets ?? []);
       if (event.scope === 'final') next.finalMergedAt = now;
+      // A partial PR that `sdlc merge` turned auto-merge on for is merged: the task stays in progress and no longer
+      // waits on GitHub, the agent carries on. While awaiting deployment it waits on the deployment, not on this PR.
+      if (event.scope === 'partial' && autoMerged && state.status !== 'awaiting_deployment' && next.waitingOn === 'external') {
+        next.waitingOn = 'agent';
+      }
       // While awaiting deployment a merge is only recorded: it must not reset pending targets.
       if (event.scope === 'partial' || state.status === 'awaiting_deployment') break;
 
@@ -531,6 +569,8 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
 
     case 'gap_recorded': {
       next.gaps = mergeGaps(state.gaps ?? [], event.gaps);
+      const unsafeAt = newestUnsafeGapAt(state.lastUnsafeGapAt, event.gaps);
+      if (unsafeAt !== undefined) next.lastUnsafeGapAt = unsafeAt;
       // A note is not work on the task: `updatedAt` stays, so a flush of old gaps never makes a stale task look fresh.
       return next;
     }

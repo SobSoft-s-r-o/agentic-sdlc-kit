@@ -7,7 +7,7 @@ import {
   STATE_MARKER,
   StateCommentError,
 } from '../core/stateComment.js';
-import type { TaskState } from '../core/types.js';
+import type { MergeMethod, MergeSettings, TaskState } from '../core/types.js';
 import {
   NoStateCommentError,
   StateChangedError,
@@ -33,6 +33,7 @@ import {
 import { trustedLogins } from '../core/trust.js';
 import { BoardError, FIELD_NAMES, resolveFieldIds, type FieldMap } from './board.js';
 import { GhError, ghJson, ghText, graphql, type GhRunner } from './gh.js';
+import { readMergeSettings } from './mergeSettings.js';
 
 /** What `gh api` prints when GitHub refuses to edit a comment: not the author's, or no longer there. */
 const EDIT_REFUSED = /\bHTTP (?:403|404)\b/;
@@ -42,6 +43,26 @@ const RATE_LIMITED = /rate limit|secondary rate|abuse/i;
 const HTTP_404 = /\bHTTP 404\b/;
 /** What `gh pr view` prints for a number that is not a pull request. */
 const PR_NOT_FOUND = /could not resolve to a pullrequest|no pull requests? found/i;
+/** What GitHub answers to `enablePullRequestAutoMerge` for a PR that can merge now: there is nothing to wait for. */
+const CLEAN_STATUS = /clean status/i;
+/** A full commit sha: the only form GitHub's `expectedHeadOid` guards on. */
+const FULL_SHA = /^[0-9a-f]{40}$/i;
+/** GitHub's name of each merge method in the `mergeMethod` argument of its merge mutations. */
+const MERGE_METHODS: Record<MergeMethod, 'MERGE' | 'SQUASH' | 'REBASE'> = { merge: 'MERGE', squash: 'SQUASH', rebase: 'REBASE' };
+const ENABLE_AUTO_MERGE_MUTATION = `mutation($input: EnablePullRequestAutoMergeInput!) {
+  enablePullRequestAutoMerge(input: $input) {
+    pullRequest {
+      id
+    }
+  }
+}`;
+const MERGE_PULL_REQUEST_MUTATION = `mutation($input: MergePullRequestInput!) {
+  mergePullRequest(input: $input) {
+    pullRequest {
+      id
+    }
+  }
+}`;
 /**
  * `gh issue list` and `gh pr list` cap their output; reaching the cap means results may be missing.
  * The closed list goes through GitHub's search, which serves at most 1000 results.
@@ -130,6 +151,12 @@ interface RestPull {
   head?: { ref?: unknown; repo?: { full_name?: unknown } | null };
 }
 
+/** A file of a pull request as `repos/{repo}/pulls/{n}/files` lists it; `previous_filename` is set for a rename. */
+interface RestPrFile {
+  filename?: unknown;
+  previous_filename?: unknown;
+}
+
 interface RestComment {
   id: number;
   html_url: string;
@@ -150,13 +177,15 @@ interface PrRow {
   baseRefName: string;
   /** The commit the PR's branch points at. */
   headRefOid: string;
+  /** The name of the PR's head branch. */
+  headRefName?: string;
   body: string | null;
   /** `gh` answers each label as an object (`id`, `name`, `description`, `color`); only the name is read. */
   labels?: { name: string }[] | null;
 }
 
 /** The `--json` fields of `gh pr list` and `gh pr view` that `toPrInfo` reads. */
-const PR_FIELDS = 'id,number,url,mergedAt,mergeCommit,baseRefName,headRefOid,body,labels';
+const PR_FIELDS = 'id,number,url,mergedAt,mergeCommit,baseRefName,headRefOid,headRefName,body,labels';
 
 /**
  * `gh pr list/view --json` offers no edit time of the body, GraphQL does: `PullRequest.lastEditedAt`
@@ -349,6 +378,7 @@ const toPrInfo = (pr: PrRow, bodyEditedAt?: string): PrInfo => ({
   ...(pr.mergedAt !== null && { mergedAt: pr.mergedAt }),
   baseRef: pr.baseRefName,
   headSha: pr.headRefOid,
+  ...(typeof pr.headRefName === 'string' && { headRef: pr.headRefName }),
   body: pr.body ?? '',
   ...(bodyEditedAt !== undefined && { bodyEditedAt }),
   labels: (pr.labels ?? []).map(label => label.name),
@@ -805,6 +835,97 @@ export class GitHubTracker implements Tracker {
       );
       return new Map();
     }
+  }
+
+  /**
+   * The changed paths of a PR, paged, each once in GitHub's order, an old path of a rename after the new one. GitHub
+   * lists at most 3,000 files, so the entries are checked against the PR's own count (`changed_files` of
+   * `GET repos/{repo}/pulls/{n}`, a rename counted once as one entry): a shorter list rejects, as a PR judged on
+   * a part could hide a file a gate looks for. An entry that names no file rejects for the same reason.
+   */
+  async listPrFiles(pr: number): Promise<string[]> {
+    const rows = await ghPaginated<RestPrFile>(this.run, `repos/${this.repo}/pulls/${pr}/files?per_page=${MAX_PER_PAGE}`);
+    const row = await ghJson<{ changed_files?: unknown } | undefined>(this.run, ['api', `repos/${this.repo}/pulls/${pr}`]);
+    const total = row?.changed_files;
+    if (typeof total !== 'number') {
+      throw new Error(`GitHub did not return changed_files of PR #${pr}; refusing to judge the PR on a part`);
+    }
+    if (rows.length < total) {
+      throw new Error(`GitHub listed ${rows.length} of ${total} files of PR #${pr}; refusing to judge the PR on a part`);
+    }
+    const paths = new Set<string>();
+    for (const file of rows) {
+      if (typeof file.filename !== 'string') {
+        throw new Error(`GitHub listed a file of PR #${pr} with no filename; refusing to judge the PR on a part`);
+      }
+      paths.add(file.filename);
+      if (typeof file.previous_filename === 'string') paths.add(file.previous_filename);
+    }
+    return [...paths];
+  }
+
+  /** What the repository and its default branch allow; see `readMergeSettings`. */
+  getMergeSettings(): Promise<MergeSettings> {
+    return readMergeSettings(this.run, this.repo, this.cfg.github.defaultBranch);
+  }
+
+  /**
+   * `GET repos/{repo}/contents/{path}?ref=<default branch>`, decoded from base64. A 404 is no such file (`undefined`);
+   * anything but a file whose content GitHub inlines as base64 rejects, so a caller never reads a part or a guess.
+   */
+  async readDefaultBranchFile(path: string): Promise<string | undefined> {
+    const branch = this.cfg.github.defaultBranch;
+    const route =
+      `repos/${this.repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}` +
+      `?ref=${encodeURIComponent(branch)}`;
+    let row: { type?: unknown; encoding?: unknown; content?: unknown } | undefined;
+    try {
+      row = await ghJson<typeof row>(this.run, ['api', route]);
+    } catch (error) {
+      if (error instanceof GhError && HTTP_404.test(error.stderr)) return undefined;
+      throw error;
+    }
+    if (row?.type !== 'file' || row.encoding !== 'base64' || typeof row.content !== 'string') {
+      throw new Error(`GitHub did not return ${path} on ${branch} as a file`);
+    }
+    return Buffer.from(row.content, 'base64').toString('utf8');
+  }
+
+  /**
+   * Turns auto-merge on for the PR, for the head that was checked: GitHub refuses the call when the head is no longer
+   * `expectedHeadOid`, and merges only once the branch protection's required checks pass. A push after auto-merge is on
+   * is not stopped (the PR merges at the new head; `reconcile` records `merge-head-changed`). A PR that can merge right now is
+   * refused with "clean status", as there is nothing to wait for; only after that report is it merged with
+   * `mergePullRequest`, again for `expectedHeadOid`. Every other refusal rejects. Both mutations go out with the
+   * token's own rights, which GitHub still applies; nothing here asks for an admin merge or a bypass.
+   * `expectedHeadOid` must be a full 40-digit commit sha and `mergeMethod` one of `MergeMethod`: the mutations
+   * would otherwise go without their head guard, or with GitHub's default method, so anything else rejects before
+   * any `gh` call.
+   */
+  async enableAutoMerge(
+    pr: number,
+    input: { expectedHeadOid: string; mergeMethod: MergeMethod },
+  ): Promise<'enabled' | 'merged'> {
+    // JSON drops an undefined variable, so a head or method that is not what it should be must not reach the mutation.
+    if (typeof input.expectedHeadOid !== 'string' || !FULL_SHA.test(input.expectedHeadOid)) {
+      throw new Error(`enableAutoMerge needs the full 40-digit expectedHeadOid of PR #${pr}, got ${JSON.stringify(input.expectedHeadOid)}`);
+    }
+    if (typeof input.mergeMethod !== 'string' || !Object.hasOwn(MERGE_METHODS, input.mergeMethod)) {
+      throw new Error(`enableAutoMerge needs a mergeMethod of merge, squash or rebase for PR #${pr}, got ${JSON.stringify(input.mergeMethod)}`);
+    }
+    const row = await ghJson<{ id?: unknown } | undefined>(this.run, [
+      'pr', 'view', String(pr), '--repo', this.repo, '--json', 'id',
+    ]);
+    if (typeof row?.id !== 'string' || row.id === '') throw new Error(`GitHub did not return the node id of PR #${pr}`);
+    const mutation = { input: { pullRequestId: row.id, expectedHeadOid: input.expectedHeadOid, mergeMethod: MERGE_METHODS[input.mergeMethod] } };
+    try {
+      await graphql(this.run, ENABLE_AUTO_MERGE_MUTATION, mutation);
+      return 'enabled';
+    } catch (error) {
+      if (!(error instanceof GhError && CLEAN_STATUS.test(error.message))) throw error;
+    }
+    await graphql(this.run, MERGE_PULL_REQUEST_MUTATION, mutation);
+    return 'merged';
   }
 
   /**

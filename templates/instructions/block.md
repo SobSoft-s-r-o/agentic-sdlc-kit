@@ -66,13 +66,42 @@ Use the Superpowers skills in this order: `brainstorming` (design, before any co
 - No quality gate is configured: before handoff run the project's tests and linters and report what you ran.
 {{/if}}
 {{/if}}
+{{#if merge.agentWhenGreen}}
+- `sdlc merge` hands a PR over itself. Hand over with `sdlc review handoff <issue> --pr <number>` only a PR that is the owner's merge (see "Merge and deploy authority"), then wait for review. Answer findings with new commits on the same branch.
+{{else}}
 - Hand over with `sdlc review handoff <issue> --pr <number>`, then wait for review. Answer findings with new commits on the same branch.
+{{/if}}
 
 ### Merge and deploy authority
-{{#if mergeOwnerOnly}}
+{{#if merge.ownerOnly}}
 - Only the owner merges. Never merge a PR yourself, even when it is green: hand over and wait.
-{{else}}
+{{/if}}
+{{#if merge.onRequest}}
 - Merge a PR only when the owner explicitly asks for that merge in the current turn and the required checks and reviews have passed.
+{{/if}}
+{{#if merge.agentWhenGreen}}
+- Merge a task PR with `sdlc merge <issue> --pr <number>`, never with `gh pr merge`. At the PR's head commit it checks the gate run (`sdlc gate run --task <issue>`; the same commands run by hand leave no record), the review evidence below, the plan's `touch` list and the paths below, and then turns on GitHub auto-merge, which merges once the required checks pass. It writes nothing when a gate fails: fix what it names and run it again. Run `sdlc sync` before `sdlc merge`. When GitHub has merged, run `sdlc reconcile --issue <issue>`.
+- Push nothing after `sdlc merge`. To change the PR, first `gh pr merge --disable-auto <number>`, then run the gate, get the review and run `sdlc merge` again.
+- Record `sdlc evidence add <issue> --kind review --pr <number> --ref <link>` only for `Verdict: ready` from a reviewer that wrote none of the code (`sdlc-final-reviewer`). Record nothing for `Verdict: changes`: fix it and have the new head reviewed. When the PR touches a security path, record `--kind security` the same way, but only when the report of `sdlc-security-reviewer` leaves no critical or important finding open; with any such finding, fix it, run the gate and have the new head reviewed again.
+{{#if merge.securityPaths}}
+- Security paths:
+{{#each merge.securityPaths}}
+  - `{{.}}`
+{{/each}}
+{{else}}
+- No security paths are configured.
+{{/if}}
+- A release PR is never yours to merge: `sdlc merge` leaves it to the owner, `sdlc review handoff` does not apply to it, and the owner merges it.
+- A PR that touches a risk path, a PR that changes `sdlc.config.yaml`, `.sdlc/` or `.github/workflows/`, and a task with an unsafe gap since the plan was approved, are the owner's merge too: `sdlc merge` says so and writes nothing. Hand the PR over with `sdlc review handoff <issue> --pr <number>` and wait.
+{{#if merge.riskPaths}}
+- Risk paths:
+{{#each merge.riskPaths}}
+  - `{{.}}`
+{{/each}}
+{{else}}
+- No risk paths are configured.
+{{/if}}
+- Block instead of guessing: `sdlc task block <issue> --question "<question>"` when the change needs files outside `touch`, the gate failed three times, the plan is wrong, or a gate cannot be met.
 {{/if}}
 - Never `gh pr merge --admin`; never bypass checks, reviews or branch protection.
 - No deploy without the owner's explicit confirmation in the current turn.

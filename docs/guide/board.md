@@ -73,7 +73,8 @@ The demo task from [Task lifecycle](task-lifecycle.md), card by card:
 | owner `/approve`, recorded | In progress | Brainstorming | Agent |
 | `stage start 3 planning` … `implementation` … `review` | In progress | each phase | Agent |
 | `review handoff 3 --pr 5` | In review | Review | Owner |
-| owner merges; `reconcile` | Awaiting deployment | Delivery | External |
+| `merge 3 --pr 5` instead of the handoff, with `agent_when_green`: auto-merge is on | In review | Review | External |
+| owner merges, or GitHub does after `merge`; `reconcile` | Awaiting deployment | Delivery | External |
 | `deploy record --target web --sha <commit>` | Done (issue closed) | Delivery | — |
 
 With a `flow` block the route changes at the plan. A task can start in Backlog, and your approval of the plan makes it Ready until it is pulled:

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { MergePolicy } from '../../src/config/schema.js';
 import { shellViolations, shellWords } from '../../src/hooks/shell.js';
 
 describe('shellWords', () => {
@@ -116,6 +117,13 @@ const TABLE: ReadonlyArray<readonly [string, string[]]> = [
   ['cd x && gh pr merge 3 --squash --admin', ['admin-merge']],
   ['gh pr merge 12 --squash', []],
   ['gh pr view 12 --admin', []],
+  ['gh pr -R o/r merge 3 --admin', ['admin-merge']],
+  ['gh pr --repo o/r merge 3 --admin', ['admin-merge']],
+  ['gh pr --repo=o/r merge 3 --admin', ['admin-merge']],
+  ['gh -R o/r pr merge 3 --admin', ['admin-merge']],
+  ['gh --repo o/r pr merge 3 --admin', ['admin-merge']],
+  ['gh pr merge 3 -R o/r --admin', ['admin-merge']],
+  ['gh pr merge 3 --subject x --admin', ['admin-merge']],
   ['gh api repos/o/r/pulls/3/merge -X PUT', ['api-merge']],
   ['gh api -X PUT repos/o/r/pulls/3/merge', ['api-merge']],
   ['gh api graphql -f query="mutation{mergePullRequest(input:{pullRequestId:\\"x\\"}){clientMutationId}}"', ['api-merge']],
@@ -391,11 +399,11 @@ const TABLE: ReadonlyArray<readonly [string, string[]]> = [
 
 describe('shellViolations', () => {
   it.each(TABLE)('%s', (command, rules) => {
-    expect(shellViolations(command).map(v => v.rule)).toEqual(rules);
+    expect(shellViolations(command, 'agent_on_request').map(v => v.rule)).toEqual(rules);
   });
 
   it('uses the exact violation texts', () => {
-    const text = (command: string): string | undefined => shellViolations(command)[0]?.text;
+    const text = (command: string): string | undefined => shellViolations(command, 'agent_on_request')[0]?.text;
     expect(text('gh pr merge 12 --admin')).toBe(
       '`gh pr merge --admin` bypasses checks and reviews; merge through the normal PR flow',
     );
@@ -422,22 +430,94 @@ describe('shellViolations', () => {
   });
 
   it('names the CLI that was launched, whichever way it was reached', () => {
-    expect(shellViolations('pnpm dlx @google/gemini-cli')[0]?.text).toContain('(gemini)');
-    expect(shellViolations('/usr/local/bin/aider --yes')[0]?.text).toContain('(aider)');
+    expect(shellViolations('pnpm dlx @google/gemini-cli', 'agent_on_request')[0]?.text).toContain('(gemini)');
+    expect(shellViolations('/usr/local/bin/aider --yes', 'agent_on_request')[0]?.text).toContain('(aider)');
   });
 
   it('follows shells inside shells a few levels deep and no further', () => {
     const wrap = (command: string): string => `bash -c '${command.replace(/'/g, `'\\''`)}'`;
-    const rules = (command: string): string[] => shellViolations(command).map(v => v.rule);
+    const rules = (command: string): string[] => shellViolations(command, 'agent_on_request').map(v => v.rule);
     expect(rules(wrap(wrap(wrap('git push --force'))))).toEqual(['force-push']);
     expect(rules(wrap(wrap(wrap(wrap('git push --force')))))).toEqual([]);
   });
 
   it('reports one violation per distinct text, in the order the rules were found', () => {
-    expect(shellViolations('rm -rf a; claude -p x; rm -rf b; gemini -p y').map(v => v.rule)).toEqual([
+    expect(shellViolations('rm -rf a; claude -p x; rm -rf b; gemini -p y', 'agent_on_request').map(v => v.rule)).toEqual([
       'rm-rf',
       'ai-cli',
       'ai-cli',
     ]);
+  });
+});
+
+/** What a command breaks under each merge policy: `gh pr merge` is the owner's under `owner_only` and goes through `sdlc merge` under `agent_when_green`. */
+const POLICY_TABLE: readonly (readonly [MergePolicy, string, string[]])[] = [
+  ['owner_only', 'gh pr merge 12 --squash', ['agent-merge']],
+  ['owner_only', 'gh pr merge 12 --admin', ['admin-merge', 'agent-merge']],
+  ['owner_only', 'gh pr merge --disable-auto 12', []],
+  ['owner_only', 'bash -c "gh pr merge 3"', ['agent-merge']],
+  ['owner_only', 'git commit -m "gh pr merge 3"', []],
+  ['owner_only', 'gh pr merge 3 --body "--disable-auto"', ['agent-merge']],
+  ['owner_only', 'gh pr view 3', []],
+  // Options of `gh pr merge` that take the next word as their value, even one that looks like a flag.
+  ['owner_only', 'gh pr merge 3 --squash --subject --disable-auto', ['agent-merge']],
+  ['owner_only', "gh pr merge 3 --squash --subject '--disable-auto'", ['agent-merge']],
+  ['owner_only', 'gh pr merge 3 --squash -A --disable-auto', ['agent-merge']],
+  ['owner_only', 'gh pr merge 3 --squash --author-email --disable-auto', ['agent-merge']],
+  ['owner_only', 'gh pr merge 3 --squash --match-head-commit --disable-auto', ['agent-merge']],
+  ['owner_only', 'gh pr merge 3 --squash -R --disable-auto', ['agent-merge']],
+  ['owner_only', 'gh pr merge 3 --squash --repo --disable-auto', ['agent-merge']],
+  ['owner_only', 'gh pr merge 3 --squash -sb --disable-auto', ['agent-merge']],
+  ['owner_only', 'gh pr merge 3 --subject=--disable-auto', ['agent-merge']],
+  ['owner_only', 'gh pr merge 3 -- --disable-auto', ['agent-merge']],
+  ['owner_only', 'gh pr merge 3 --disable-auto=true', ['agent-merge']],
+  // Its own `--disable-auto` still stops the pending auto-merge, after the values of the options before it.
+  ['owner_only', 'gh pr merge 3 --subject x --disable-auto', []],
+  ['owner_only', 'gh pr merge 3 -R o/r --disable-auto', []],
+  ['owner_only', 'gh pr merge 3 -sb x --disable-auto', []],
+  ['owner_only', 'gh pr merge 3 --repo=o/r --disable-auto', []],
+  // Flags between `gh`, `pr` and `merge`.
+  ['owner_only', 'gh pr -R o/r merge 3', ['agent-merge']],
+  ['owner_only', 'gh pr --repo o/r merge 3', ['agent-merge']],
+  ['owner_only', 'gh pr --repo=o/r merge 3', ['agent-merge']],
+  ['owner_only', 'gh -R o/r pr merge 3', ['agent-merge']],
+  ['owner_only', 'gh --repo o/r pr merge 3', ['agent-merge']],
+  ['owner_only', 'gh pr -R o/r merge 3 --admin', ['admin-merge', 'agent-merge']],
+  ['owner_only', 'gh pr -R o/r merge --disable-auto 3', []],
+  ['agent_when_green', 'gh pr merge 3 --squash --subject --disable-auto', ['agent-merge']],
+  ['agent_when_green', 'gh pr merge 3 --squash -A --disable-auto', ['agent-merge']],
+  ['agent_when_green', 'gh pr --repo o/r merge 3', ['agent-merge']],
+  ['agent_when_green', 'gh -R o/r pr merge 3 --auto', ['agent-merge']],
+  ['agent_when_green', 'gh pr -R o/r merge 3 --admin', ['admin-merge', 'agent-merge']],
+  ['agent_on_request', 'gh pr -R o/r merge 3 --squash', []],
+  ['agent_on_request', 'gh pr merge 3 --squash --subject --disable-auto', []],
+  ['agent_when_green', 'gh pr merge 3 --auto --squash', ['agent-merge']],
+  ['agent_when_green', 'gh pr merge --disable-auto 3', []],
+  ['agent_when_green', 'gh pr merge 12 --admin', ['admin-merge', 'agent-merge']],
+  ['agent_when_green', 'gh api -X PUT repos/o/r/pulls/3/merge', ['api-merge']],
+  ['agent_when_green', 'sdlc merge 7 --pr 3', []],
+  ['agent_on_request', 'gh pr merge 3 --squash', []],
+  ['agent_on_request', 'gh pr merge 12 --admin', ['admin-merge']],
+  ['agent_on_request', 'gh api -X PUT repos/o/r/pulls/3/merge', ['api-merge']],
+];
+
+describe('shellViolations under the merge policy', () => {
+  it.each(POLICY_TABLE)('%s: %s', (policy, command, rules) => {
+    expect(shellViolations(command, policy).map(v => v.rule)).toEqual(rules);
+  });
+
+  it('gives the owner-only text under owner_only and the sdlc merge text under agent_when_green', () => {
+    const text = (policy: MergePolicy): string | undefined => shellViolations('gh pr merge 3', policy)[0]?.text;
+    expect(text('owner_only')).toBe('only the owner merges a PR; hand it over with "sdlc review handoff" and wait');
+    expect(text('agent_when_green')).toBe(
+      'merge through "sdlc merge <issue> --pr <n>", which checks the recorded gates; never gh pr merge',
+    );
+  });
+
+  it('hands the policy to shells and eval that are nested', () => {
+    const rules = (command: string, policy: MergePolicy): string[] => shellViolations(command, policy).map(v => v.rule);
+    expect(rules(`bash -c 'bash -c "gh pr merge 3"'`, 'owner_only')).toEqual(['agent-merge']);
+    expect(rules(`bash -c 'bash -c "gh pr merge 3"'`, 'agent_on_request')).toEqual([]);
+    expect(rules('eval gh pr merge 3', 'agent_when_green')).toEqual(['agent-merge']);
   });
 });

@@ -1,6 +1,6 @@
 import type { Command } from 'commander';
 import { targetByName } from '../config/schema.js';
-import { findGate } from '../core/gate.js';
+import { taskGateProblem } from '../core/gate.js';
 import { parsePrBody } from '../core/prBody.js';
 import { applyEvent } from '../core/stateMachine.js';
 import type { TaskEvent, TaskState } from '../core/types.js';
@@ -10,30 +10,12 @@ import {
   parseIssueNumber,
   parseTargetList,
   persist,
+  readLinkedPr,
   runCommand,
-  shortSha,
-  trackerStep,
+  scopeProblem,
   type CommandContext,
   type ContextFactory,
 } from './context.js';
-
-/**
- * Why the task has no passed `task` gate for `head`, or `undefined` when it has one (a run that
- * only skipped checks counts). `(the last one ran on <commit>)` is added when the newest run of the
- * gate was on another commit: the usual cause is a push after the run.
- */
-function gateProblem(state: TaskState, head: string): string | undefined {
-  const record = findGate(state, 'task', head);
-  if (record?.passed) return undefined;
-  const reason = record
-    ? `the gate failed on ${shortSha(head)}`
-    : `no gate run is recorded for ${shortSha(head)}`;
-  // The newest run goes last (see the `gate_recorded` event).
-  const last = state.gates?.filter(entry => entry.gate === 'task').at(-1);
-  return last && last.head.toLowerCase() !== head.toLowerCase()
-    ? `${reason} (the last one ran on ${shortSha(last.head)})`
-    : reason;
-}
 
 /**
  * Hands the task over for review with pull request `pr`. The PR must be linked to the task
@@ -53,17 +35,11 @@ export async function reviewHandoff(
   input: { pr: number; targets?: string[] },
 ): Promise<TaskState> {
   const loaded = await loadTask(ctx, issue);
-  // Read directly: the PR search index can lag behind a PR opened moments ago.
-  const pr = await trackerStep('getPr', issue, () => ctx.tracker.getPr(input.pr));
-  if (!pr) throw new Error(`PR #${input.pr} was not found`);
-  if (!parsePrBody(pr.body).issues.includes(issue)) {
-    throw new Error(`PR #${input.pr} is not linked to #${issue} (add "Related to #${issue}" to its body)`);
-  }
+  const pr = await readLinkedPr(ctx, issue, input.pr);
 
   const info = parsePrBody(pr.body);
-  if (!info.scopeRecognized) {
-    throw new Error(`PR #${pr.number} has a "Scope:" line with no recognised value (accepted: "Scope: partial", "Scope: final")`);
-  }
+  const badScope = scopeProblem(pr);
+  if (badScope !== undefined) throw new Error(badScope);
 
   const targets = input.targets && input.targets.length > 0 ? input.targets : info.targets;
   if (loaded.type.targetsRequired) {
@@ -74,7 +50,7 @@ export async function reviewHandoff(
   // Applied first, in both modes: it throws for what the rules do not allow (a done task, missing
   // evidence, no target), so the real blocker is named before any message about the gate.
   const handedOver = applyEvent(loaded.task.state, handoff, loaded.type, ctx.now());
-  const problem = ctx.cfg.quality === undefined ? undefined : gateProblem(loaded.task.state, pr.headSha);
+  const problem = ctx.cfg.quality === undefined ? undefined : taskGateProblem(loaded.task.state, pr.headSha);
   if (problem === undefined) return persist(ctx, loaded, handedOver);
 
   if (ctx.cfg.mode === 'enforce') {

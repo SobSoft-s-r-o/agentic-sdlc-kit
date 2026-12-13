@@ -18,7 +18,7 @@ const cliPath = join(root, 'dist', 'cli.js');
 const version = (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string }).version;
 const validConfig = join(root, 'tests', 'fixtures', 'config', 'valid.yaml');
 
-const COMMANDS = ['task', 'stage', 'evidence', 'review', 'gate', 'approve', 'deploy', 'group', 'reconcile', 'release', 'status', 'sync', 'board', 'config', 'githook', 'hook', 'init', 'upgrade', 'uninstall', 'doctor'];
+const COMMANDS = ['task', 'stage', 'evidence', 'review', 'merge', 'gate', 'approve', 'deploy', 'group', 'reconcile', 'release', 'status', 'sync', 'board', 'config', 'githook', 'hook', 'init', 'upgrade', 'uninstall', 'doctor'];
 
 let dir: string;
 // The spawned CLI is the built `dist/cli.js`; `tests/support/globalBuild.ts` builds it once before the run.
@@ -646,8 +646,10 @@ describe('sdlc hook (built)', () => {
     expect(answer.hookSpecificOutput.permissionDecision).toBe('deny');
     expect(answer.hookSpecificOutput.permissionDecisionReason).toMatch(/^sdlc \(enforce\): /);
     const gaps = readFileSync(join(root, '.sdlc', 'cache', 'gaps.jsonl'), 'utf8').trim().split('\n');
-    expect(gaps).toHaveLength(1);
+    // The default merge policy (owner_only) makes the same command an `agent-merge` too.
+    expect(gaps).toHaveLength(2);
     expect(JSON.parse(gaps[0] as string)).toMatchObject({ rule: 'admin-merge', harness: 'claude', blocked: true });
+    expect(JSON.parse(gaps[1] as string)).toMatchObject({ rule: 'agent-merge', harness: 'claude', blocked: true });
   });
 
   it('allows silently an edit that needs no task (docs), without reaching GitHub', () => {

@@ -289,6 +289,101 @@ describe('evidence_added', () => {
       { kind: 'dry_run', ref: 'logs/dry-run.txt', at: ts(2) },
     ]);
   });
+
+  it('stores the head sha the evidence is bound to, and leaves the key out when none is given', () => {
+    const def = typeDef('feature');
+    const head = 'b'.repeat(40);
+    const next = drive(
+      def,
+      fresh('feature'),
+      [{ kind: 'evidence_added', evidenceKind: 'review', ref: 'https://example.test/review', head }, 1],
+      [{ kind: 'evidence_added', evidenceKind: 'security', ref: 'https://example.test/security' }, 2],
+    );
+    expect(next.evidence[0]).toEqual({ kind: 'review', ref: 'https://example.test/review', at: ts(1), head });
+    const unbound = next.evidence[1] as NonNullable<(typeof next.evidence)[number]>;
+    expect(unbound).toEqual({ kind: 'security', ref: 'https://example.test/security', at: ts(2) });
+    expect(Object.keys(unbound)).toEqual(['kind', 'ref', 'at']);
+  });
+
+  it('does not count head-bound kinds as handoff evidence', () => {
+    const prodData = typeDef('production-data');
+    const withReview = applyEvent(
+      fresh('production-data'),
+      { kind: 'evidence_added', evidenceKind: 'review', ref: 'r', head: 'c'.repeat(40) },
+      prodData,
+      ts(1),
+    );
+    expect(() =>
+      applyEvent(withReview, { kind: 'review_handoff', pr: 3, scope: 'final', targets: [] }, prodData, ts(2)),
+    ).toThrow('missing evidence: backup, dry_run');
+  });
+});
+
+describe('auto_merge_enabled', () => {
+  const feature = typeDef('feature');
+  const head = 'a'.repeat(40);
+  const enable: TaskEvent = { kind: 'auto_merge_enabled', pr: 12, head };
+  const handedOver = (): TaskState =>
+    drive(feature, fresh('feature'), [{ kind: 'review_handoff', pr: 12, scope: 'final', targets: ['web'] }, 1]);
+
+  it('records the head auto-merge was turned on for, and the time, on the PR, and waits on GitHub', () => {
+    const next = applyEvent(handedOver(), enable, feature, ts(5));
+    expect(next.prs).toEqual([{ number: 12, scope: 'final', autoMergeHead: head, autoMergeAt: ts(5) }]);
+    expect(next.status).toBe('in_review');
+    expect(next.phase).toBe('review');
+    expect(next.waitingOn).toBe('external');
+    expect(next.updatedAt).toBe(ts(5));
+  });
+
+  it('keeps the other PRs and the PR scope untouched', () => {
+    const state = drive(
+      feature,
+      fresh('feature'),
+      [{ kind: 'review_handoff', pr: 11, scope: 'partial', targets: [] }, 1],
+      [{ kind: 'review_handoff', pr: 12, scope: 'final', targets: ['web'] }, 2],
+    );
+    const next = applyEvent(state, enable, feature, ts(5));
+    expect(next.prs).toEqual([
+      { number: 11, scope: 'partial' },
+      { number: 12, scope: 'final', autoMergeHead: head, autoMergeAt: ts(5) },
+    ]);
+  });
+
+  it('replaces the head and time when auto-merge is turned on again', () => {
+    const first = applyEvent(handedOver(), enable, feature, ts(5));
+    const again = applyEvent(first, { kind: 'auto_merge_enabled', pr: 12, head: 'd'.repeat(40) }, feature, ts(9));
+    expect(again.prs).toEqual([{ number: 12, scope: 'final', autoMergeHead: 'd'.repeat(40), autoMergeAt: ts(9) }]);
+  });
+
+  it('refuses a PR that was never handed over', () => {
+    expect(() => applyEvent(fresh('feature'), enable, feature, ts(5))).toThrow(TransitionError);
+    expect(() => applyEvent(fresh('feature'), enable, feature, ts(5))).toThrow('PR #12 is not handed over on #7');
+    expect(() => applyEvent(handedOver(), { kind: 'auto_merge_enabled', pr: 99, head }, feature, ts(5))).toThrow(
+      'PR #99 is not handed over on #7',
+    );
+  });
+
+  it('is refused while awaiting deployment and on a done task', () => {
+    const awaiting = drive(
+      feature,
+      fresh('feature'),
+      [{ kind: 'review_handoff', pr: 12, scope: 'final', targets: ['web'] }, 1],
+      [{ kind: 'pr_merged', pr: 12, scope: 'final', mergeSha: 'sha-1' }, 2],
+    );
+    expect(awaiting.status).toBe('awaiting_deployment');
+    expect(() => applyEvent(awaiting, enable, feature, ts(5))).toThrow(
+      'cannot apply "auto_merge_enabled" while awaiting deployment',
+    );
+    const done = applyEvent(fresh('feature'), { kind: 'cancelled', reason: 'dropped', approval: approval(ts(1)) }, feature, ts(2));
+    expect(() => applyEvent(done, enable, feature, ts(5))).toThrow('cannot apply "auto_merge_enabled" to a done task');
+  });
+
+  it('does not mutate the input state', () => {
+    const frozen = deepFreeze(handedOver());
+    const snapshot = structuredClone(frozen);
+    expect(applyEvent(frozen, enable, feature, ts(5))).not.toBe(frozen);
+    expect(frozen).toEqual(snapshot);
+  });
 });
 
 describe('review_handoff', () => {
@@ -413,6 +508,88 @@ describe('pr_merged', () => {
     expect(next.status).toBe('in_review');
     expect(next.phase).toBe('review');
     expect(next.waitingOn).toBe('owner');
+  });
+
+  describe('a PR that sdlc merge turned auto-merge on for', () => {
+    const feature = typeDef('feature');
+    const head = 'a'.repeat(40);
+    const merge = (pr: number, scope: 'partial' | 'final'): TaskEvent => ({ kind: 'pr_merged', pr, scope, mergeSha: 'sha-1' });
+    /** A feature task with `scope` PR 11 handed over, auto-merge on: it waits on GitHub. */
+    const autoMerging = (scope: 'partial' | 'final'): TaskState =>
+      drive(
+        feature,
+        fresh('feature'),
+        [{ kind: 'review_handoff', pr: 11, scope, targets: ['web'] }, 1],
+        [{ kind: 'auto_merge_enabled', pr: 11, head }, 2],
+      );
+
+    it('on a partial merge, goes back to waiting on the agent and stays in review', () => {
+      const state = autoMerging('partial');
+      expect(state.waitingOn).toBe('external');
+      const next = applyEvent(state, merge(11, 'partial'), feature, ts(3));
+      expect(next.waitingOn).toBe('agent');
+      expect(next.status).toBe('in_review');
+      expect(next.phase).toBe('review');
+      expect(next.pendingTargets).toEqual([]);
+      expect(next.prs).toEqual([
+        { number: 11, scope: 'partial', autoMergeHead: head, autoMergeAt: ts(2), mergeSha: 'sha-1' },
+      ]);
+    });
+
+    it('on a final merge, still awaits deployment of every declared target, waiting on GitHub', () => {
+      const next = applyEvent(autoMerging('final'), merge(11, 'final'), feature, ts(3));
+      expect(next.phase).toBe('delivery');
+      expect(next.status).toBe('awaiting_deployment');
+      expect(next.waitingOn).toBe('external');
+      expect(next.pendingTargets).toEqual(['web']);
+      expect(next.finalMergedAt).toBe(ts(3));
+    });
+
+    it('on a final merge of a merge type, is still done and completed', () => {
+      const tooling = typeDef('tooling');
+      const state = drive(
+        tooling,
+        fresh('tooling'),
+        [{ kind: 'review_handoff', pr: 4, scope: 'final', targets: [] }, 1],
+        [{ kind: 'auto_merge_enabled', pr: 4, head }, 2],
+      );
+      const next = applyEvent(state, merge(4, 'final'), tooling, ts(3));
+      expect(next.status).toBe('done');
+      expect(next.outcome).toBe('completed');
+      expect(next.waitingOn).toBe('none');
+    });
+
+    it('leaves a task that awaits deployment waiting on GitHub when a partial PR merges after the final one', () => {
+      const state = drive(
+        feature,
+        fresh('feature'),
+        [{ kind: 'review_handoff', pr: 11, scope: 'partial', targets: ['web'] }, 1],
+        [{ kind: 'auto_merge_enabled', pr: 11, head }, 2],
+        [{ kind: 'review_handoff', pr: 12, scope: 'final', targets: ['web'] }, 3],
+        [{ kind: 'pr_merged', pr: 12, scope: 'final', mergeSha: 'sha-f' }, 4],
+      );
+      expect(state.status).toBe('awaiting_deployment');
+      const next = applyEvent(state, merge(11, 'partial'), feature, ts(5));
+      expect(next.status).toBe('awaiting_deployment');
+      expect(next.waitingOn).toBe('external');
+      expect(next.pendingTargets).toEqual(['web']);
+    });
+
+    it('does not touch waitingOn for a PR that has no auto-merge head, even while it waits on external', () => {
+      const state = drive(
+        feature,
+        fresh('feature'),
+        [{ kind: 'review_handoff', pr: 11, scope: 'partial', targets: ['web'] }, 1],
+        [{ kind: 'checkpoint', waitingOn: 'external' }, 2],
+      );
+      expect(state.waitingOn).toBe('external');
+      expect(applyEvent(state, merge(11, 'partial'), feature, ts(3)).waitingOn).toBe('external');
+    });
+
+    it('does not touch a waitingOn that is not external', () => {
+      const state = drive(feature, autoMerging('partial'), [{ kind: 'checkpoint', waitingOn: 'owner' }, 3]);
+      expect(applyEvent(state, merge(11, 'partial'), feature, ts(4)).waitingOn).toBe('owner');
+    });
   });
 
   it('on a final merge of a deploy type, awaits deployment of every declared target', () => {
@@ -672,6 +849,7 @@ describe('while awaiting deployment', () => {
     ['stage_approved', { kind: 'stage_approved', phase: 'planning', approval: approval(ts(50)) }],
     ['evidence_added', { kind: 'evidence_added', evidenceKind: 'backup', ref: 'b' }],
     ['review_handoff', { kind: 'review_handoff', pr: 12, scope: 'final', targets: ['web'] }],
+    ['auto_merge_enabled', { kind: 'auto_merge_enabled', pr: 11, head: 'a'.repeat(40) }],
   ];
 
   it.each(blocked)('rejects %s so the task cannot be pulled out of deployment', (_name, event) => {
@@ -1242,6 +1420,48 @@ describe('gap_recorded', () => {
     ...overrides,
   });
 
+  it('keeps the newest time of an unblocked unsafe gap in lastUnsafeGapAt, past the MAX_GAPS cap', () => {
+    const harmless = (n: number) => gap(n, { rule: 'subagent-tier', text: `tier ${n}` });
+    const first = applyEvent(
+      fresh('feature'),
+      { kind: 'gap_recorded', gaps: [gap(1, { rule: 'force-push' }), gap(9, { rule: 'rm-rf', blocked: true }), harmless(10)] },
+      feature,
+      ts(20),
+    );
+    expect(first.lastUnsafeGapAt).toBe(ts(1));
+
+    const later = applyEvent(
+      first,
+      { kind: 'gap_recorded', gaps: Array.from({ length: MAX_GAPS + 1 }, (_, i) => harmless(30 + i)) },
+      feature,
+      ts(80),
+    );
+    expect(later.gaps?.some(entry => entry.rule === 'force-push')).toBe(false);
+    expect(later.lastUnsafeGapAt).toBe(ts(1));
+
+    const newer = applyEvent(later, { kind: 'gap_recorded', gaps: [gap(5, { rule: 'agent-merge' }), gap(90, { rule: 'ai-cli' })] }, feature, ts(95));
+    expect(newer.lastUnsafeGapAt).toBe(ts(90));
+    const older = applyEvent(newer, { kind: 'gap_recorded', gaps: [gap(2, { rule: 'no-verify', text: 'old' })] }, feature, ts(96));
+    expect(older.lastUnsafeGapAt).toBe(ts(90));
+  });
+
+  it('keeps an unreadable time of an unsafe gap in lastUnsafeGapAt, so it never clears the owner gate', () => {
+    const first = applyEvent(fresh('feature'), { kind: 'gap_recorded', gaps: [gap(1, { rule: 'force-push', at: 'garbage' })] }, feature, ts(5));
+    expect(first.lastUnsafeGapAt).toBe('garbage');
+    const next = applyEvent(first, { kind: 'gap_recorded', gaps: [gap(9, { rule: 'force-push', text: 'b' })] }, feature, ts(10));
+    expect(next.lastUnsafeGapAt).toBe('garbage');
+  });
+
+  it('sets no lastUnsafeGapAt for harmless or blocked gaps', () => {
+    const next = applyEvent(
+      fresh('feature'),
+      { kind: 'gap_recorded', gaps: [gap(1, { rule: 'subagent-tier' }), gap(2, { rule: 'force-push', blocked: true })] },
+      feature,
+      ts(5),
+    );
+    expect(next).not.toHaveProperty('lastUnsafeGapAt');
+  });
+
   it('appends gaps to a state that has none', () => {
     const next = applyEvent(fresh('feature'), { kind: 'gap_recorded', gaps: [gap(1), gap(2)] }, feature, ts(5));
     expect(next.gaps).toEqual([gap(1), gap(2)]);
@@ -1301,7 +1521,8 @@ describe('gap_recorded', () => {
   it('changes neither status, phase, waitingOn nor updatedAt: a note is not work on the task', () => {
     const inReview = featureInReview(['web']);
     const next = applyEvent(inReview, { kind: 'gap_recorded', gaps: [gap(1)] }, feature, ts(30));
-    expect(next).toEqual({ ...inReview, gaps: [gap(1)] });
+    // `plan-not-approved` is an unsafe rule, so its time is kept as well.
+    expect(next).toEqual({ ...inReview, gaps: [gap(1)], lastUnsafeGapAt: ts(1) });
     expect(next.updatedAt).toBe(inReview.updatedAt);
   });
 
@@ -1446,6 +1667,7 @@ describe('events on a done task', () => {
     ['stage_approved', { kind: 'stage_approved', phase: 'planning', approval: approval(ts(50)) }],
     ['evidence_added', { kind: 'evidence_added', evidenceKind: 'backup', ref: 'b' }],
     ['review_handoff', { kind: 'review_handoff', pr: 1, scope: 'final', targets: ['web'] }],
+    ['auto_merge_enabled', { kind: 'auto_merge_enabled', pr: 1, head: 'a'.repeat(40) }],
     ['pr_merged', { kind: 'pr_merged', pr: 1, scope: 'final', mergeSha: 's' }],
     ['targets_deployed', { kind: 'targets_deployed', targets: ['web'], deploymentUrls: [] }],
     ['accepted', { kind: 'accepted', approval: approval(ts(50)) }],

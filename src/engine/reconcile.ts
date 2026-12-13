@@ -26,6 +26,7 @@ import {
   renderCancelReport,
   renderDeliveryReport,
 } from '../core/summary.js';
+import { shortSha } from '../core/text.js';
 import { trustedLogins } from '../core/trust.js';
 import type { Approval, TaskEvent, TaskState, TaskTypeDef } from '../core/types.js';
 import {
@@ -48,6 +49,8 @@ export interface ReconcileAction {
   issue: number;
   kind:
     | 'pr_merged'
+    /** A gap recorded on the task by the run itself: `merge-head-changed`, a PR merged at a head other than the one `sdlc merge` checked; the detail is `PR #<n>: <rule>`. */
+    | 'gap_recorded'
     | 'targets_deployed'
     | 'approval'
     | 'ignored_approval'
@@ -167,6 +170,9 @@ export function runTracker(inner: Tracker, dryRun: boolean): Tracker {
     listTaskPrs: issue => inner.listTaskPrs(issue),
     getPr: pr => inner.getPr(pr),
     isOnDefaultBranch: sha => inner.isOnDefaultBranch(sha),
+    listPrFiles: pr => inner.listPrFiles(pr),
+    getMergeSettings: () => inner.getMergeSettings(),
+    readDefaultBranchFile: path => inner.readDefaultBranchFile(path),
     createIssue: write('createIssue', (title, body, labels) => inner.createIssue(title, body, labels)),
     addToBoard: write('addToBoard', issue => inner.addToBoard(issue)),
     writeState: write('writeState', (issue, state, expected) => inner.writeState(issue, state, expected)),
@@ -181,6 +187,7 @@ export function runTracker(inner: Tracker, dryRun: boolean): Tracker {
     createPr: write('createPr', input => inner.createPr(input)),
     updatePr: write('updatePr', (number, patch) => inner.updatePr(number, patch)),
     syncFields: write('syncFields', (issue, fields) => inner.syncFields(issue, fields)),
+    enableAutoMerge: write('enableAutoMerge', (pr, input) => inner.enableAutoMerge(pr, input)),
     createDeployment: write('createDeployment', input => inner.createDeployment(input)),
   };
 }
@@ -192,7 +199,10 @@ export function runTracker(inner: Tracker, dryRun: boolean): Tracker {
  * 2. each PR merged into the default branch and not yet recorded with its merge commit becomes
  *    `pr_merged`, with the scope and (for a type that deploys) the targets from its body. An
  *    unrecognised `Scope:` value, an unknown target, or a final merge of a deploy task that still
- *    has no targets is an `error` and the merge is not recorded, so it is picked up once fixed;
+ *    has no targets is an `error` and the merge is not recorded, so it is picked up once fixed.
+ *    A PR that `sdlc merge` turned auto-merge on for, merged at a head other than the one it checked,
+ *    first gets the `merge-head-changed` gap on the task (`gap_recorded`, detail `PR #<n>: merge-head-changed`);
+ *    a partial PR so merged puts the task back to waiting on the agent;
  * 3. owner commands in comments on the issue and its PRs, oldest first, become `stage_approved`
  *    (for the phase the task is paused in, waiting on the owner), `accepted`, `confirmed_ran` or
  *    `cancelled`, checked by `validateCommentApproval` like `sdlc approve`. A comment already
@@ -382,8 +392,28 @@ function applyOrReport(t: TaskRun, event: TaskEvent, at: string): boolean {
 const usesTargets = (type: TaskTypeDef): boolean => type.endsOn === 'deploy' || type.targetsRequired;
 
 /**
+ * A PR that `sdlc merge` turned auto-merge on, merged at another head than the one it checked: code was
+ * pushed after the gates. Records the `merge-head-changed` gap before the merge, once per PR: a run that
+ * cannot record the merge yet does not report it again. An owner's merge has no `autoMergeHead`: no gap.
+ */
+function recordHeadChange(t: TaskRun, pr: PrInfo, at: string): void {
+  const checked = t.state.prs.find(recorded => recorded.number === pr.number)?.autoMergeHead;
+  if (checked === undefined || checked.toLowerCase() === pr.headSha.toLowerCase()) return;
+  const text =
+    `PR #${pr.number} merged at ${shortSha(pr.headSha)}, but sdlc merge checked ${shortSha(checked)}: ` +
+    'code was pushed after the gates';
+  if ((t.state.gaps ?? []).some(gap => gap.rule === 'merge-head-changed' && gap.text === text)) return;
+  const event: TaskEvent = {
+    kind: 'gap_recorded',
+    gaps: [{ at, rule: 'merge-head-changed', text, harness: 'cli', blocked: false }],
+  };
+  if (applyOrReport(t, event, at)) t.push('gap_recorded', `PR #${pr.number}: merge-head-changed`);
+}
+
+/**
  * Step 2: merged PRs, in merge order. For a type that deploys to targets, the PR's `Targets:` are
- * added to the task's targets; an unknown target is an `error` and the merge is not recorded.
+ * added to the task's targets; an unknown target is an `error` and the merge is not recorded. A push
+ * after the merge gates is recorded as a gap before the merge (`recordHeadChange`).
  */
 function applyMerges(t: TaskRun, prs: readonly PrInfo[]): void {
   const merged = prs
@@ -413,7 +443,9 @@ function applyMerges(t: TaskRun, prs: readonly PrInfo[]): void {
       mergeSha: pr.mergeSha as string,
       targets,
     };
-    if (applyOrReport(t, event, pr.mergedAt ?? t.ctx.now())) {
+    const at = pr.mergedAt ?? t.ctx.now();
+    recordHeadChange(t, pr, at);
+    if (applyOrReport(t, event, at)) {
       t.push('pr_merged', `PR #${pr.number} merged (${body.scope}) as ${pr.mergeSha}`);
     }
   }

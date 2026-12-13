@@ -75,6 +75,30 @@ describe('parseStateComment', () => {
     expect(parseStateComment(renderStateComment(state))).toStrictEqual(state);
   });
 
+  it('round-trips head-bound evidence and the auto-merge head, and reads state written before they existed', () => {
+    const head = 'a'.repeat(40);
+    const bound: TaskState = {
+      ...base(),
+      prs: [{ number: 12, scope: 'final', autoMergeHead: head, autoMergeAt: '2026-01-02T00:00:00.000Z' }],
+      evidence: [
+        { kind: 'review', ref: 'https://example.test/review', at: '2026-01-02T00:00:00.000Z', head },
+        { kind: 'security', ref: 'https://example.test/security', at: '2026-01-02T00:01:00.000Z', head: 'b'.repeat(40) },
+        { kind: 'backup', ref: 'https://example.test/backup', at: '2026-01-02T00:02:00.000Z' },
+      ],
+    };
+    expect(parseStateComment(renderStateComment(bound))).toStrictEqual(bound);
+    const before: TaskState = {
+      ...base(),
+      prs: [{ number: 12, scope: 'final', mergeSha: 'def456' }],
+      evidence: [{ kind: 'backup', ref: 'https://example.test/backup', at: '2026-01-01T03:00:00.000Z' }],
+    };
+    const parsed = parseStateComment(renderStateComment(before)) as TaskState;
+    expect(parsed).toStrictEqual(before);
+    expect(parsed.evidence[0]).not.toHaveProperty('head');
+    expect(parsed.prs[0]).not.toHaveProperty('autoMergeHead');
+    expect(parsed.prs[0]).not.toHaveProperty('autoMergeAt');
+  });
+
   it('round-trips type changes, reads state written before they existed, and refuses a malformed list', () => {
     const changed: TaskState = {
       ...base(),
@@ -102,6 +126,14 @@ describe('parseStateComment', () => {
     expect(() => parseStateComment(render('x'))).toThrow(StateCommentError);
     expect(() => parseStateComment(render('x'))).toThrow('"gaps"');
     expect(() => parseStateComment(render({}))).toThrow('"gaps"');
+  });
+
+  it('round-trips lastUnsafeGapAt, reads state written before it existed, and refuses one that is not a string', () => {
+    const marked: TaskState = { ...base(), lastUnsafeGapAt: '2026-01-02T00:00:00.000Z' };
+    expect(parseStateComment(renderStateComment(marked))).toStrictEqual(marked);
+    expect(parseStateComment(renderStateComment(base()))).not.toHaveProperty('lastUnsafeGapAt');
+    const malformed = renderStateComment({ ...base(), lastUnsafeGapAt: 5 } as unknown as TaskState);
+    expect(() => parseStateComment(malformed)).toThrow('invalid "lastUnsafeGapAt"');
   });
 
   it('round-trips recorded gates, reads state written before they existed, and refuses a malformed list', () => {

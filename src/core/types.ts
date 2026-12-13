@@ -30,14 +30,51 @@ export type EndsOn =
   | 'owner_confirmation'
   | 'merge_or_acceptance';
 
-export type EvidenceKind = 'backup' | 'dry_run';
+/** Evidence a type can require before review; `requires_before_review` accepts only these. */
+export type HandoffEvidenceKind = 'backup' | 'dry_run';
+
+/** Evidence bound to the head commit of a PR: it counts only while the PR still has that head. */
+export type HeadEvidenceKind = 'review' | 'security';
+
+export type EvidenceKind = HandoffEvidenceKind | HeadEvidenceKind;
+
+/** One piece of evidence recorded on a task; `head` is the full sha of the commit it was recorded for, when it was bound to one. */
+export interface EvidenceRecord {
+  kind: EvidenceKind;
+  ref: string;
+  at: string;
+  head?: string;
+}
+
+/** How GitHub merges a pull request. */
+export type MergeMethod = 'merge' | 'squash' | 'rebase';
+
+/**
+ * What the repository and its default branch allow, as far as the token could read it. A field that could not be
+ * read is `undefined` (and `unreadable` says which call failed), never a guess: a merge gate on a setting it could not
+ * read must refuse, not assume.
+ */
+export interface MergeSettings {
+  /** The repository allows auto-merge; `undefined`: could not be read. */
+  allowAutoMerge?: boolean;
+  /** The merge methods the repository allows, in the order merge, squash, rebase. */
+  mergeMethods: MergeMethod[];
+  /** The default branch is protected; `undefined`: could not be read. */
+  branchProtected?: boolean;
+  /** The larger count of required status checks among the readable sources (branch protection, rulesets); `undefined` when none was readable. */
+  requiredChecks?: number;
+  /** What could not be read, for the person, e.g. `branch protection (HTTP 403)`, `rulesets (HTTP 404)`. */
+  unreadable: string[];
+  /** The repository's default branch as GitHub names it (`default_branch`); left out when the answer has none. */
+  defaultBranch?: string;
+}
 
 export interface TaskTypeDef {
   id: string;
   label: string;
   phases: Phase[];
   endsOn: EndsOn;
-  requiresBeforeReview: EvidenceKind[];
+  requiresBeforeReview: HandoffEvidenceKind[];
   targetsRequired: boolean;
   /** The type has a commitment point: `flow` is configured and the type has a `planning` phase. Set by `typeRegistry` only. */
   commitment?: boolean;
@@ -128,6 +165,10 @@ export interface PrRecord {
   number: number;
   scope: 'partial' | 'final';
   mergeSha?: string;
+  /** Full sha of the PR head auto-merge was turned on for; absent until `sdlc merge` turns it on, and in state written before it existed. */
+  autoMergeHead?: string;
+  /** When auto-merge was turned on. */
+  autoMergeAt?: string;
 }
 
 /** The checked `sdlc-ready` block of a plan: what the task commits to. `L` never reaches it; such a plan is split first. */
@@ -181,7 +222,9 @@ export type GapRule =
   | 'force-push'
   | 'worktree-prune'
   | 'rm-rf'
-  | 'gate-not-passed';
+  | 'gate-not-passed'
+  | 'agent-merge'
+  | 'merge-head-changed';
 
 /** A rule an agent broke, or was stopped from breaking, as seen by a harness hook. */
 export interface Gap {
@@ -209,7 +252,7 @@ export interface TaskState {
   pendingTargets: string[];
   prs: PrRecord[];
   stages: Partial<Record<Phase, StageRecord>>;
-  evidence: { kind: EvidenceKind; ref: string; at: string }[];
+  evidence: EvidenceRecord[];
   outcome?: 'completed' | 'cancelled';
   cancelReason?: string;
   /** The owner action that ended the task: set by `accepted`, `confirmed_ran`, `cancelled`. */
@@ -226,6 +269,12 @@ export interface TaskState {
   typeChanges?: TypeChange[];
   /** Rule gaps recorded by the harness hooks, newest last, capped; absent in state written before it existed. */
   gaps?: Gap[];
+  /**
+   * The newest `at` of an unblocked gap of an unsafe rule (`UNSAFE_GAP_RULES`) ever recorded, kept when the gap itself
+   * is pushed out of the capped `gaps`; an unreadable time is kept over any other. Absent in state written before it
+   * existed and on a task with no such gap.
+   */
+  lastUnsafeGapAt?: string;
   /** Quality gate runs, one per gate and commit, newest last, capped; absent in state written before it existed. */
   gates?: GateRecord[];
   updatedAt: string;
@@ -241,8 +290,9 @@ export type TaskEvent =
       ready?: ReadyRecord;
     }
   | { kind: 'stage_approved'; phase: Phase; approval: Approval }
-  | { kind: 'evidence_added'; evidenceKind: EvidenceKind; ref: string }
+  | { kind: 'evidence_added'; evidenceKind: EvidenceKind; ref: string; head?: string }
   | { kind: 'review_handoff'; pr: number; scope: 'partial' | 'final'; targets: string[] }
+  | { kind: 'auto_merge_enabled'; pr: number; head: string }
   | {
       kind: 'pr_merged';
       pr: number;

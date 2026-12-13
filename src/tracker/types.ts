@@ -1,5 +1,5 @@
 import type { BoardFields } from '../core/projection.js';
-import type { TaskState } from '../core/types.js';
+import type { MergeMethod, MergeSettings, TaskState } from '../core/types.js';
 
 /** On the issue of a task that is in Backlog; the task state is the truth, the label lets a scan leave such issues out. */
 export const BACKLOG_LABEL = 'sdlc:backlog';
@@ -130,6 +130,8 @@ export interface PrInfo {
   baseRef: string;
   /** The commit the PR's branch points at when it was read (`headRefOid`): what `review handoff` checks the gate against. */
   headSha: string;
+  /** The name of the PR's head branch (`headRefName`), when the tracker read it. */
+  headRef?: string;
   body: string;
   /**
    * When the PR body was last edited, ISO 8601 (GitHub's `lastEditedAt`); `undefined` when it never
@@ -269,6 +271,34 @@ export interface Tracker {
   listTaskPrs(issue: number): Promise<PrInfo[]>;
   /** Reads one pull request directly (not through search); `undefined` when `pr` is not a pull request. */
   getPr(pr: number): Promise<PrInfo | undefined>;
+  /**
+   * Every path a pull request changes, plus the old path of a rename, each once, in GitHub's order. GitHub lists at most
+   * 3,000 files of a PR: a list shorter than the PR's own file count rejects, as a PR must not be judged on a part.
+   */
+  listPrFiles(pr: number): Promise<string[]>;
+  /**
+   * What the repository allows and what the protection of its default branch requires (auto-merge, merge methods,
+   * protection, required checks), read for the default branch only. A part that cannot be read is `undefined` and named
+   * in `unreadable`; a failed call does not reject.
+   */
+  getMergeSettings(): Promise<MergeSettings>;
+  /**
+   * The text of the file at `path` on the repository's default branch, as GitHub holds it (not the checkout's copy);
+   * `undefined` when there is no such file. Rejects on any other failure, and when GitHub does not answer with the
+   * file's content (a directory, a symlink, a file too large to inline).
+   */
+  readDefaultBranchFile(path: string): Promise<string | undefined>;
+  /**
+   * Turns auto-merge on for `pr` with GitHub's `enablePullRequestAutoMerge`; answers `'enabled'`, and GitHub merges the
+   * PR once the required checks pass. GitHub refuses the call when the PR's head is no longer `expectedHeadOid`, but a
+   * push after auto-merge is on is not stopped: the PR then merges at the new head once its checks pass (`reconcile`
+   * records that as the gap `merge-head-changed`). Only when GitHub reports that the PR can merge now (clean status)
+   * does it merge it with `mergePullRequest`, for the same head, and answer `'merged'`. Any other refusal, a moved
+   * head included, rejects. `expectedHeadOid` must be a full 40-digit sha and
+   * `mergeMethod` a `MergeMethod`, or it rejects before any call. It asks for no admin merge and no bypass; GitHub
+   * still applies the token's own rights.
+   */
+  enableAutoMerge(pr: number, input: { expectedHeadOid: string; mergeMethod: MergeMethod }): Promise<'enabled' | 'merged'>;
   /** Successful deployments to `environment`, newest first, at most `limit`. */
   listSuccessfulDeployments(environment: string, limit: number): Promise<DeploymentInfo[]>;
   /**

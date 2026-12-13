@@ -1,6 +1,6 @@
-import { typeRegistry, type Config, type Harness, type TargetConfig } from '../config/schema.js';
+import { typeRegistry, type Config, type Harness, type MergePolicy, type TargetConfig } from '../config/schema.js';
 import type { OwnerAction } from '../core/ownerCommand.js';
-import type { EndsOn, EvidenceKind } from '../core/types.js';
+import type { EndsOn, HandoffEvidenceKind } from '../core/types.js';
 import { builtinRoles } from './agents.js';
 import type { Change } from './changes.js';
 import { parseFrontMatter } from './frontMatter.js';
@@ -34,6 +34,21 @@ export type RenderTarget = {
 /** One role of the agent library; `tier` is `deep`, `standard` or `fast`. */
 export type RenderRole = { role: string; description: string; tier: string };
 
+/** The merge policy and the configured merge paths, ready for a template: one switch for each policy. */
+export type RenderMerge = {
+  policy: MergePolicy;
+  /** `owner_only`: only the owner merges. */
+  ownerOnly: boolean;
+  /** `agent_on_request`: an agent merges when the owner asks in the current turn. */
+  onRequest: boolean;
+  /** `agent_when_green`: an agent merges with `sdlc merge`, behind the recorded gates. */
+  agentWhenGreen: boolean;
+  /** `merge.risk_paths`: a PR touching one is the owner's merge. Empty without a `merge` block. */
+  riskPaths: string[];
+  /** `merge.security_paths`: a PR touching one needs a security review. Empty without a `merge` block. */
+  securityPaths: string[];
+};
+
 /**
  * The one data object every template gets. Templates fail on a missing key, so every key a
  * template reads is defined here, even when empty.
@@ -43,7 +58,7 @@ export type RenderData = {
   cfg: Config;
   kit: { ref: string; npx: string };
   enforce: boolean;
-  mergeOwnerOnly: boolean;
+  merge: RenderMerge;
   defaultBranch: string;
   types: RenderType[];
   /** The `production-data` task type is enabled. */
@@ -128,7 +143,7 @@ function endsOnText(endsOn: EndsOn, defaultBranch: string): string {
   }
 }
 
-const EVIDENCE_WORDS: Record<EvidenceKind, string> = { backup: 'backup', dry_run: 'dry-run' };
+const EVIDENCE_WORDS: Record<HandoffEvidenceKind, string> = { backup: 'backup', dry_run: 'dry-run' };
 
 function deployText(target: TargetConfig): string {
   const { via, command, workflow } = target.deploy;
@@ -178,7 +193,14 @@ export function renderData(cfg: Config, roles: readonly RenderRole[] = builtinRo
     cfg,
     kit: { ref: cfg.kitRef, npx: kitCommand(cfg.kitRef).npx },
     enforce: cfg.mode === 'enforce',
-    mergeOwnerOnly: cfg.mergePolicy === 'owner_only',
+    merge: {
+      policy: cfg.mergePolicy,
+      ownerOnly: cfg.mergePolicy === 'owner_only',
+      onRequest: cfg.mergePolicy === 'agent_on_request',
+      agentWhenGreen: cfg.mergePolicy === 'agent_when_green',
+      riskPaths: [...(cfg.merge?.riskPaths ?? [])],
+      securityPaths: [...(cfg.merge?.securityPaths ?? [])],
+    },
     defaultBranch: cfg.github.defaultBranch,
     types,
     productionData: types.some(type => type.id === 'production-data'),
@@ -219,8 +241,15 @@ const SKILL_DIR: Record<Harness, string> = {
   'agents-md': '.agents/skills',
 };
 
-/** The skills the kit ships; each is `templates/skills/sdlc-<name>/SKILL.md`. */
+/** The skills the kit ships to every config; each is `templates/skills/sdlc-<name>/SKILL.md`. */
 const SKILLS = ['sdlc-task-tracking', 'sdlc-delivery', 'sdlc-orientation'] as const;
+
+/** The skill of a task that runs on its own: only with agent merges and a `flow` block (something to pull). */
+const EXECUTION_SKILL = 'sdlc-execution';
+
+function skillsFor(data: RenderData): string[] {
+  return data.merge.agentWhenGreen && data.flow ? [...SKILLS, EXECUTION_SKILL] : [...SKILLS];
+}
 
 function renderSkill(name: string, data: RenderData): string {
   const text = renderTemplate(loadTemplate(`skills/${name}/SKILL.md`), data, `skills/${name}/SKILL.md`);
@@ -314,17 +343,17 @@ function renderOwnerCommands(harness: Harness, data: RenderData): Change[] {
 }
 
 /**
- * The managed instruction block for `harness`'s instruction file, the three sdlc skills, and the owner commands of
- * Claude Code and Gemini. The block does not depend on the harness, so Codex and `agents-md` render the same
- * `AGENTS.md` block and the same skills (the same paths and text; deduplicate them by path). `_cfg` is part of the
- * signature every renderer shares; the text comes from `data`.
+ * The managed instruction block for `harness`'s instruction file, the three sdlc skills (and `sdlc-execution` with
+ * agent merges and a `flow` block), and the owner commands of Claude Code and Gemini. The block does not depend on
+ * the harness, so Codex and `agents-md` render the same `AGENTS.md` block and the same skills (the same paths and
+ * text; deduplicate them by path). `_cfg` is part of the signature every renderer shares; the text comes from `data`.
  */
 export function renderInstructions(_cfg: Config, harness: Harness, data: RenderData): Change[] {
   const block = renderTemplate(loadTemplate('instructions/block.md'), data, 'instructions/block.md');
   return [
     // The merge writes the markers around a body without trailing newlines.
     { kind: 'md-block', path: INSTRUCTION_FILE[harness], content: block.replace(/\n+$/, '') },
-    ...SKILLS.map(
+    ...skillsFor(data).map(
       (name): Change => ({ kind: 'file', path: `${SKILL_DIR[harness]}/${name}/SKILL.md`, content: renderSkill(name, data) }),
     ),
     ...renderOwnerCommands(harness, data),

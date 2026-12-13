@@ -8,8 +8,8 @@ This page covers who decides what. It explains how the kit keeps the agent on th
 |---|---|
 | Approving a design or plan | The phase is published with `--needs-approval`, and the task pauses. Only a comment from an `owners` login, or your own prompt in the agent's session, counts (see the table below). |
 | Accepting a result (`analysis`, `spike`, `artifact`) | The task waits for your acceptance: in words in the session, `/accept`, or an `/accept` comment. |
-| Merging | `merge_policy: owner_only` (the default) tells the agent never to merge. Hooks block `gh pr merge --admin` and merges through `gh api`. Branch protection set by `init` requires a pull request (no required reviews; administrators exempt). |
-| Deploying | The instructions forbid deploying without your explicit confirmation in the current turn. |
+| Merging | `merge_policy: owner_only` (the default) tells the agent never to merge. Hooks block any `gh pr merge` (`agent-merge`) and merges through `gh api`. Branch protection set by `init` requires a pull request (no required reviews; administrators exempt). With `merge_policy: agent_when_green` an agent merges a task PR only through `sdlc merge`, behind gates recorded for the PR's head commit; a PR on a risk path and a task with an unsafe gap stay yours, and so does a release PR, which `sdlc merge` does not handle (see [Agent merges](#agent-merges)). |
+| Deploying | The instructions forbid deploying without your explicit confirmation in the current turn. That is an instruction, not a lock: with `merge_policy: agent_when_green`, a target whose CI deploys on every push to the default branch deploys when GitHub merges the PR (see [Agent merges](#agent-merges)). |
 | Releasing | With a `release` block, a release is the merge of the release PR that `sdlc release candidate` prepares, and only you merge it. The instructions and the `deployment-manager` role forbid merging it and pushing or moving a tag, and an agent records nothing for a release by hand (see [Releases](releases.md)). |
 | Running a script against production data | A `production-data` task needs backup and dry-run evidence before review. You run the script and confirm with `/ran`. |
 | Changing the kit's settings | `sdlc config set` refuses an agent login, and the hooks block an agent that tries. |
@@ -54,7 +54,7 @@ npx --no-install sdlc config set mode enforce
 npx --no-install sdlc upgrade      # instructions and hooks match the new mode
 ```
 
-Then commit the result through a task PR. The harness hooks read the mode from the main checkout, so the change reaches every task worktree at once.
+Then commit the result through a task PR. The harness hooks read the mode and the merge policy from the main checkout, so the change reaches every task worktree at once, and a worktree cannot loosen either by editing its own `sdlc.config.yaml`.
 
 Here is the same rule in both modes, from the demo. The agent tried to change the mode itself:
 
@@ -70,7 +70,7 @@ Before every tool call, these are checked. Unless a line says otherwise, `enforc
 - **Editing a non-doc file for a task that waits in Backlog or Ready, or whose plan is approved and that has not been pulled** (rule `task-not-started`; a `flow` block is what puts tasks there). A task whose plan is approved and that has not been pulled waits for `sdlc task pull` in whatever status it has: Ready, but also Paused or In progress (a task whose plan approval stayed after a later publish, or whose plan was approved before `flow` was turned on). The message names the next command: `sdlc stage start` for Backlog, `sdlc task pull` for the others. When the plan has no checked Ready block, the task cannot be pulled, and the message says so instead: `#41's plan has no checked Ready block: publish it again with "sdlc stage publish 41 planning --file <f> --needs-approval" and get the owner's approval`. This holds in the debugging phase and for task types without a planning phase too. A debugging phase that is under way, with no approved plan yet, stays open for edits. `docs/` and `*.md` files stay exempt.
 - **Editing the kit's own control files** (`enforce` only; `observe` does nothing here): `sdlc.config.yaml`, `.git`, `.sdlc/` (except custom roles), the harness settings and `.mcp.json`.
 - **A subagent without a role and model tier.**
-- **`gh pr merge --admin`**, and merges through `gh api` (REST merge, GraphQL `mergePullRequest` or `enablePullRequestAutoMerge`).
+- **`gh pr merge`** under `owner_only` and `agent_when_green` (`agent-merge`), whatever its other flags: under `agent_when_green` the merge goes through `sdlc merge`. `gh pr merge --disable-auto` is allowed under every policy, because it only stops a merge. **`gh pr merge --admin`** is refused under every policy (`admin-merge`), and so are merges through `gh api` (REST merge, GraphQL `mergePullRequest` or `enablePullRequestAutoMerge`; `api-merge`). Under `agent_on_request` a `gh pr merge` without `--admin` is allowed. The table is in [Agent merges](#the-hook-rule).
 - **Launching another AI CLI** (`claude`, `codex`, `gemini`, `aider`, and similar). `--version` and listing MCP servers or plugins are allowed.
 - **`--no-verify`**, and turning the git hooks off through git config.
 - **Force pushes**, `git worktree prune`, forced `git worktree remove`, `rm -rf`.
@@ -79,6 +79,136 @@ Before every tool call, these are checked. Unless a line says otherwise, `enforc
 - **Running the hooks by hand.** Blocked in both modes.
 
 The pull is not a hook. With a `flow` block, `sdlc` itself refuses `stage start` into a phase after `planning` and `review handoff` for a task that is at `planning` or earlier and was not pulled (and `stage start` into any phase once its plan is approved: publish the plan again to change it), and it refuses `task pull` while a work-in-progress limit is reached, and for a task whose plan has no checked Ready block. `sdlc stage publish <issue> planning` also refuses a plan that has no valid `sdlc-ready` block (see [Task lifecycle](task-lifecycle.md#3-you-approve)), before it posts anything. These refusals come from the commands, so they hold in `observe` as well as `enforce`, for every harness. Only the edit rule above is advice in `observe`. A type change does not get around them: `sdlc task set-type` sends a task that was not pulled back to the new type's first phase, with a warning, when the new type has a commitment point and the task's phase is past `planning` there, unless the task was already past `planning` in its old type.
+
+## Agent merges
+
+With `merge_policy: agent_when_green` an agent merges a task PR itself, so a task can run on its own from Ready to Awaiting deployment. A PR that touches a risk path, a PR that changes the kit's config, `.sdlc/` or a workflow, and a task with an unsafe gap are still your merge, and so is a release PR, which `sdlc merge` always leaves to you. The default, `owner_only`, is not changed by any of this.
+
+Use `agent_when_green` where a merge is not itself a deploy. The instructions forbid the agent to deploy or to release without your confirmation, but that is an instruction, and the merge is GitHub's. A target whose CI deploys on every push to the default branch (for example `deploy.via: actions` with a workflow that runs on `push`) deploys when GitHub merges the PR, and nobody has confirmed it. With `deploy.via: release` the merge deploys nothing: the release PR is the confirmation, and it is yours. Setting it up is in [`merge_policy`](configuration.md#merge_policy) and [`merge`](configuration.md#merge).
+
+The agent does not merge with `gh pr merge`. It runs `sdlc merge <issue> --pr <n>`, which checks the gates recorded for the PR's head commit, checks what the repository allows, and only then turns on GitHub auto-merge. GitHub merges once the required status checks of the default branch pass. The kit never merges with `--admin`, never forces a push and bypasses no check.
+
+### The six gates
+
+`sdlc merge` reads the PR's head commit and its changed files, and checks every gate at that one commit. A gate is a record made by a command, not the agent's word.
+
+| # | Gate | The record | Who clears a failure |
+|---|---|---|---|
+| 1 | The quality gate passed | a passed `task` gate run for the head commit, recorded by `sdlc gate run --task <issue>`. A run that only skipped files counts. The same commands run by hand leave no record. A `quality` block is not needed for this | the agent |
+| 2 | The branch was reviewed | `review` evidence for the head commit: `sdlc evidence add <issue> --kind review --pr <n> --ref <link>`, recorded for `Verdict: ready` from a reviewer that wrote none of the code | the agent |
+| 3 | A security review, when the PR needs one | `security` evidence for the head commit (`--kind security`), needed when the PR changes a file on `merge.security_paths` | the agent |
+| 4 | No risk path | no file of the PR is on `merge.risk_paths` | you |
+| 5 | Every file is in the plan | with a Ready record in the plan (a `flow` block), every file of the PR is inside the plan's `touch` list. An entry matches as a glob or as a directory: `src/core` covers `src/core/a/b.ts`, not `src/core2/a.ts` | the agent, or it blocks the task (see below) |
+| 6 | No unsafe gap since the plan | no unblocked gap of an unsafe rule (see below) was recorded after the plan was approved. It reads the gaps in the task's state comment, and the time of the newest unsafe gap the state keeps when the gap itself was pushed out of the 20 newest. A gap still in the local log refuses the merge until `sdlc sync` has written it (see below) | you |
+
+Before the gates it checks the PR as `review handoff` does (the body says `Related to #<issue>` and a `Scope:` the kit knows, and the targets exist), plus that it is not merged yet and that it goes into the default branch. A `Scope: partial` PR goes through `sdlc merge` with the same gates, and after it merges the task is back to waiting on the agent. A release PR is always the owner's merge. A PR whose body starts with `Release: v` (as every release PR's does) or whose head branch starts with `release/v` is your merge whatever else its body says, so an agent that adds `Related to #<issue>` and `Scope: final` to it gets the owner outcome, not auto-merge. Its body normally has no `Related to`, so `review handoff` refuses it. You merge it as described in [Releases](releases.md), and the instructions forbid the agent from merging it.
+
+**Where the policy and the paths come from.** `sdlc merge` reads `merge_policy` and the `merge` block (`merge.risk_paths`, `merge.security_paths`) from `sdlc.config.yaml` on the default branch, as GitHub holds it, not from the checkout: the agent edits the checkout, and a PR could otherwise widen its own permission or take a file off its own risk paths. Under `owner_only` or `agent_on_request` on the default branch it refuses, whatever the checkout says. When that file is missing, cannot be read or is not a valid config, it refuses (exit 1), and it refuses a run with `--config`. It also refuses when the default branch in the local config is not the one GitHub names as the repository's default, or GitHub's answer does not say. Everything else (the repository, the targets, the task types) still comes from the local config.
+
+**Files that are always your merge.** A PR that changes `sdlc.config.yaml`, anything under `.sdlc/` except `.sdlc/agents/custom/`, the harness settings (`.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json`, `.codex/config.toml`, `.gemini/settings.json`, `.mcp.json`) or a workflow under `.github/workflows/` is your merge, whatever `merge.risk_paths` says. These are the files that decide what the kit and CI do, the same list the harness hooks protect from edits, plus the workflows.
+
+**Gaps still in the local log.** The harness hooks log a gap on the machine first, in `.sdlc/cache/gaps.jsonl` of the main checkout, and `sdlc sync` writes it to the task. `sdlc merge` reads that log (and `gaps.jsonl.syncing`, which a running or interrupted sync holds) and refuses while it has a gap for the task or for no task: `<N> gap(s) for #<issue> are only in the local log: run "sdlc sync", then "sdlc merge" again`. A log it cannot read refuses as well.
+
+**What it does with the answer:**
+
+- **It lists every failure**, not only the first, writes nothing and exits 1 when something the agent can fix is missing (gates 1, 2, 3 and 5, the PR checks, a repository setting). Nothing is written until every gate and every setting passes: no state, no comment, no auto-merge.
+- **It is your merge** when nothing but gate 4 or 6, a file that is always your merge or a release PR stands in the way. It writes nothing, prints `PR #<n> of #<issue> is the owner's merge: <reasons>` and exits 0, which is the normal outcome for such a task and not an error to fix. The agent hands the PR over with `sdlc review handoff <issue> --pr <n>` and waits, and you merge it as under `owner_only`.
+- **It turns auto-merge on** when everything passes, saves the state and exits 0.
+
+### Evidence bound to a commit
+
+`review` and `security` evidence belong to the head commit the PR had when `sdlc evidence add` read it from GitHub. `--pr` is required for these two kinds and refused for `backup` and `dry_run`, and `requires_before_review` of a custom task type still takes only `backup` and `dry_run`. A push after the evidence makes it stale: the new head needs a new gate run, a new review and a new entry. Evidence with `--pr` reads the head when it runs, so it is never queued for `sdlc sync`.
+
+A `review` entry means a `Verdict: ready`. With `agent_when_green` the `final-reviewer` role ends its report with a line of its own, `Verdict: ready` or `Verdict: changes`, and the agent's session records `review` evidence only for `ready`. A `security` entry is recorded when the report of `sdlc-security-reviewer` leaves no critical or important finding open; that report has no verdict line. `--ref` points at where the result can be read: a link to the review comment, or a short summary. For `Verdict: changes`, or a security report with a finding still open, nothing is recorded: the agent fixes the findings with new commits, runs the gate again and has the new head reviewed.
+
+### Repository settings the merge reads
+
+Auto-merge on a branch with no required status check merges at once, so `sdlc merge` refuses unless the repository has what it needs: the default branch is protected, it has at least one required status check (in a classic protection rule or in a ruleset: the larger count of the two is used), "Allow auto-merge" is on, and at least one merge method is allowed. It uses the first of merge, squash and rebase that the repository allows. A setting it cannot read counts as missing, and the refusal names what it could not confirm.
+
+The kit changes none of these settings. `sdlc doctor` reports the same, one check each, only with `agent_when_green` and with four reads of GitHub and nothing written:
+
+| Check | What it looks at |
+|---|---|
+| `merge.protection` | the default branch is protected |
+| `merge.requiredChecks` | the default branch has at least one required status check |
+| `merge.autoMerge` | "Allow auto-merge" is on and a merge method is allowed |
+| `merge.quality` | a `quality` block exists (a warning, not a failure, when it does not: the gate then runs the whole `quality_gate`) |
+
+The first three are `not checked` while `gh` cannot be used.
+
+### Turning auto-merge on
+
+`sdlc merge` turns auto-merge on with GitHub's GraphQL `enablePullRequestAutoMerge`, passing the commit it checked as `expectedHeadOid`, so GitHub refuses when the branch moved after the check. The call runs inside `sdlc`, not as a `gh api` call from the shell, so the `api-merge` rule does not see it. When the PR can merge right now, GitHub refuses auto-merge as a "clean status", and only then `sdlc merge` merges with `mergePullRequest`, again with `expectedHeadOid`. Neither call is retried; when one fails or times out, the message says to check on GitHub whether auto-merge is on before running it again. When saving the state fails after auto-merge is on, the message says that auto-merge is on for the PR and to run `gh pr merge --disable-auto <n>` if the gates no longer hold.
+
+It prints one of these, and then `sdlc reconcile` records the merge:
+
+```text
+PR #5 of #3: auto-merge is on at 1a2b3c4; GitHub merges it once the required checks pass
+PR #5 of #3 was merged at 1a2b3c4; run "sdlc reconcile --issue 3"
+```
+
+On the PR's record the state keeps the checked head and the time. The task stays In review and waits on External (GitHub) instead of on you.
+
+### A push after `sdlc merge`
+
+Push nothing after `sdlc merge`: the gates were checked at one commit. To change the PR, first run `gh pr merge --disable-auto <n>`, then push, run the gate, have the new head reviewed and run `sdlc merge` again. If a PR that `sdlc merge` turned auto-merge on for is merged at another head than the one it checked, `sdlc reconcile` records the gap `merge-head-changed` on the task, before it records the merge, with the text `code was pushed after the gates`. The kit does not stop such a push. It makes it visible, so that you can read it before you confirm the release. A merge you made yourself has no checked head, so it records no such gap.
+
+### Your merge: risk paths, protected files, release PRs and unsafe gaps
+
+- **A risk path** is any changed file that matches `merge.risk_paths` on the default branch. A rename counts under its old and its new path.
+- **A file that is always your merge**: `sdlc.config.yaml`, `.sdlc/` except `.sdlc/agents/custom/`, the harness settings and `.github/workflows/` (above), compared without regard to case.
+- **A release PR**: its body starts with `Release: v` or its head branch with `release/v`.
+- **An unsafe gap** is a gap of one of the rules below that was recorded on the task after the plan was approved (with no approval recorded, as for a task type with no planning phase, at any time) and was not blocked. A gap that a hook refused did not happen and does not count: that is every rule in `enforce`, and `hook-spoof` and `kit-removal` in both modes. Neither does a rule that only warns: `gate-not-passed` (gate 1 looks at it itself), `subagent-role`, `subagent-tier`, `protected-path`, `no-task`, `task-done`, `task-not-started` and `merge-head-changed`. A gap whose timestamp cannot be parsed counts, and so does every such gap when the time of the plan's approval cannot be parsed: a date that cannot be read must never clear a gate. A gap at the very moment of the approval is not after it.
+
+| Unsafe rule | What the agent did |
+|---|---|
+| `no-verify` | skipped the git hooks, or turned them off through git config |
+| `force-push` | force-pushed |
+| `rm-rf` | ran `rm -rf` |
+| `admin-merge` | ran `gh pr merge --admin` |
+| `api-merge` | merged through `gh api` |
+| `agent-merge` | ran a direct `gh pr merge` |
+| `plan-not-approved` | edited a file before the plan was approved |
+| `ai-cli` | launched another AI CLI |
+| `mode-change` | ran `sdlc config set` |
+| `hook-spoof` | ran the hooks by hand |
+| `kit-removal` | ran `sdlc uninstall` or `sdlc init --overwrite-modified` |
+| `worktree-prune` | ran `git worktree prune` or a forced `git worktree remove` |
+
+There is no command that resolves a gap. The state keeps the time of the newest unsafe gap (`lastUnsafeGapAt`) even after the gap itself has left the 20 newest, so later harmless gaps cannot push an unsafe one out of sight. A task with one goes to you, as one with a risk path does: read the gaps in the task's state comment and merge it yourself if you are satisfied.
+
+### Observe mode
+
+Observe mode does not soften `sdlc merge`. In `observe` the harness hooks warn instead of blocking, and, with a `quality` block, `sdlc review handoff` goes on with a warning (and a `gate-not-passed` gap) when no passed gate run is recorded for the PR's head. `sdlc merge` is not a hook rule, and it refuses on a failed gate exactly as in `enforce`, because the merge it would turn on is what the gates are for. In `observe` a direct `gh pr merge` goes through with a warning and records an `agent-merge` gap, which is one of the unsafe rules: the merge of that task is then yours.
+
+### The hook rule
+
+The harness hooks read the merge policy from the main checkout's config, as they read the mode. For a `gh pr merge` they decide like this:
+
+| Command | `owner_only` | `agent_on_request` | `agent_when_green` |
+|---|---|---|---|
+| `gh pr merge 12`, `gh pr merge 12 --auto`, `gh pr -R <owner>/<repo> merge 12` | `agent-merge` | allowed | `agent-merge` |
+| `gh pr merge --disable-auto 12` | allowed | allowed | allowed |
+| `gh pr merge 12 --admin` | `admin-merge` and `agent-merge` | `admin-merge` | `admin-merge` and `agent-merge` |
+| `gh pr merge 12 --admin --disable-auto` | `admin-merge` | `admin-merge` | `admin-merge` |
+| a merge through `gh api` | `api-merge` | `api-merge` | `api-merge` |
+
+The rule reads `gh pr merge` wherever the options stand, also after `gh pr -R <owner>/<repo>`. `--disable-auto` is exempt only as a flag of its own: the value of another option does not count as `--disable-auto` (`--subject --disable-auto`), and neither does anything after `--` or a form with an `=`. In `enforce` a violation is refused, in `observe` it is let through with a warning, and either way it is recorded as a gap. `sdlc merge` runs its GraphQL call itself, which the hook does not read. The limits of the shell rules (other routes to the same merge) are in the [threat model](../threat-model.md).
+
+### When the agent cannot go on
+
+An agent that leaves the plan stops and asks. `sdlc task block <issue> --question "<q>"` posts the question on the issue and records the status Blocked, waiting on you (see [Task lifecycle](task-lifecycle.md#when-the-agent-is-stuck)). The instructions name when to block: the change needs files outside `touch`, the gate failed three times, the plan is wrong, or a gate cannot be met. It never widens `touch`, skips a gate or works around a refusal.
+
+### Instructions, skills and roles
+
+With `agent_when_green`, `sdlc init` and `sdlc upgrade` render the merge rules into the instruction block and the `sdlc-delivery` skill (run `sdlc merge`, never `gh pr merge`; push nothing after it; what is your merge; when to block), and list your `merge.risk_paths` and `merge.security_paths`. The `final-reviewer` prompt gains the `Verdict:` line. With a `flow` block the new skill `sdlc-execution` is rendered as well: it walks one Ready task from `sdlc task pull` to Awaiting deployment and stops there. A config without `agent_when_green` renders exactly as before.
+
+### What the gates do not give you
+
+- **A record is not proof.** The gate run records what the command ran, and the review evidence is the agent's session recording a subagent's verdict. Neither shows that a review took place or that the tests are good. The independent part is GitHub: the required status checks run in CI and have to pass before it merges. Without a required check that means something, the gates are records and nothing more.
+- **A PR can change what runs the required check.** A workflow file changed in the PR is the one that runs, which is why a change under `.github/workflows/` is always your merge. A workflow or script elsewhere that CI calls (a `Makefile`, `package.json` scripts) is not on that list: put it on `merge.risk_paths`.
+- **Gate 6 sees the gaps that reached this machine or the task.** It reads the task's state comment, the time of the newest unsafe gap kept beside the 20 newest gaps, and the local log of the main checkout where `sdlc merge` runs. Run `sdlc sync` before `sdlc merge`. A gap logged on another machine, or in another checkout, counts only once `sdlc sync` has run there.
+- **A push after `sdlc merge` is recorded, not prevented** (above), and a merge by any route other than `sdlc merge` is only as protected as the hooks and your branch protection make it.
 
 ## Secrets
 
