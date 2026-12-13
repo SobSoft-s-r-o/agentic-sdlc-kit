@@ -25,9 +25,11 @@ Goal: step 5 of #37. `sdlc status --flow` reports lead time, cycle time, wait fo
   - 1503b68 `sdlc status --flow`;
   - 215985b docs and CHANGELOG.
 - Final whole-branch review: ready, small fixes only.
+- Final fix wave 3d1a08c (done time after now clamps to now; unknownDone only for completed tasks) and 769dd4f (docs), re-review clean.
+- Gate at 769dd4f: typecheck clean, 111 files and 6856 tests pass, build clean.
 
 ## Files touched
 src/core/{types,stateComment,stateMachine,flowNumbers}.ts, src/commands/{status,task}.ts, src/engine/status.ts, src/tracker/types.ts, src/github/githubTracker.ts, tests/support/{fakeTracker,recordCalls}.ts, docs/guide/{board,cli-reference}.md, README.md, CHANGELOG.md.
 
 ## Next
-- Final fix wave, full gate, PR (`Scope: final`, `Targets: npm`), verification, review handoff. The owner merges.
+- PR (`Scope: final`, `Targets: npm`), verification, review handoff. The owner merges, then releases to npm.
