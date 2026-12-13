@@ -91,6 +91,7 @@ describe('parseConfig / loadConfig', () => {
     const cfg = parseConfig(config());
     expect(cfg.contentLanguage).toBe('en');
     expect(cfg.mergePolicy).toBe('owner_only');
+    expect(cfg.merge).toBeUndefined();
     expect(cfg.qualityGate).toEqual([]);
     expect(cfg.targets).toEqual([]);
     expect(cfg.models).toEqual({});
@@ -1122,5 +1123,66 @@ targets:
     const plain = [...typeRegistry(loadConfigFromString(allTypes(''))).keys()];
     const flowing = [...typeRegistry(loadConfigFromString(allTypes('flow: {}\n'))).keys()];
     expect(flowing).toEqual(plain);
+  });
+});
+
+describe('merge policy agent_when_green', () => {
+  const GREEN = '\nquality_gate: [npm test]\nmerge_policy: agent_when_green\n';
+
+  it('parses agent_when_green with a merge block', () => {
+    const cfg = loadConfigFromString(
+      withSections(`${GREEN}merge:\n  risk_paths: ["infra/**"]\n  security_paths: ["src/auth/**"]\n`),
+    );
+    expect(cfg.mergePolicy).toBe('agent_when_green');
+    expect(cfg.merge).toEqual({ riskPaths: ['infra/**'], securityPaths: ['src/auth/**'] });
+  });
+
+  it('parses agent_when_green without a merge block and leaves merge undefined', () => {
+    const cfg = loadConfigFromString(withSections(GREEN));
+    expect(cfg.mergePolicy).toBe('agent_when_green');
+    expect(cfg.merge).toBeUndefined();
+  });
+
+  it('defaults both path lists of an empty merge block to empty', () => {
+    const cfg = loadConfigFromString(withSections(`${GREEN}merge: {}\n`));
+    expect(cfg.merge).toEqual({ riskPaths: [], securityPaths: [] });
+  });
+
+  it('needs a non-empty quality_gate', () => {
+    expect(messageOf(withSections('\nmerge_policy: agent_when_green\n'))).toContain(
+      'quality_gate: merge_policy agent_when_green needs a non-empty quality_gate',
+    );
+  });
+
+  it.each(['owner_only', 'agent_on_request'])('refuses a merge block with merge_policy %s', policy => {
+    const issues = issuesOf(
+      withSections(`\nquality_gate: [npm test]\nmerge_policy: ${policy}\nmerge:\n  risk_paths: ["infra/**"]\n`),
+    );
+    expect(issues).toEqual([
+      { path: 'merge', message: 'the merge block is only allowed with merge_policy: agent_when_green' },
+    ]);
+    expect(messageOf(withSections(`\nquality_gate: [npm test]\nmerge_policy: ${policy}\nmerge: {}\n`))).toContain(
+      'merge: the merge block is only allowed with merge_policy: agent_when_green',
+    );
+  });
+
+  it('refuses a merge block under the default merge_policy', () => {
+    expect(messageOf(withSections('\nmerge:\n  risk_paths: ["infra/**"]\n'))).toContain(
+      'merge: the merge block is only allowed with merge_policy: agent_when_green',
+    );
+  });
+
+  it.each(['risk_paths', 'security_paths'])('refuses a glob the matcher does not support in %s', key => {
+    const issues = issuesOf(withSections(`${GREEN}merge:\n  ${key}: ["src/**", "infra/"]\n`));
+    expect(issues).toEqual([{ path: `merge.${key}[1]`, message: expect.stringContaining('unsupported glob "infra/"') }]);
+    expect(messageOf(withSections(`${GREEN}merge:\n  ${key}: ["infra/"]\n`))).toContain(
+      `merge.${key}[0]: unsupported glob "infra/"`,
+    );
+  });
+
+  it('refuses an unknown key in the merge block', () => {
+    const issues = issuesOf(withSections(`${GREEN}merge:\n  paths: []\n`));
+    expect(issues.map(i => i.path)).toEqual(['merge']);
+    expect(issues[0].message).toContain('paths');
   });
 });

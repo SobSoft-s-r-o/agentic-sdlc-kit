@@ -47,6 +47,7 @@ const EVIDENCE_KINDS = ['backup', 'dry_run'] as const;
 export const GATE_LEVELS = ['unit', 'integration', 'e2e'] as const;
 const HARNESSES = ['claude', 'codex', 'gemini', 'agents-md'] as const;
 const DEPLOY_VIA = ['script', 'actions', 'manual', 'release'] as const;
+const MERGE_POLICIES = ['owner_only', 'agent_on_request', 'agent_when_green'] as const;
 
 export type Harness = (typeof HARNESSES)[number];
 
@@ -198,6 +199,23 @@ function toReleaseConfig(raw: z.output<typeof RawReleaseSchema>): ReleaseConfig 
   return { versionFile: raw.version_file, changelog: raw.changelog, setup: raw.setup };
 }
 
+/** Opt-in block of `merge_policy: agent_when_green`: which changed files make a merge riskier or need a security review. */
+const RawMergeSchema = z.strictObject({
+  risk_paths: z.array(nonEmpty).default([]),
+  security_paths: z.array(nonEmpty).default([]),
+});
+
+export interface MergeConfig {
+  /** Globs of files whose change the merge gates treat as risky. */
+  riskPaths: string[];
+  /** Globs of files whose change needs a security review before the agent merges. */
+  securityPaths: string[];
+}
+
+function toMergeConfig(raw: z.output<typeof RawMergeSchema>): MergeConfig {
+  return { riskPaths: raw.risk_paths, securityPaths: raw.security_paths };
+}
+
 export type TargetConfig = {
   name: string;
   environment: string;
@@ -228,8 +246,10 @@ const RawConfigSchema = z
      */
     agents: z.array(nonEmpty).default([]),
     content_language: nonEmpty.default('en'),
-    merge_policy: z.enum(['owner_only', 'agent_on_request']).default('owner_only'),
+    merge_policy: z.enum(MERGE_POLICIES).default('owner_only'),
     quality_gate: z.array(command).default([]),
+    /** Only with `merge_policy: agent_when_green`: the paths the merge gates look at. Absent means none. */
+    merge: RawMergeSchema.optional(),
     /** Opt-in scoped gate: which tests run for which changed files. Absent means the full `quality_gate`. */
     quality: RawQualitySchema.optional(),
     /** Opt-in Kanban flow: a Backlog before the work and a commitment point. Absent means the lifecycle as it was. */
@@ -317,21 +337,41 @@ const RawConfigSchema = z
       }
     });
 
-    if (cfg.quality) {
-      const checkGlobs = (patterns: string[], path: Array<string | number>): void => {
-        patterns.forEach((pattern, i) => {
-          try {
-            compileGlob(pattern);
-          } catch (err) {
-            if (!(err instanceof GlobError)) throw err;
-            ctx.addIssue({
-              code: 'custom',
-              path: [...path, i],
-              message: `unsupported glob "${pattern}": ${err.message}`,
-            });
-          }
+    const checkGlobs = (patterns: string[], path: Array<string | number>): void => {
+      patterns.forEach((pattern, i) => {
+        try {
+          compileGlob(pattern);
+        } catch (err) {
+          if (!(err instanceof GlobError)) throw err;
+          ctx.addIssue({
+            code: 'custom',
+            path: [...path, i],
+            message: `unsupported glob "${pattern}": ${err.message}`,
+          });
+        }
+      });
+    };
+
+    if (cfg.merge_policy === 'agent_when_green' && cfg.quality_gate.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['quality_gate'],
+        message: 'merge_policy agent_when_green needs a non-empty quality_gate',
+      });
+    }
+    if (cfg.merge !== undefined) {
+      if (cfg.merge_policy !== 'agent_when_green') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['merge'],
+          message: 'the merge block is only allowed with merge_policy: agent_when_green',
         });
-      };
+      }
+      checkGlobs(cfg.merge.risk_paths, ['merge', 'risk_paths']);
+      checkGlobs(cfg.merge.security_paths, ['merge', 'security_paths']);
+    }
+
+    if (cfg.quality) {
       checkGlobs(cfg.quality.skip, ['quality', 'skip']);
       checkGlobs(cfg.quality.full_when, ['quality', 'full_when']);
 
@@ -429,6 +469,7 @@ export const ConfigSchema = RawConfigSchema.transform(raw => {
     agents: raw.agents,
     contentLanguage: raw.content_language,
     mergePolicy: raw.merge_policy,
+    merge: raw.merge ? toMergeConfig(raw.merge) : undefined,
     qualityGate: raw.quality_gate,
     quality: raw.quality ? toQualityConfig(raw.quality) : undefined,
     flow: raw.flow ? toFlowConfig(raw.flow) : undefined,
@@ -458,6 +499,7 @@ export const ConfigSchema = RawConfigSchema.transform(raw => {
 });
 
 export type Config = z.output<typeof ConfigSchema>;
+export type MergePolicy = Config['mergePolicy'];
 
 function formatPath(path: ReadonlyArray<PropertyKey>): string {
   if (path.length === 0) return '(root)';
