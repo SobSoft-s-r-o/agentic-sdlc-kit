@@ -671,8 +671,67 @@ describe('runHook pre-tool: shell and subagent', () => {
 
     expect(denyReason(result.stdout)).toContain('sdlc (enforce):');
     expect(getTask).not.toHaveBeenCalled();
-    // The issue is the one of the cwd checkout's branch.
-    expect(gapLines()).toMatchObject([{ rule: 'admin-merge', blocked: true, issue: 5, harness: 'claude' }]);
+    // The issue is the one of the cwd checkout's branch. The default policy (owner_only) adds `agent-merge`.
+    expect(gapLines()).toMatchObject([
+      { rule: 'admin-merge', blocked: true, issue: 5, harness: 'claude' },
+      { rule: 'agent-merge', blocked: true, issue: 5, harness: 'claude' },
+    ]);
+  });
+
+  it('denies `gh pr merge` under owner_only with the owner-only text, and allows it under agent_on_request', async () => {
+    taskBranch('task/5-x');
+    const command = 'gh pr merge 3';
+
+    const denied = await claudePreTool(payload(repo.root, 'Bash', { command }), { cfg: { ...enforce, mergePolicy: 'owner_only' } });
+    expect(denyReason(denied.stdout)).toBe(
+      'sdlc (enforce): only the owner merges a PR; hand it over with "sdlc review handoff" and wait',
+    );
+    expect(gapLines()).toMatchObject([{ rule: 'agent-merge', blocked: true, issue: 5 }]);
+
+    const allowed = await claudePreTool(payload(repo.root, 'Bash', { command }), {
+      cfg: { ...enforce, mergePolicy: 'agent_on_request' },
+    });
+    expect(allowed.stdout).toBe('');
+    expect(gapLines()).toHaveLength(1);
+  });
+
+  it('points to `sdlc merge` under agent_when_green, and always lets `--disable-auto` through', async () => {
+    taskBranch('task/5-x');
+    const cfg: Config = { ...enforce, mergePolicy: 'agent_when_green' };
+
+    const denied = await claudePreTool(payload(repo.root, 'Bash', { command: 'gh pr merge 3 --auto --squash' }), { cfg });
+    expect(denyReason(denied.stdout)).toBe(
+      'sdlc (enforce): merge through "sdlc merge <issue> --pr <n>", which checks the recorded gates; never gh pr merge',
+    );
+
+    for (const mergePolicy of ['owner_only', 'agent_on_request', 'agent_when_green'] as const) {
+      const stop = await claudePreTool(payload(repo.root, 'Bash', { command: 'gh pr merge --disable-auto 3' }), {
+        cfg: { ...enforce, mergePolicy },
+      });
+      expect(stop.stdout).toBe('');
+    }
+    expect(gapLines()).toHaveLength(1);
+  });
+
+  it('observe mode records the gap `agent-merge` as not blocked', async () => {
+    taskBranch('task/5-x');
+
+    const result = await claudePreTool(payload(repo.root, 'Bash', { command: 'gh pr merge 3' }), {
+      cfg: { ...observe, mergePolicy: 'owner_only' },
+    });
+
+    expect(result.stdout).not.toContain('deny');
+    expect((JSON.parse(result.stdout) as { systemMessage: string }).systemMessage).toContain('only the owner merges a PR');
+    expect(gapLines()).toMatchObject([{ rule: 'agent-merge', blocked: false, issue: 5 }]);
+  });
+
+  it('judges a command outside any repository, where there is no config, by the default policy (owner_only), and only warns', async () => {
+    const outside = realpathSync(dirname(repo.root));
+
+    const result = await claudePreTool(payload(outside, 'Bash', { command: 'gh pr merge 3' }));
+
+    expect(result.stdout).not.toContain('deny');
+    expect((JSON.parse(result.stdout) as { systemMessage: string }).systemMessage).toContain('only the owner merges a PR');
   });
 
   it('denies a merge through gh api in enforce, and only warns in observe (it is no both-modes rule)', async () => {
@@ -728,6 +787,7 @@ describe('runHook pre-tool: shell and subagent', () => {
     denyReason(result.stdout);
     expect(gapLines().map(gap => [gap.rule, gap.blocked])).toEqual([
       ['admin-merge', true],
+      ['agent-merge', true],
       ['force-push', true],
     ]);
   });
@@ -974,7 +1034,10 @@ describe('runHook: local files live in the main checkout', () => {
     const result = await claudePreTool(payload(worktreeCwd(), 'Bash', { command: 'gh pr merge 1 --admin' }));
 
     denyReason(result.stdout);
-    expect(gapLines()).toMatchObject([{ rule: 'admin-merge', issue: 7, blocked: true }]);
+    expect(gapLines()).toMatchObject([
+      { rule: 'admin-merge', issue: 7, blocked: true },
+      { rule: 'agent-merge', issue: 7, blocked: true },
+    ]);
     expect(existsSync(join(worktreeCwd(), '.sdlc'))).toBe(false);
   });
 
@@ -2835,14 +2898,14 @@ describe('runHook with readOnly: the answer without any trace', () => {
     expect(denyReason(readOnly.stdout)).toContain('sdlc (enforce):');
     expect(gapLines()).toEqual([]);
 
-    // The same run without the flag logs the gap and gives the same answer.
+    // The same run without the flag logs the gaps (`admin-merge` and, under the default policy, `agent-merge`) and gives the same answer.
     const normal = await claudePreTool(stdin);
     expect(normal.stdout).toBe(readOnly.stdout);
-    expect(gapLines()).toHaveLength(1);
+    expect(gapLines()).toHaveLength(2);
 
-    // And a read-only run after it adds no second line.
+    // And a read-only run after it adds no further line.
     await claudePreTool(stdin, { readOnly: true });
-    expect(gapLines()).toHaveLength(1);
+    expect(gapLines()).toHaveLength(2);
   });
 
   it('creates no cache directory at all, for a violation, a recorded prompt or a cached task', async () => {

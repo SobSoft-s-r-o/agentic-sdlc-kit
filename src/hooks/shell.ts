@@ -1,3 +1,4 @@
+import type { MergePolicy } from '../config/schema.js';
 import type { GapRule } from '../core/types.js';
 import type { Violation } from './policy.js';
 import { shellWords } from './shellWords.js';
@@ -146,6 +147,17 @@ const ADMIN_MERGE = violation(
 const API_MERGE = violation(
   'api-merge',
   'merging through gh api bypasses the merge policy; ask the owner to merge',
+);
+
+/** `gh pr merge` under `owner_only`: the owner merges, the agent hands the PR over. */
+const OWNER_ONLY_MERGE = violation(
+  'agent-merge',
+  'only the owner merges a PR; hand it over with "sdlc review handoff" and wait',
+);
+/** `gh pr merge` under `agent_when_green`: the merge goes through `sdlc merge`, which checks the recorded gates. */
+const SDLC_MERGE_ONLY = violation(
+  'agent-merge',
+  'merge through "sdlc merge <issue> --pr <n>", which checks the recorded gates; never gh pr merge',
 );
 const MODE_CHANGE = violation('mode-change', 'only the owner changes sdlc settings (`sdlc config set`); ask the owner');
 const HOOK_SPOOF = violation('hook-spoof', 'sdlc hooks are run by the harness only');
@@ -503,13 +515,29 @@ export function sdlcCommand(words: readonly string[]): string[] | undefined {
   return args === undefined ? undefined : sdlcArgs(args);
 }
 
-function callViolations(call: Invocation): Violation[] {
+/**
+ * The violation a plain `gh pr merge` is under the merge policy, if any. `--disable-auto` stops a
+ * pending auto-merge instead of merging, so it is allowed under every policy (`sdlc merge` tells an
+ * agent to use it). Under `agent_on_request` the agent may merge, so nothing is added.
+ */
+function mergeCommandViolation(policy: MergePolicy, args: readonly string[]): Violation | undefined {
+  if (args.includes('--disable-auto')) return undefined;
+  if (policy === 'owner_only') return OWNER_ONLY_MERGE;
+  if (policy === 'agent_when_green') return SDLC_MERGE_ONLY;
+  return undefined;
+}
+
+function callViolations(call: Invocation, policy: MergePolicy): Violation[] {
   const found: Violation[] = [];
   if (runsLauncher(call)) found.push(HOOK_SPOOF);
   switch (call.name) {
     case 'gh': {
       const args = withoutTextValues(call.args);
-      if (args[0] === 'pr' && args[1] === 'merge' && args.includes('--admin')) found.push(ADMIN_MERGE);
+      if (args[0] === 'pr' && args[1] === 'merge') {
+        if (args.includes('--admin')) found.push(ADMIN_MERGE);
+        const merge = mergeCommandViolation(policy, args);
+        if (merge !== undefined) found.push(merge);
+      }
       if (args[0] === 'api' && mergesThroughApi(call.args.slice(1))) found.push(API_MERGE);
       break;
     }
@@ -555,13 +583,16 @@ function embeddedCommand(call: Invocation): string | undefined {
   return undefined;
 }
 
-function violationsIn(command: string, depth: number): Violation[] {
+function violationsIn(command: string, policy: MergePolicy, depth: number): Violation[] {
   const found = new Map<string, Violation>();
   for (const words of shellWords(command)) {
     const call = invocation(words);
     if (call === undefined) continue;
     const embedded = depth < MAX_NESTING ? embeddedCommand(call) : undefined;
-    const violations = [...callViolations(call), ...(embedded === undefined ? [] : violationsIn(embedded, depth + 1))];
+    const violations = [
+      ...callViolations(call, policy),
+      ...(embedded === undefined ? [] : violationsIn(embedded, policy, depth + 1)),
+    ];
     for (const v of violations) found.set(`${v.rule}:${v.text}`, v);
   }
   return [...found.values()];
@@ -577,9 +608,12 @@ function violationsIn(command: string, depth: number): Violation[] {
  * nothing, and neither does the value of a message option (`-m`, `--body`, ...). One violation per
  * distinct text, in the order found.
  *
+ * `gh pr merge` is also `agent-merge` when the merge policy keeps merging away from the agent
+ * (`owner_only`, `agent_when_green`; see `mergeCommandViolation`), and the policy goes to nested shells.
+ *
  * Not handled: commands built at run time (`$CLI`, `$(which claude)`), `find -exec`, files written
  * and then run, and heredoc bodies fed to a shell (`cat <<EOF | sh`).
  */
-export function shellViolations(command: string): Violation[] {
-  return violationsIn(command, 0);
+export function shellViolations(command: string, mergePolicy: MergePolicy): Violation[] {
+  return violationsIn(command, mergePolicy, 0);
 }

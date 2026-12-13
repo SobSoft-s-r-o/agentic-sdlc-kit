@@ -646,8 +646,10 @@ describe('sdlc hook (built)', () => {
     expect(answer.hookSpecificOutput.permissionDecision).toBe('deny');
     expect(answer.hookSpecificOutput.permissionDecisionReason).toMatch(/^sdlc \(enforce\): /);
     const gaps = readFileSync(join(root, '.sdlc', 'cache', 'gaps.jsonl'), 'utf8').trim().split('\n');
-    expect(gaps).toHaveLength(1);
+    // The default merge policy (owner_only) makes the same command an `agent-merge` too.
+    expect(gaps).toHaveLength(2);
     expect(JSON.parse(gaps[0] as string)).toMatchObject({ rule: 'admin-merge', harness: 'claude', blocked: true });
+    expect(JSON.parse(gaps[1] as string)).toMatchObject({ rule: 'agent-merge', harness: 'claude', blocked: true });
   });
 
   it('allows silently an edit that needs no task (docs), without reaching GitHub', () => {

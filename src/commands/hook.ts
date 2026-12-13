@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { dirname, relative, sep } from 'node:path';
 import type { Command } from 'commander';
-import { typeRegistry, type Config } from '../config/schema.js';
+import { typeRegistry, type Config, type MergePolicy } from '../config/schema.js';
 import { APPROVAL_ACTIONS, normalizeCommentUrl, recordedRefs, type ApprovalAction } from '../core/approvals.js';
 import { editsAllowed } from '../core/edits.js';
 import { parseOwnerCommand } from '../core/ownerCommand.js';
@@ -391,10 +391,16 @@ async function judgeEdit(env: HookEnv, tool: Extract<ToolCall, { category: 'edit
   return { violations: [...violations.values()], warnings: [...warnings] };
 }
 
-/** The rules a shell command or a subagent dispatch breaks; they need no checkout. */
-function otherViolations(tool: Exclude<ToolCall, { category: 'edit' }>): Violation[] {
+/**
+ * The merge policy of a hook that has no config (it runs outside every checkout): the default one,
+ * which is the strictest, so a `gh pr merge` there warns as the rule's own text says.
+ */
+const DEFAULT_MERGE_POLICY: MergePolicy = 'owner_only';
+
+/** The rules a shell command or a subagent dispatch breaks; they need no checkout, only the merge policy. */
+function otherViolations(tool: Exclude<ToolCall, { category: 'edit' }>, mergePolicy: MergePolicy): Violation[] {
   return tool.category === 'shell'
-    ? shellViolations(tool.command)
+    ? shellViolations(tool.command, mergePolicy)
     : tool.category === 'subagent'
       ? [subagentViolation(tool)].filter((violation): violation is Violation => violation !== undefined)
       : [];
@@ -407,7 +413,7 @@ function otherViolations(tool: Exclude<ToolCall, { category: 'edit' }>): Violati
  * (see `finishNote`).
  */
 function judgeOther(env: HookEnv, tool: Exclude<ToolCall, { category: 'edit' }>): Judgement {
-  const found = otherViolations(tool);
+  const found = otherViolations(tool, env.cfg.mergePolicy);
   const { issue } = env.checkout;
   const note =
     tool.category === 'shell'
@@ -835,7 +841,7 @@ async function answer(
     if (tool === undefined || tool.category === 'edit') throw new Error(`${event.cwd} is not inside a git repository`);
     // No checkout, so no config and no mode: the rules that block in every mode still block, the
     // others only warn, and there is no main checkout to log a gap in.
-    return renderOutput(harness, eventName, decide(otherViolations(tool), 'observe'));
+    return renderOutput(harness, eventName, decide(otherViolations(tool, DEFAULT_MERGE_POLICY), 'observe'));
   }
   const cfg = configFor(ctx, checkout);
 
