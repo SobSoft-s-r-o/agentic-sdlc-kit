@@ -1,11 +1,11 @@
 ---
 name: sdlc-delivery
-description: "Use when a tracked task is ready for review, merge or deployment, or is being finished, split into several PRs, cancelled or reopened: review, merge by the owner, deploy on explicit confirmation, deploy record, reconcile, Done."
+description: "Use when a tracked task is ready for review, merge or deployment, or is being finished, split into several PRs, cancelled or reopened: review, merge behind the recorded gates, deploy on explicit confirmation, deploy record, reconcile, Done."
 ---
 
 # Delivery
 
-The path of a task to Done: review, merge (owner) and, for a type that ends on a deployment, deploy (explicit owner confirmation), record the deployment, reconcile, Done. Which steps a task needs depends on how its type ends (instruction block). `sdlc` means `npx -y agentic-sdlc-kit@1.2.3` unless `sdlc` is on PATH.
+The path of a task to Done: review, merge (yours behind the recorded gates, the owner's for a release PR or a risk path) and, for a type that ends on a deployment, deploy (explicit owner confirmation), record the deployment, reconcile, Done. Which steps a task needs depends on how its type ends (instruction block). `sdlc` means `npx -y agentic-sdlc-kit@1.2.3` unless `sdlc` is on PATH.
 
 ## 1. Review
 
@@ -17,21 +17,21 @@ The path of a task to Done: review, merge (owner) and, for a type that ends on a
 
 ## 2. Merge
 
-You merge a task PR yourself, behind the gates recorded for its head commit, with `sdlc merge <issue> --pr <number>`, never `gh pr merge`. A release PR is always the owner's merge: never merge it.
+You merge a task PR yourself, behind the gates recorded for its head commit, with `sdlc merge <issue> --pr <number>`, never `gh pr merge`. A release PR is never yours to merge: it has no `Related to` and no `Scope:`, so neither `sdlc merge` nor `sdlc review handoff` applies to it, and the owner merges it.
 
 1. Run `sdlc gate run --task <issue>` after your last commit. The record names the commit, so a later commit needs a new run.
-2. Have the whole branch reviewed by `sdlc-final-reviewer`, a reviewer that wrote none of the code. It ends its report with `Verdict: ready` or `Verdict: changes`. Only for `Verdict: ready` record `sdlc evidence add <issue> --kind review --pr <number> --ref <link>`, where the link shows the verdict (a PR comment or a short summary). For `Verdict: changes` record nothing: fix every finding with new commits, run the gate again and have the branch reviewed again.
-3. When the PR touches a security path, have `sdlc-security-reviewer` review it too and record its `ready` the same way: `sdlc evidence add <issue> --kind security --pr <number> --ref <link>`. The evidence belongs to the head commit it was recorded for; a push makes it stale.
+2. Have the whole branch reviewed by `sdlc-final-reviewer`, a reviewer that wrote none of the code. It ends its report with `Verdict: ready` or `Verdict: changes`. Only for `Verdict: ready` record `sdlc evidence add <issue> --kind review --pr <number> --ref <link>`, where the link shows the verdict (a PR comment or a short summary), and push nothing between the review and this record: the evidence binds to the PR's head when `sdlc evidence add` runs. For `Verdict: changes` record nothing: fix every finding with new commits, run the gate again and have the branch reviewed again.
+3. When the PR touches a security path, have `sdlc-security-reviewer` review it too. Record `sdlc evidence add <issue> --kind security --pr <number> --ref <link>` only when its report leaves no critical or important finding open; with any such finding, fix it, run the gate and have the new head reviewed again. The evidence belongs to the head commit it was recorded for; a push makes it stale.
 
    Security paths:
    - `src/auth/**`
 
-4. Run `sdlc merge <issue> --pr <number>`. It checks, at the PR's head commit, the gate run, the review (and the security review where one is needed), that every file of the PR is inside the plan's `touch` list, that no file is on a risk path and that no unsafe gap was recorded since the plan was approved. It lists every failure and writes nothing when one fails: fix the cause and run it again. When every gate passes it turns on GitHub auto-merge for exactly that commit, and GitHub merges once the required checks pass.
+4. Run `sdlc merge <issue> --pr <number>` (first `sdlc sync` when a `Queued for sync` message was shown). It checks, at the PR's head commit, the gate run, the review (and the security review where one is needed), that every file of the PR is inside the plan's `touch` list, that no file is on a risk path and that no unsafe gap was recorded since the plan was approved. It lists every failure and writes nothing when one fails: fix the cause and run it again, except a reason that makes it the owner's merge (below), which is not yours to fix. When every gate passes it turns on GitHub auto-merge for exactly that commit, and GitHub merges once the required checks pass.
 5. When GitHub has merged, run `sdlc reconcile --issue <issue>`.
 
 Push nothing after `sdlc merge`: the gates were checked at one commit, and a PR that merges at another is recorded as a gap (`merge-head-changed`) for the owner. To change the PR, first run `gh pr merge --disable-auto <number>`, push, then repeat steps 1 to 4.
 
-The owner's merge, not yours: a release PR, and a PR for which `sdlc merge` says so and writes nothing. That is a PR that touches a risk path, or a task with an unsafe gap since the plan was approved (an unblocked gap of `no-verify`, `force-push`, `rm-rf`, `admin-merge`, `api-merge`, `agent-merge`, `plan-not-approved`, `ai-cli`, `mode-change`, `hook-spoof`, `kit-removal` or `worktree-prune`). Hand it over with `sdlc review handoff <issue> --pr <number>` and wait for the owner's merge, then run `sdlc reconcile --issue <issue>`.
+The owner's merge, not yours: a task PR for which `sdlc merge` says so and writes nothing. That is a PR that touches a risk path, or a task with an unsafe gap since the plan was approved (an unblocked gap of `no-verify`, `force-push`, `rm-rf`, `admin-merge`, `api-merge`, `agent-merge`, `plan-not-approved`, `ai-cli`, `mode-change`, `hook-spoof`, `kit-removal` or `worktree-prune`). Hand it over with `sdlc review handoff <issue> --pr <number>` and wait for the owner's merge, then run `sdlc reconcile --issue <issue>`.
 
 Risk paths:
 

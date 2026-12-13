@@ -26,8 +26,8 @@ Push the branch `task/<issue>-<slug>` and open the PR against `{{defaultBranch}}
 ## 4. Review
 
 1. Dispatch `sdlc-final-reviewer` on the whole branch. It must be a reviewer that wrote none of the code, and it ends its report with `Verdict: ready` or `Verdict: changes`.
-2. For `Verdict: ready` record it: `sdlc evidence add <issue> --kind review --pr <number> --ref <link>`, where the link shows the verdict (a PR comment or a short summary). For `Verdict: changes` record nothing: fix every finding with new commits, run the gate again and dispatch the reviewer again.
-3. When the PR touches a security path, dispatch `sdlc-security-reviewer` too and record its `ready` the same way: `sdlc evidence add <issue> --kind security --pr <number> --ref <link>`.
+2. For `Verdict: ready` record it: `sdlc evidence add <issue> --kind review --pr <number> --ref <link>`, where the link shows the verdict (a PR comment or a short summary). Push nothing between the review and this record: the evidence binds to the PR's head when `sdlc evidence add` runs. For `Verdict: changes` record nothing: fix every finding with new commits, run the gate again and dispatch the reviewer again.
+3. When the PR touches a security path, dispatch `sdlc-security-reviewer` too. Record `sdlc evidence add <issue> --kind security --pr <number> --ref <link>` only when its report leaves no critical or important finding open; with any such finding, fix it, run the gate and have the new head reviewed again.
 {{#if merge.securityPaths}}
 
    Security paths:
@@ -43,12 +43,12 @@ Evidence belongs to the head commit it was recorded for: a push after it makes i
 
 ## 5. Merge
 
-Run `sdlc merge <issue> --pr <number>`, never `gh pr merge`. Act on what it says:
+Run `sdlc merge <issue> --pr <number>` (first `sdlc sync` when a `Queued for sync` message was shown), never `gh pr merge`. Act on what it says:
 
 - Auto-merge is on: GitHub merges once the required checks pass. Push nothing now. To change the PR, first run `gh pr merge --disable-auto <number>`, push, then repeat sections 2 and 4 and run `sdlc merge` again. Wait for the merge, then run `sdlc reconcile --issue <issue>`.
 - Merged: run `sdlc reconcile --issue <issue>`.
 - The owner's merge (it names a risk path or an unsafe gap since the plan was approved, and writes nothing): run `sdlc review handoff <issue> --pr <number>`, then stop and wait for the owner. Never merge it another way.
-- Refused (it lists what is missing and writes nothing): fix every item it names and run it again, or block (section 6) when you cannot.
+- Refused (it lists what is missing and writes nothing): fix every item it names and run it again, or block (section 6) when you cannot. A refusal can also list owner reasons (a risk path, an unsafe gap since the plan was approved): those are not yours to fix. Fix the rest and run it again; it then ends in the owner outcome above, and you run `sdlc review handoff <issue> --pr <number>`.
 {{#if merge.riskPaths}}
 
 Risk paths, the owner's merge:

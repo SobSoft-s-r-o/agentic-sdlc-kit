@@ -1148,11 +1148,98 @@ describe('agent merges', () => {
     }
   });
 
-  it('the block hands release PRs, risk paths and an unsafe gap to the owner, and pushes nothing after sdlc merge', () => {
+  it('the block hands risk paths and an unsafe gap to the owner, and pushes nothing after sdlc merge', () => {
     const text = blockText(full(AGENT));
-    expect(text).toContain('A release PR');
     expect(text).toContain('an unsafe gap since the plan was approved');
     expect(text).toMatch(/Push nothing after `sdlc merge`/);
+  });
+
+  describe('release PRs, security evidence and syncing', () => {
+    const line = (text: string, part: string): string => text.split('\n').find(l => l.includes(part)) ?? '';
+    const texts = (): Array<[string, string]> => [
+      ['block', blockText(full(AGENT))],
+      ['sdlc-delivery', delivery(full(AGENT))],
+      ['sdlc-execution', execution(full(FLOW + AGENT))!],
+    ];
+
+    it('a release PR is the owner\'s and neither sdlc merge nor sdlc review handoff applies to it', () => {
+      for (const [name, text] of texts()) {
+        const release = line(text, 'A release PR');
+        expect(release, name).not.toBe('');
+        expect(release, name).toMatch(/owner/);
+        if (name !== 'sdlc-execution') {
+          expect(release, name).toContain('neither `sdlc merge` nor `sdlc review handoff` applies to it');
+          expect(release, name).toContain('the owner merges it');
+        }
+      }
+    });
+
+    it('the handoff sentence is for risk paths and an unsafe gap only, not for a release PR', () => {
+      for (const name of ['block', 'sdlc-delivery'] as const) {
+        const text = texts().find(([n]) => n === name)![1];
+        const owner = line(text, '`sdlc merge` says so and writes nothing');
+        expect(owner, name).toContain('sdlc review handoff <issue> --pr <number>');
+        expect(owner, name).toContain('a risk path');
+        expect(owner, name).toContain('an unsafe gap since the plan was approved');
+        expect(owner, name).not.toMatch(/release/i);
+      }
+      // The block's bullet that tells the handoff is not the one that names the release PR.
+      const block = blockText(full(AGENT));
+      expect(line(block, 'A release PR')).not.toContain('sdlc review handoff <issue>');
+    });
+
+    it('security evidence is recorded only when the security reviewer leaves no critical or important finding open', () => {
+      for (const [name, text] of texts()) {
+        expect(text, name).toContain('only when');
+        expect(text, name).toContain('leaves no critical or important finding open');
+        expect(text, name).toContain('with any such finding, fix it, run the gate and have the new head reviewed again');
+        // Only the final reviewer has a verdict line; the security reviewer's `ready` does not exist.
+        expect(text, name).not.toContain('its `ready`');
+        expect(text, name).not.toMatch(/security[^\n]*Verdict/);
+      }
+    });
+
+    it('sdlc-delivery names the policy in its description and its intro', () => {
+      const header = (cfg: Config): { description: string; intro: string } => {
+        const { data, body } = parseFrontMatter(delivery(cfg));
+        return { description: String(data.description), intro: body.split('\n').find(l => l.startsWith('The path of a task to Done')) ?? '' };
+      };
+      const agent = header(full(AGENT));
+      expect(agent.description).toContain('review, merge behind the recorded gates, deploy on explicit confirmation');
+      expect(agent.description).not.toContain('by the owner');
+      expect(agent.intro).toContain('merge (yours behind the recorded gates, the owner\'s for a release PR or a risk path)');
+      expect(agent.intro).not.toContain('merge (owner)');
+      for (const extra of ['', 'merge_policy: agent_on_request\n']) {
+        const other = header(full(extra));
+        expect(other.description).toContain('review, merge by the owner, deploy on explicit confirmation');
+        expect(other.intro).toContain('review, merge (owner) and, for a type that ends on a deployment');
+      }
+    });
+
+    it('sdlc-delivery step 4 leaves the owner\'s reasons out of "fix the cause"', () => {
+      const text = delivery(full(AGENT));
+      expect(line(text, '4. Run `sdlc merge <issue> --pr <number>`')).toContain(
+        'fix the cause and run it again, except a reason that makes it the owner\'s merge (below), which is not yours to fix',
+      );
+    });
+
+    it('sdlc-execution says a refusal can list owner reasons, and to push nothing between the review and its evidence', () => {
+      const text = execution(full(FLOW + AGENT))!;
+      const refused = line(text, '- Refused');
+      expect(refused).toContain('A refusal can also list owner reasons (a risk path, an unsafe gap since the plan was approved): those are not yours to fix.');
+      expect(refused).toContain('Fix the rest and run it again; it then ends in the owner outcome above, and you run `sdlc review handoff <issue> --pr <number>`.');
+      expect(text).toContain('Push nothing between the review and this record: the evidence binds to the PR\'s head when `sdlc evidence add` runs');
+    });
+
+    it('tells the agent to run sdlc sync before sdlc merge after a Queued for sync message', () => {
+      for (const [name, text] of texts()) {
+        expect(text, name).toContain('`sdlc sync`');
+        expect(text, name).toContain('`Queued for sync`');
+      }
+      expect(line(blockText(full(AGENT)), 'Merge a task PR with')).toContain('Run `sdlc sync` first when a `Queued for sync` message was shown.');
+      // Not in the text of the other policies.
+      for (const extra of ['', 'merge_policy: agent_on_request\n']) expect(blockText(full(extra))).not.toContain('Run `sdlc sync` first');
+    });
   });
 
   it('without merge paths the block lists none and shows no empty list', () => {
