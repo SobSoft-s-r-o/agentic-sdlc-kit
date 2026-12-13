@@ -389,9 +389,15 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
     }
 
     case 'pr_merged': {
+      const autoMerged = state.prs.some(pr => pr.number === event.pr && pr.autoMergeHead !== undefined);
       upsertPr(next, event.pr, { scope: event.scope, mergeSha: event.mergeSha });
       next.targets = union(next.targets, event.targets ?? []);
       if (event.scope === 'final') next.finalMergedAt = now;
+      // A partial PR that `sdlc merge` turned auto-merge on for is merged: the task stays in progress and no longer
+      // waits on GitHub, the agent carries on. While awaiting deployment it waits on the deployment, not on this PR.
+      if (event.scope === 'partial' && autoMerged && state.status !== 'awaiting_deployment' && next.waitingOn === 'external') {
+        next.waitingOn = 'agent';
+      }
       // While awaiting deployment a merge is only recorded: it must not reset pending targets.
       if (event.scope === 'partial' || state.status === 'awaiting_deployment') break;
 

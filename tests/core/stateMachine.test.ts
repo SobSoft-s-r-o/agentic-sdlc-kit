@@ -510,6 +510,88 @@ describe('pr_merged', () => {
     expect(next.waitingOn).toBe('owner');
   });
 
+  describe('a PR that sdlc merge turned auto-merge on for', () => {
+    const feature = typeDef('feature');
+    const head = 'a'.repeat(40);
+    const merge = (pr: number, scope: 'partial' | 'final'): TaskEvent => ({ kind: 'pr_merged', pr, scope, mergeSha: 'sha-1' });
+    /** A feature task with `scope` PR 11 handed over, auto-merge on: it waits on GitHub. */
+    const autoMerging = (scope: 'partial' | 'final'): TaskState =>
+      drive(
+        feature,
+        fresh('feature'),
+        [{ kind: 'review_handoff', pr: 11, scope, targets: ['web'] }, 1],
+        [{ kind: 'auto_merge_enabled', pr: 11, head }, 2],
+      );
+
+    it('on a partial merge, goes back to waiting on the agent and stays in review', () => {
+      const state = autoMerging('partial');
+      expect(state.waitingOn).toBe('external');
+      const next = applyEvent(state, merge(11, 'partial'), feature, ts(3));
+      expect(next.waitingOn).toBe('agent');
+      expect(next.status).toBe('in_review');
+      expect(next.phase).toBe('review');
+      expect(next.pendingTargets).toEqual([]);
+      expect(next.prs).toEqual([
+        { number: 11, scope: 'partial', autoMergeHead: head, autoMergeAt: ts(2), mergeSha: 'sha-1' },
+      ]);
+    });
+
+    it('on a final merge, still awaits deployment of every declared target, waiting on GitHub', () => {
+      const next = applyEvent(autoMerging('final'), merge(11, 'final'), feature, ts(3));
+      expect(next.phase).toBe('delivery');
+      expect(next.status).toBe('awaiting_deployment');
+      expect(next.waitingOn).toBe('external');
+      expect(next.pendingTargets).toEqual(['web']);
+      expect(next.finalMergedAt).toBe(ts(3));
+    });
+
+    it('on a final merge of a merge type, is still done and completed', () => {
+      const tooling = typeDef('tooling');
+      const state = drive(
+        tooling,
+        fresh('tooling'),
+        [{ kind: 'review_handoff', pr: 4, scope: 'final', targets: [] }, 1],
+        [{ kind: 'auto_merge_enabled', pr: 4, head }, 2],
+      );
+      const next = applyEvent(state, merge(4, 'final'), tooling, ts(3));
+      expect(next.status).toBe('done');
+      expect(next.outcome).toBe('completed');
+      expect(next.waitingOn).toBe('none');
+    });
+
+    it('leaves a task that awaits deployment waiting on GitHub when a partial PR merges after the final one', () => {
+      const state = drive(
+        feature,
+        fresh('feature'),
+        [{ kind: 'review_handoff', pr: 11, scope: 'partial', targets: ['web'] }, 1],
+        [{ kind: 'auto_merge_enabled', pr: 11, head }, 2],
+        [{ kind: 'review_handoff', pr: 12, scope: 'final', targets: ['web'] }, 3],
+        [{ kind: 'pr_merged', pr: 12, scope: 'final', mergeSha: 'sha-f' }, 4],
+      );
+      expect(state.status).toBe('awaiting_deployment');
+      const next = applyEvent(state, merge(11, 'partial'), feature, ts(5));
+      expect(next.status).toBe('awaiting_deployment');
+      expect(next.waitingOn).toBe('external');
+      expect(next.pendingTargets).toEqual(['web']);
+    });
+
+    it('does not touch waitingOn for a PR that has no auto-merge head, even while it waits on external', () => {
+      const state = drive(
+        feature,
+        fresh('feature'),
+        [{ kind: 'review_handoff', pr: 11, scope: 'partial', targets: ['web'] }, 1],
+        [{ kind: 'checkpoint', waitingOn: 'external' }, 2],
+      );
+      expect(state.waitingOn).toBe('external');
+      expect(applyEvent(state, merge(11, 'partial'), feature, ts(3)).waitingOn).toBe('external');
+    });
+
+    it('does not touch a waitingOn that is not external', () => {
+      const state = drive(feature, autoMerging('partial'), [{ kind: 'checkpoint', waitingOn: 'owner' }, 3]);
+      expect(applyEvent(state, merge(11, 'partial'), feature, ts(4)).waitingOn).toBe('owner');
+    });
+  });
+
   it('on a final merge of a deploy type, awaits deployment of every declared target', () => {
     const feature = typeDef('feature');
     const next = applyEvent(
