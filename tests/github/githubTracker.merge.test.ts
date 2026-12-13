@@ -305,6 +305,59 @@ describe('GitHubTracker.enableAutoMerge', () => {
     await expect(tracker.enableAutoMerge(12, { expectedHeadOid: HEAD, mergeMethod: 'merge' })).rejects.toThrow(/Required status check/);
   });
 
+  it('merges now when gh itself fails with the clean status text, as it does for a GraphQL error: a non-zero exit and the message on stderr', async () => {
+    const { run, tracker } = trackerFor([
+      idStep,
+      failing(GRAPHQL, 'gh: Pull request Pull request is in clean status'),
+      graphqlOk({ mergePullRequest: { pullRequest: { id: 'PR_node12', merged: true } } }),
+    ]);
+
+    const outcome = await tracker.enableAutoMerge(12, { expectedHeadOid: HEAD, mergeMethod: 'squash' });
+
+    expect(outcome).toBe('merged');
+    expect(run.calls).toEqual([PR_ID, GRAPHQL, GRAPHQL]);
+    expect(sent(run, 1).query).toContain('enablePullRequestAutoMerge');
+    expect(sent(run, 2).query).toContain('mergePullRequest');
+    expect(sent(run, 2).variables.input).toEqual({ pullRequestId: 'PR_node12', expectedHeadOid: HEAD, mergeMethod: 'SQUASH' });
+  });
+
+  it.each([
+    ['an empty head', ''],
+    ['an undefined head', undefined],
+    ['a null head', null],
+    ['a head of another length', 'c'.repeat(39)],
+    ['a head that is not hexadecimal', 'g'.repeat(40)],
+    ['a head with text around it', ` ${HEAD}`],
+  ])('refuses %s before it makes any gh call, as a mutation without the head guard would merge whatever the PR is at', async (_name, head) => {
+    const { run, tracker } = trackerFor([]);
+
+    await expect(
+      tracker.enableAutoMerge(12, { expectedHeadOid: head as unknown as string, mergeMethod: 'squash' }),
+    ).rejects.toThrow(/expectedHeadOid/);
+    expect(run.calls).toEqual([]);
+  });
+
+  it('accepts a head in upper case, as GitHub does', async () => {
+    const { tracker } = trackerFor([idStep, graphqlOk({ enablePullRequestAutoMerge: {} })]);
+
+    expect(await tracker.enableAutoMerge(12, { expectedHeadOid: 'C'.repeat(40), mergeMethod: 'squash' })).toBe('enabled');
+  });
+
+  it.each([
+    ['an unknown method', 'fast-forward'],
+    ['an undefined method', undefined],
+    ['an empty method', ''],
+    ['GitHub\'s own spelling', 'SQUASH'],
+    ['a property of Object', 'toString'],
+  ])('refuses %s before it makes any gh call, as GitHub would fall back to its default method', async (_name, method) => {
+    const { run, tracker } = trackerFor([]);
+
+    await expect(
+      tracker.enableAutoMerge(12, { expectedHeadOid: HEAD, mergeMethod: method as unknown as 'squash' }),
+    ).rejects.toThrow(/mergeMethod/);
+    expect(run.calls).toEqual([]);
+  });
+
   it('rejects when GitHub does not return the node id of the PR, and sends no mutation', async () => {
     const { run, tracker } = trackerFor([ok(PR_ID, JSON.stringify({}))]);
 

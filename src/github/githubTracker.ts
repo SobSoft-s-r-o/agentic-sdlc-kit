@@ -45,6 +45,8 @@ const HTTP_404 = /\bHTTP 404\b/;
 const PR_NOT_FOUND = /could not resolve to a pullrequest|no pull requests? found/i;
 /** What GitHub answers to `enablePullRequestAutoMerge` for a PR that can merge now: there is nothing to wait for. */
 const CLEAN_STATUS = /clean status/i;
+/** A full commit sha: the only form GitHub's `expectedHeadOid` guards on. */
+const FULL_SHA = /^[0-9a-f]{40}$/i;
 /** GitHub's name of each merge method in the `mergeMethod` argument of its merge mutations. */
 const MERGE_METHODS: Record<MergeMethod, 'MERGE' | 'SQUASH' | 'REBASE'> = { merge: 'MERGE', squash: 'SQUASH', rebase: 'REBASE' };
 const ENABLE_AUTO_MERGE_MUTATION = `mutation($input: EnablePullRequestAutoMergeInput!) {
@@ -867,13 +869,24 @@ export class GitHubTracker implements Tracker {
   /**
    * Turns auto-merge on for the PR, for the head that was checked: GitHub then merges only while the head is still
    * `expectedHeadOid`, and only once the branch protection's required checks pass. A PR that can merge right now is
-   * refused with "clean status", as there is nothing to wait for; it is then merged with `mergePullRequest`, again
-   * for `expectedHeadOid`. Every other refusal rejects. Neither mutation can bypass the branch protection.
+   * refused with "clean status", as there is nothing to wait for; only after that report is it merged with
+   * `mergePullRequest`, again for `expectedHeadOid`. Every other refusal rejects. Both mutations go out with the
+   * token's own rights, which GitHub still applies; nothing here asks for an admin merge or a bypass.
+   * `expectedHeadOid` must be a full 40-digit commit sha and `mergeMethod` one of `MergeMethod`: the mutations
+   * would otherwise go without their head guard, or with GitHub's default method, so anything else rejects before
+   * any `gh` call.
    */
   async enableAutoMerge(
     pr: number,
     input: { expectedHeadOid: string; mergeMethod: MergeMethod },
   ): Promise<'enabled' | 'merged'> {
+    // JSON drops an undefined variable, so a head or method that is not what it should be must not reach the mutation.
+    if (typeof input.expectedHeadOid !== 'string' || !FULL_SHA.test(input.expectedHeadOid)) {
+      throw new Error(`enableAutoMerge needs the full 40-digit expectedHeadOid of PR #${pr}, got ${JSON.stringify(input.expectedHeadOid)}`);
+    }
+    if (typeof input.mergeMethod !== 'string' || !Object.hasOwn(MERGE_METHODS, input.mergeMethod)) {
+      throw new Error(`enableAutoMerge needs a mergeMethod of merge, squash or rebase for PR #${pr}, got ${JSON.stringify(input.mergeMethod)}`);
+    }
     const row = await ghJson<{ id?: unknown } | undefined>(this.run, [
       'pr', 'view', String(pr), '--repo', this.repo, '--json', 'id',
     ]);

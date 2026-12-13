@@ -275,15 +275,18 @@ export interface Tracker {
    */
   listPrFiles(pr: number): Promise<string[]>;
   /**
-   * What the repository and its default branch allow (auto-merge, merge methods, protection, required checks). A part
-   * that cannot be read is `undefined` and named in `unreadable`; a failed call does not reject.
+   * What the repository allows and what the protection of its default branch requires (auto-merge, merge methods,
+   * protection, required checks), read for the default branch only. A part that cannot be read is `undefined` and named
+   * in `unreadable`; a failed call does not reject.
    */
   getMergeSettings(): Promise<MergeSettings>;
   /**
    * Turns auto-merge on for `pr` with GitHub's `enablePullRequestAutoMerge`, which merges only while the PR's head is
-   * still `expectedHeadOid` and only once the required checks pass; answers `'enabled'`. When GitHub refuses because the
-   * PR can merge now (clean status), merges it with `mergePullRequest`, for the same head, and answers `'merged'`. Any
-   * other refusal, a moved head included, rejects. Never an admin merge, never a bypass of the branch protection.
+   * still `expectedHeadOid` and only once the required checks pass; answers `'enabled'`. Only when GitHub reports that
+   * the PR can merge now (clean status) does it merge it with `mergePullRequest`, for the same head, and answer
+   * `'merged'`. Any other refusal, a moved head included, rejects. `expectedHeadOid` must be a full 40-digit sha and
+   * `mergeMethod` a `MergeMethod`, or it rejects before any call. It asks for no admin merge and no bypass; GitHub
+   * still applies the token's own rights.
    */
   enableAutoMerge(pr: number, input: { expectedHeadOid: string; mergeMethod: MergeMethod }): Promise<'enabled' | 'merged'>;
   /** Successful deployments to `environment`, newest first, at most `limit`. */
