@@ -8,11 +8,15 @@ Goal: step 3 of #37. `merge_policy: agent_when_green` with `sdlc merge`, which c
 
 ## Files
 - Spec: docs/superpowers/specs/2026-12-13-agent-merge-gates-design.md
+- Plan: docs/superpowers/plans/2026-12-13-agent-merge-gates.md (12 tasks)
 
 ## Done
 - Recon of the current code.
 - Spec written, with the builder check answered in it.
 
+- Design approved by the owner on 2026-12-13.
+- Plan written.
+
 ## Next
-- Owner approves the design.
-- Then writing-plans.
+- Owner approves the plan.
+- Then subagent-driven-development.
