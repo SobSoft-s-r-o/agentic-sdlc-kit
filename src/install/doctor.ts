@@ -5,6 +5,7 @@ import { readHooks, checkManifest, checkManagedFiles, checkGitVersion, checkHook
 import { checkKitRef, checkBoard, checkLabels, checkWorkflow, checkActionsSecret } from './doctor/github.js';
 import { launcherState, checkHooksOf, checkHookSwitches, checkRoundTrip } from './doctor/hooks.js';
 import { worktreeLister, checkOutbox, checkWorktreeOrphans } from './doctor/local.js';
+import { checkAgentMerge } from './doctor/merge.js';
 import { ghBlocker, runPreflight } from './doctor/preflight.js';
 import { checkSecretGuard, checkPushProtection, checkTrackedFiles, checkApprovalTrust } from './doctor/secrets.js';
 import { checkMcpToken, checkMcpHarness, checkSuperpowers, checkGraphify } from './doctor/stack.js';
@@ -25,11 +26,13 @@ export { hookEnvironment } from './doctor/files.js';
 /**
  * The preflight and every check of an installed repository, in this order: config, manifest and
  * managed files, the git version, git hooks and the legacy hooks they chain, `sdlc` on the PATH,
- * `kit_ref`, board, labels, the Actions workflow and secret (only with `stack.actions`), the MCP
- * token and the MCP servers of each harness, Superpowers and graphify, the hooks of each harness
- * and their round trip, the secret guard, push protection, tracked secret files, approval trust,
- * what waits for `sdlc sync` and the orphan worktrees. Only reads: the board is planned as a dry
- * run, the round trip runs the hook without a trace, and nothing is written to GitHub or to disk.
+ * `kit_ref`, board, labels, what agent merges need (only with `merge_policy: agent_when_green`: the
+ * protection, a required status check and "Allow auto-merge" of the default branch, and a `quality`
+ * block), the Actions workflow and secret (only with `stack.actions`), the MCP token and the MCP
+ * servers of each harness, Superpowers and graphify, the hooks of each harness and their round
+ * trip, the secret guard, push protection, tracked secret files, approval trust, what waits for
+ * `sdlc sync` and the orphan worktrees. Only reads: the board is planned as a dry run, the round
+ * trip runs the hook without a trace, and nothing is written to GitHub or to disk.
  * The checks that call `gh` say `not checked` when `gh` is not installed or not logged in.
  */
 export async function runDoctor(env: DoctorEnv, cfg: Config): Promise<Check[]> {
@@ -66,6 +69,10 @@ export async function runDoctor(env: DoctorEnv, cfg: Config): Promise<Check[]> {
 
   await add(viaGh('board.fields', () => checkBoard(env, cfg)));
   await add(viaGh('labels', () => checkLabels(env, cfg)));
+  if (cfg.mergePolicy === 'agent_when_green') {
+    // The three GitHub settings are not checked while gh cannot be used; the quality block is read from the config.
+    for (const check of await checkAgentMerge(env, cfg, blocker)) await add(Promise.resolve(check));
+  }
   if (cfg.stack.actions) {
     await add(isolated('actions.workflow', () => checkWorkflow(env)));
     await add(viaGh('actions.secret', () => checkActionsSecret(env, cfg)));

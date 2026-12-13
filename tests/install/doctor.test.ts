@@ -18,6 +18,7 @@ import { renderAll } from '../../src/render/plan.js';
 import { scanFileName } from '../../src/secrets/scan.js';
 import { fakeGh, labelListStep, type FakeGh, type FakeGhStep } from '../support/fakeGh.js';
 import { memoryFs, type MemoryFs } from '../support/memoryFs.js';
+import { mergeSettingsSteps, repoAnswer, type MergeSettingsAnswers } from '../support/mergeSettingsGh.js';
 import { githubToken } from '../support/secrets.js';
 import { NoStateCommentError, type TrackedTask, type Tracker } from '../../src/tracker/types.js';
 
@@ -1210,6 +1211,70 @@ describe('runDoctor', () => {
       }
       expect(byId(checks, 'git.hooksPath').status).toBe('ok');
       expect(h.gh.calls).toEqual([['auth', 'status']]);
+    });
+  });
+
+  describe('merge.* (merge_policy agent_when_green)', () => {
+    const MERGE_IDS = ['merge.protection', 'merge.requiredChecks', 'merge.autoMerge', 'merge.quality'];
+    const GREEN = configWith('stack: { actions: true }\nquality_gate: [npm test]\nmerge_policy: agent_when_green\n');
+    const QUALITY = 'quality:\n  skip: ["docs/**"]\n';
+    const afterLabels = (ids: string[]): string[] => ids.flatMap(id => (id === 'labels' ? [id, ...MERGE_IDS] : [id]));
+
+    /** `ghScript` with the four settings reads after the label list, where `merge.*` runs. */
+    function greenScript(cfg: Config, answers: MergeSettingsAnswers = {}): FakeGhStep[] {
+      const script = ghScript(cfg);
+      script.splice(script.findIndex(step => step.match.includes('--paginate')) + 1, 0, ...mergeSettingsSteps(answers));
+      return script;
+    }
+    const greenHarness = (text: string, gh: (cfg: Config) => FakeGhStep[]): Harness => {
+      const cfg = cfgOf(text);
+      return harness({ cfg, fs: installedFs(cfg, { 'graphify-out/graph.json': '{}' }), gh: gh(cfg), configText: text });
+    };
+
+    it('runs after labels and before the Actions checks, reads only, and warns only about the missing quality block', async () => {
+      const h = greenHarness(GREEN, cfg => greenScript(cfg));
+      const checks = await runDoctor(h.env, h.cfg);
+
+      expect(checks.map(c => c.id)).toEqual([...PREFLIGHT_IDS, ...afterLabels(INSTALL_IDS)]);
+      expect(notOk(checks)).toEqual([['merge.quality', 'warn']]);
+      expect(mutations(h.gh)).toEqual([]);
+      expect(h.gh.calls.map(call => call[0])).toEqual(['auth', 'repo', 'api', 'api', 'api', 'api', 'api', 'api', 'secret', 'api']);
+    });
+
+    it('is fully ok with a quality block', async () => {
+      const h = greenHarness(`${GREEN}${QUALITY}`, cfg => greenScript(cfg));
+
+      expect(notOk(await runDoctor(h.env, h.cfg))).toEqual([]);
+    });
+
+    it('fails the setting GitHub lacks and keeps every other check', async () => {
+      const off = { match: ['api', 'repos/acme/shop'], stdout: JSON.stringify(repoAnswer({ allow_auto_merge: false })) };
+      const h = greenHarness(`${GREEN}${QUALITY}`, cfg => greenScript(cfg, { repo: off }));
+      const checks = await runDoctor(h.env, h.cfg);
+
+      expect(checks.map(c => c.id)).toEqual([...PREFLIGHT_IDS, ...afterLabels(INSTALL_IDS)]);
+      expect(notOk(checks)).toEqual([['merge.autoMerge', 'fail']]);
+      expect(byId(checks, 'merge.autoMerge').message).toContain('"Allow auto-merge" is off');
+    });
+
+    it('says "not checked" without a usable gh, reads nothing, and still reports the quality block', async () => {
+      const h = greenHarness(GREEN, () => [{ match: ['auth', 'status'], code: 1, stderr: 'not logged in' }]);
+      const checks = await runDoctor(h.env, h.cfg);
+
+      for (const id of MERGE_IDS.slice(0, 3)) {
+        expect(byId(checks, id).status).toBe('warn');
+        expect(byId(checks, id).message).toMatch(/^not checked: gh/);
+      }
+      expect(byId(checks, 'merge.quality')).toMatchObject({ status: 'warn', message: expect.stringContaining('no quality block') });
+      expect(h.gh.calls).toEqual([['auth', 'status']]);
+    });
+
+    it('is not run, and reads nothing, under merge_policy owner_only', async () => {
+      const h = harness();
+      const checks = await runDoctor(h.env, h.cfg);
+
+      expect(checks.filter(check => check.id.startsWith('merge.'))).toEqual([]);
+      expect(h.gh.calls.some(call => call.some(arg => arg.includes('/branches/') || arg.includes('/rules/')))).toBe(false);
     });
   });
 
