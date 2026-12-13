@@ -1162,16 +1162,27 @@ describe('agent merges', () => {
       ['sdlc-execution', execution(full(FLOW + AGENT))!],
     ];
 
-    it('a release PR is the owner\'s and neither sdlc merge nor sdlc review handoff applies to it', () => {
+    it('a release PR is the owner\'s: sdlc merge leaves it to the owner and sdlc review handoff does not apply to it', () => {
       for (const [name, text] of texts()) {
         const release = line(text, 'A release PR');
         expect(release, name).not.toBe('');
         expect(release, name).toMatch(/owner/);
         if (name !== 'sdlc-execution') {
-          expect(release, name).toContain('neither `sdlc merge` nor `sdlc review handoff` applies to it');
+          expect(release, name).toContain('`sdlc merge` leaves it to the owner');
+          expect(release, name).toContain('`sdlc review handoff` does not apply to it');
           expect(release, name).toContain('the owner merges it');
         }
       }
+    });
+
+    it('says a change to the config, .sdlc/ or the workflows is always the owner\'s merge', () => {
+      for (const name of ['block', 'sdlc-delivery'] as const) {
+        const text = texts().find(([n]) => n === name)![1];
+        const owner = line(text, '`sdlc merge` says so and writes nothing');
+        for (const path of ['`sdlc.config.yaml`', '`.sdlc/`', '`.github/workflows/`']) expect(owner, `${name}: ${path}`).toContain(path);
+      }
+      const execution = texts().find(([n]) => n === 'sdlc-execution')![1];
+      expect(line(execution, "- The owner's merge")).toContain('`.github/workflows/`');
     });
 
     it('the handoff sentence is for risk paths and an unsafe gap only, not for a release PR', () => {
@@ -1207,7 +1218,9 @@ describe('agent merges', () => {
       const agent = header(full(AGENT));
       expect(agent.description).toContain('review, merge behind the recorded gates, deploy on explicit confirmation');
       expect(agent.description).not.toContain('by the owner');
-      expect(agent.intro).toContain('merge (yours behind the recorded gates, the owner\'s for a release PR or a risk path)');
+      expect(agent.intro).toContain(
+        'merge (yours behind the recorded gates, the owner\'s for a release PR, a risk path or an unsafe gap since the plan was approved)',
+      );
       expect(agent.intro).not.toContain('merge (owner)');
       for (const extra of ['', 'merge_policy: agent_on_request\n']) {
         const other = header(full(extra));
@@ -1218,7 +1231,7 @@ describe('agent merges', () => {
 
     it('sdlc-delivery step 4 leaves the owner\'s reasons out of "fix the cause"', () => {
       const text = delivery(full(AGENT));
-      expect(line(text, '4. Run `sdlc merge <issue> --pr <number>`')).toContain(
+      expect(line(text, '4. Run `sdlc sync`, then `sdlc merge <issue> --pr <number>`')).toContain(
         'fix the cause and run it again, except a reason that makes it the owner\'s merge (below), which is not yours to fix',
       );
     });
@@ -1231,14 +1244,14 @@ describe('agent merges', () => {
       expect(text).toContain('Push nothing between the review and this record: the evidence binds to the PR\'s head when `sdlc evidence add` runs');
     });
 
-    it('tells the agent to run sdlc sync before sdlc merge after a Queued for sync message', () => {
+    it('tells the agent to run sdlc sync before every sdlc merge, with no condition', () => {
       for (const [name, text] of texts()) {
-        expect(text, name).toContain('`sdlc sync`');
-        expect(text, name).toContain('`Queued for sync`');
+        expect(text, name).toMatch(/Run `sdlc sync`(, then| before) `sdlc merge/);
+        expect(text, name).not.toContain('first `sdlc sync` when a `Queued for sync` message was shown');
       }
-      expect(line(blockText(full(AGENT)), 'Merge a task PR with')).toContain('Run `sdlc sync` first when a `Queued for sync` message was shown.');
+      expect(line(blockText(full(AGENT)), 'Merge a task PR with')).toContain('Run `sdlc sync` before `sdlc merge`.');
       // Not in the text of the other policies.
-      for (const extra of ['', 'merge_policy: agent_on_request\n']) expect(blockText(full(extra))).not.toContain('Run `sdlc sync` first');
+      for (const extra of ['', 'merge_policy: agent_on_request\n']) expect(blockText(full(extra))).not.toContain('Run `sdlc sync` before `sdlc merge`');
     });
   });
 

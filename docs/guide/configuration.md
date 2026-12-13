@@ -75,7 +75,9 @@ The language agents write issues, PRs and comments in (default `en`). The instru
 
 - `owner_only` (default): only you merge. The agent hands the PR over and waits.
 - `agent_on_request`: the agent may merge after review and a green gate, but only when you explicitly ask in that turn.
-- `agent_when_green`: the agent merges a task PR itself, through `sdlc merge <issue> --pr <n>`, which checks the gates recorded for the PR's head commit and then turns on GitHub auto-merge. A PR that touches a risk path and a task with an unsafe gap stay your merge, and so does a release PR, which `sdlc merge` never handles. It needs a non-empty `quality_gate`, and it takes the optional [`merge`](#merge) block. The whole route is in [Agent merges](control-and-safety.md#agent-merges).
+- `agent_when_green`: the agent merges a task PR itself, through `sdlc merge <issue> --pr <n>`, which checks the gates recorded for the PR's head commit and then turns on GitHub auto-merge. A PR that touches a risk path, a PR that changes `sdlc.config.yaml`, `.sdlc/` or `.github/workflows/`, and a task with an unsafe gap stay your merge, and so does a release PR, which `sdlc merge` always leaves to you. It needs a non-empty `quality_gate`, and it takes the optional [`merge`](#merge) block. The whole route is in [Agent merges](control-and-safety.md#agent-merges).
+
+`sdlc merge` reads `merge_policy` and the `merge` block from `sdlc.config.yaml` on the default branch (through GitHub), never from the checkout it runs in, and refuses a run with `--config`. A change to either takes effect for `sdlc merge` once it is merged; until then the policy on the default branch decides. The harness hooks and the rendered instructions still read the local config.
 
 Use `agent_when_green` where a merge is not itself a deploy. The instructions forbid the agent to deploy, but the merge is GitHub's: a target whose CI deploys on every push to the default branch (for example `deploy.via: actions` with a workflow that runs on `push`) deploys when GitHub merges the PR.
 
@@ -95,7 +97,7 @@ merge:
   security_paths: ["src/auth/**", "src/secrets/**"]
 ```
 
-- `merge.risk_paths` (default empty): globs. A PR that changes one of these files is your merge: `sdlc merge` names the files, writes nothing and leaves it to you. Put the files that decide what runs or what ships here: the workflows that run the required checks (a PR can change them), the kit's own config and `.sdlc/`, the dependency manifests and anything else you want to read before it merges.
+- `merge.risk_paths` (default empty): globs. A PR that changes one of these files is your merge: `sdlc merge` names the files, writes nothing and leaves it to you. Put the files that decide what runs or what ships here: the dependency manifests, scripts that CI calls and anything else you want to read before it merges. `sdlc.config.yaml`, `.sdlc/` (except `.sdlc/agents/custom/`), the harness settings and `.github/workflows/` are always your merge, listed here or not.
 - `merge.security_paths` (default empty): globs. A PR that changes one of these files needs `security` evidence for its head commit, from a security review, before `sdlc merge` turns auto-merge on.
 - Both lists take the globs of [`quality`](#quality), with the same rules, and a pattern that breaks one is a config error. A renamed file counts under its old and its new path.
 - `merge: {}` is the smallest block, with both lists empty. A bare `merge:` with nothing after it is a config error, and so is any other key.

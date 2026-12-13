@@ -418,12 +418,12 @@ describe('release PRs, deploys on merge and the wording of the gates', () => {
   const agentMerges = section(control, 'Agent merges');
   const entries = unreleased();
 
-  it('keeps a release PR out of the cases `sdlc merge` hands to the owner', () => {
+  it('says `sdlc merge` always leaves a release PR to the owner, even one edited to look like a task PR', () => {
     expect(lifecycle).not.toContain('and always for a release PR');
-    expect(lifecycle).toContain('A release PR is a different case: it is never handled by `sdlc merge` or `sdlc review handoff`');
-    expect(agentMerges).toContain('never goes through `sdlc merge` or `sdlc review handoff`');
-    expect(agentMerges).toContain('`review handoff` refuses it too');
-    expect(entries).toContain('so is it by `sdlc review handoff`');
+    expect(lifecycle).toContain('A release PR is a different case: `sdlc merge` always leaves it to you');
+    expect(agentMerges).toContain('A PR whose body starts with `Release: v`');
+    expect(agentMerges).toContain('head branch starts with `release/v`');
+    expect(entries).toContain('is the owner\'s merge even when an agent has added `Related to` and `Scope:` to it');
     expect(entries).toContain('a release PR is never theirs to merge');
     for (const [name, text] of [
       ['configuration', configuration],
@@ -431,8 +431,37 @@ describe('release PRs, deploys on merge and the wording of the gates', () => {
       ['threat-model', threatModel],
     ] as const) {
       expect(text, name).not.toMatch(/release PR, a PR (that touches|on) a risk path/);
-      expect(text, name).toContain('which `sdlc merge` never handles');
+      expect(text, name).not.toContain('which `sdlc merge` never handles');
+      expect(text, name).toMatch(/which `sdlc merge` always leaves to (you|the owner)/);
     }
+  });
+
+  it('says sdlc merge reads the policy and the paths from the default branch, and refuses --config', () => {
+    for (const [name, text] of [
+      ['control-and-safety', agentMerges],
+      ['configuration', section(configuration, '`merge_policy`', '###')],
+      ['cli-reference', cliReference],
+      ['threat-model', threatModel],
+      ['README', readme],
+      ['CHANGELOG', entries],
+    ] as const) {
+      expect(text, name).toContain('on the default branch');
+      expect(text, name).toContain('--config');
+    }
+    expect(agentMerges).toContain('not from the checkout');
+  });
+
+  it('names the files that are always the owner\'s merge', () => {
+    for (const [name, text] of [
+      ['control-and-safety', agentMerges],
+      ['configuration', configuration],
+      ['cli-reference', cliReference],
+      ['threat-model', threatModel],
+      ['CHANGELOG', entries],
+    ] as const) {
+      for (const path of ['sdlc.config.yaml', '.sdlc/', '.github/workflows/']) expect(text, `${name}: ${path}`).toContain(path);
+    }
+    expect(agentMerges).toContain('`.sdlc/agents/custom/`');
   });
 
   it('does not say a merge deploys nothing or reaches nobody, and says where it does deploy', () => {
@@ -485,12 +514,30 @@ describe('release PRs, deploys on merge and the wording of the gates', () => {
     expect(agentMerges).toContain('with a `quality` block, `sdlc review handoff` goes on with a warning');
   });
 
-  it('says gate 6 sees only the gaps that `sdlc sync` wrote to the task', () => {
-    const caveat = 'as far as `sdlc sync` has written the gaps to the task';
-    expect(agentMerges).toContain(caveat);
-    expect(cliReference).toContain(caveat);
-    expect(readme).toContain(caveat);
-    expect(entries).toContain(caveat);
+  it('says gate 6 refuses while gaps are in the local log and keeps the newest unsafe gap past the cap', () => {
+    const old = 'as far as `sdlc sync` has written the gaps to the task';
+    const now = 'it refuses while gaps of the task are only in the local log';
+    for (const [name, text] of [
+      ['control-and-safety', control],
+      ['cli-reference', cliReference],
+      ['README', readme],
+      ['CHANGELOG', entries],
+    ] as const) {
+      expect(text, name).not.toContain(old);
+    }
+    for (const [name, text] of [
+      ['cli-reference', cliReference],
+      ['README', readme],
+      ['CHANGELOG', entries],
+    ] as const) {
+      expect(text, name).toContain(now);
+    }
+    expect(agentMerges).toContain('are only in the local log: run "sdlc sync", then "sdlc merge" again');
+    expect(agentMerges).toContain('`lastUnsafeGapAt`');
+    expect(entries).toContain('`lastUnsafeGapAt`');
+    const limits = section(threatModel, 'Limits added with agent merges', '###');
+    expect(limits).toContain('`lastUnsafeGapAt`');
+    expect(limits).not.toContain('`sdlc merge` does not run the sync, so a gap that is still only in the local log is not seen');
   });
 
   it('says what the gap `merge-head-changed` is written after, and how security evidence is recorded', () => {

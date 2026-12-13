@@ -36,11 +36,11 @@ Evidence belongs to the head commit it was recorded for: a push after it makes i
 
 ## 5. Merge
 
-Run `sdlc merge <issue> --pr <number>` (first `sdlc sync` when a `Queued for sync` message was shown), never `gh pr merge`. Act on what it says:
+Run `sdlc sync`, then `sdlc merge <issue> --pr <number>`, never `gh pr merge`. Act on what it says:
 
 - Auto-merge is on: GitHub merges once the required checks pass. Push nothing now. To change the PR, first run `gh pr merge --disable-auto <number>`, push, then repeat sections 2 and 4 and run `sdlc merge` again. Wait for the merge, then run `sdlc reconcile --issue <issue>`.
 - Merged: run `sdlc reconcile --issue <issue>`.
-- The owner's merge (it names a risk path or an unsafe gap since the plan was approved, and writes nothing): run `sdlc review handoff <issue> --pr <number>`, then stop and wait for the owner. Never merge it another way.
+- The owner's merge (it names a risk path, a change to `sdlc.config.yaml`, `.sdlc/` or `.github/workflows/`, or an unsafe gap since the plan was approved, and writes nothing): run `sdlc review handoff <issue> --pr <number>`, then stop and wait for the owner. Never merge it another way.
 - Refused (it lists what is missing and writes nothing): fix every item it names and run it again, or block (section 6) when you cannot. A refusal can also list owner reasons (a risk path, an unsafe gap since the plan was approved): those are not yours to fix. Fix the rest and run it again; it then ends in the owner outcome above, and you run `sdlc review handoff <issue> --pr <number>`.
 
 Risk paths, the owner's merge:
