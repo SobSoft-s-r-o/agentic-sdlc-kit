@@ -151,6 +151,16 @@ describe('checkMergeGates', () => {
     expect(result.owner).toEqual(['PR #12 touches risk paths: infra/x.tf']);
   });
 
+  it('catches the old path of a rename alone, listed first', () => {
+    const state: TaskState = { ...green(), stages: {} };
+    const result = checkMergeGates(input(state, { files: ['infra/x.tf', 'src/x.tf'], riskPaths: ['infra/**'] }));
+    expect(result.owner).toEqual(['PR #12 touches risk paths: infra/x.tf']);
+  });
+
+  it('matches a head given in upper case against records written in lower case', () => {
+    expect(checkMergeGates(input(green(), { head: H.toUpperCase() }))).toEqual({ missing: [], owner: [] });
+  });
+
   it('lists at most 8 files and counts the rest', () => {
     const files = Array.from({ length: 11 }, (_, i) => `infra/f${i}.tf`);
     const state: TaskState = { ...green(), stages: {} };
@@ -223,6 +233,11 @@ describe('findHeadEvidence', () => {
     expect(findHeadEvidence(state, 'security', H)?.kind).toBe('security');
     expect(findHeadEvidence({ ...base(), evidence: [evidence('review', OTHER)] }, 'review', H)).toBeUndefined();
   });
+
+  it('matches a head given in upper case against a record written in lower case', () => {
+    const record = evidence('review', H);
+    expect(findHeadEvidence({ ...base(), evidence: [record] }, 'review', H.toUpperCase())).toBe(record);
+  });
 });
 
 describe('gapsSincePlan', () => {
@@ -248,13 +263,53 @@ describe('gapsSincePlan', () => {
     expect(gapsSincePlan(state).map(entry => entry.rule)).toEqual(['force-push', 'agent-merge']);
   });
 
+  it('counts a gap at every added unsafe rule, and none of the rules that only warn', () => {
+    const unsafe: GapRule[] = ['ai-cli', 'mode-change', 'hook-spoof', 'kit-removal', 'worktree-prune'];
+    const quiet: GapRule[] = ['gate-not-passed', 'subagent-role', 'subagent-tier', 'protected-path', 'no-task', 'task-done', 'task-not-started', 'merge-head-changed'];
+    const state: TaskState = { ...base(), gaps: [...unsafe, ...quiet].map(rule => gap(rule, ts(30))) };
+    expect(gapsSincePlan(state).map(entry => entry.rule)).toEqual(unsafe);
+  });
+
+  it('does not count a gap recorded at the very moment the plan was approved', () => {
+    const state: TaskState = { ...base(), gaps: [gap('agent-merge', ts(20)), gap('agent-merge', ts(21))] };
+    expect(gapsSincePlan(state).map(entry => entry.at)).toEqual([ts(21)]);
+  });
+
+  it('counts a gap whose timestamp cannot be read, so an unreadable date never clears the owner gate', () => {
+    const state: TaskState = { ...base(), gaps: [gap('force-push', 'garbage'), gap('force-push', ts(5))] };
+    expect(gapsSincePlan(state).map(entry => entry.at)).toEqual(['garbage']);
+  });
+
+  it('counts every unsafe gap when the plan approval timestamp cannot be read', () => {
+    const planning = { ...base().stages.planning!, approval: { source: 'comment' as const, ref: 'r', by: 'owner', at: 'garbage' } };
+    const state: TaskState = {
+      ...base(),
+      stages: { planning },
+      gaps: [gap('force-push', ts(5)), gap('subagent-tier', ts(6)), gap('agent-merge', ts(30))],
+    };
+    expect(gapsSincePlan(state).map(entry => entry.rule)).toEqual(['force-push', 'agent-merge']);
+  });
+
   it('has no gaps for a state without any', () => {
     expect(gapsSincePlan(base())).toEqual([]);
   });
 
   it('names the unsafe rules', () => {
     expect([...UNSAFE_GAP_RULES].sort()).toEqual(
-      ['admin-merge', 'agent-merge', 'api-merge', 'force-push', 'no-verify', 'plan-not-approved', 'rm-rf'].sort(),
+      [
+        'admin-merge',
+        'agent-merge',
+        'ai-cli',
+        'api-merge',
+        'force-push',
+        'hook-spoof',
+        'kit-removal',
+        'mode-change',
+        'no-verify',
+        'plan-not-approved',
+        'rm-rf',
+        'worktree-prune',
+      ].sort(),
     );
   });
 });
@@ -310,6 +365,21 @@ describe('mergeSettingProblems', () => {
       'cannot confirm that "main" is protected (branch (HTTP 403))',
       'cannot confirm a required status check on "main" (branch protection (HTTP 403), rulesets (HTTP 404)), so auto-merge could merge at once',
     ]);
+  });
+
+  it('never shows empty parentheses when a setting was not read and no reason was recorded', () => {
+    expect(
+      mergeSettingProblems({ ...settings, branchProtected: undefined, requiredChecks: undefined, unreadable: [] }, 'main'),
+    ).toEqual([
+      'cannot confirm that "main" is protected (no reason given)',
+      'cannot confirm a required status check on "main" (no reason given), so auto-merge could merge at once',
+    ]);
+  });
+
+  it('falls back to every recorded reason when none of them belongs to the setting', () => {
+    expect(
+      mergeSettingProblems({ ...settings, branchProtected: undefined, unreadable: ['repository (HTTP 403)'] }, 'main'),
+    ).toEqual(['cannot confirm that "main" is protected (repository (HTTP 403))']);
   });
 
   it('does not doubt a required check that was read, whatever else could not be', () => {

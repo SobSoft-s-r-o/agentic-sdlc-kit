@@ -6,7 +6,11 @@ import type { EvidenceRecord, Gap, GapRule, HeadEvidenceKind, MergeMethod, Merge
 
 /**
  * The rules whose gaps stop an agent from merging on its own: a gap of one of them, recorded after the plan was
- * approved, is something the owner must have seen first (the merge goes to the owner instead).
+ * approved, is something the owner must have seen first (the merge goes to the owner instead). They are the rules
+ * that break a hard rule of the kit: a bypassed check, a force push or `rm -rf`, a merge the agent was not to make,
+ * another AI CLI, a changed mode, a spoofed hook, a removed kit, a pruned worktree, or work before the plan was
+ * approved. The rules that only warn (a gate not passed, a subagent role or tier, a protected path, no task, a task
+ * that is done or not started, a PR head that changed) do not stop it: the gates look at those themselves.
  */
 export const UNSAFE_GAP_RULES: ReadonlySet<GapRule> = new Set<GapRule>([
   'no-verify',
@@ -16,21 +20,32 @@ export const UNSAFE_GAP_RULES: ReadonlySet<GapRule> = new Set<GapRule>([
   'api-merge',
   'agent-merge',
   'plan-not-approved',
+  'ai-cli',
+  'mode-change',
+  'hook-spoof',
+  'kit-removal',
+  'worktree-prune',
 ]);
 
 /** A message names at most this many files; the rest are counted. */
 const MAX_LISTED_FILES = 8;
 
+/** Whether `at` is a date that can be ordered against another. */
+const readable = (at: string): boolean => !Number.isNaN(Date.parse(at));
+
 /**
- * The unblocked gaps of the unsafe rules recorded after the plan was approved, oldest first as recorded. A gap that
+ * The unblocked gaps of the unsafe rules recorded after the plan was approved, as recorded (oldest first). A gap that
  * was blocked did not happen, so it does not count. A task with no plan approval (a type without a `planning` phase)
- * counts every such gap on the task.
+ * counts every such gap on the task. A gap is also counted when its time, or the time of the approval, cannot be read:
+ * a date that cannot be ordered must never clear the owner gate. A gap at the very moment of the approval is not after it.
  */
 export function gapsSincePlan(state: TaskState): Gap[] {
   const approvedAt = state.stages.planning?.approval?.at;
   return (state.gaps ?? []).filter(
     gap =>
-      !gap.blocked && UNSAFE_GAP_RULES.has(gap.rule) && (approvedAt === undefined || isAfter(gap.at, approvedAt)),
+      !gap.blocked &&
+      UNSAFE_GAP_RULES.has(gap.rule) &&
+      (approvedAt === undefined || !readable(gap.at) || !readable(approvedAt) || isAfter(gap.at, approvedAt)),
   );
 }
 
@@ -140,10 +155,14 @@ export function checkMergeGates(input: MergeGateInput): MergeGateResult {
   return { missing, owner };
 }
 
-/** The `unreadable` entries that start with one of `prefixes`; all of them when none does, so a reason is never lost. */
+/**
+ * The `unreadable` entries that start with one of `prefixes`; all of them when none does, so a reason is never lost;
+ * `no reason given` when there is none at all, so the message never shows empty parentheses.
+ */
 function reasons(settings: MergeSettings, prefixes: readonly string[]): string {
   const own = settings.unreadable.filter(entry => prefixes.some(prefix => entry.startsWith(prefix)));
-  return (own.length > 0 ? own : settings.unreadable).join(', ');
+  const shown = own.length > 0 ? own : settings.unreadable;
+  return shown.length > 0 ? shown.join(', ') : 'no reason given';
 }
 
 /**
