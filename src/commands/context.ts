@@ -223,7 +223,7 @@ export function parseChoice<T extends string>(value: string, choices: readonly T
 
 export const parsePhase = (value: string): Phase => parseChoice(value, PHASES, 'phase');
 export const parseEvidenceKind = (value: string): EvidenceKind =>
-  parseChoice<EvidenceKind>(value, ['backup', 'dry_run'], 'evidence kind');
+  parseChoice<EvidenceKind>(value, ['backup', 'dry_run', 'review', 'security'], 'evidence kind');
 export const parseWaitingOn = (value: string): WaitingOn =>
   parseChoice<WaitingOn>(value, ['owner', 'agent', 'external', 'none'], 'waiting-on value');
 export const parseCheckpointStatus = (value: string): 'in_progress' | 'blocked' =>

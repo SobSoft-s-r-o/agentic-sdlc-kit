@@ -239,6 +239,7 @@ const BLOCKED_WHILE_AWAITING_DEPLOYMENT: ReadonlySet<TaskEvent['kind']> = new Se
   'stage_approved',
   'evidence_added',
   'review_handoff',
+  'auto_merge_enabled',
   'gate_recorded',
 ]);
 
@@ -349,7 +350,12 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
     }
 
     case 'evidence_added': {
-      next.evidence.push({ kind: event.evidenceKind, ref: event.ref, at: now });
+      next.evidence.push({
+        kind: event.evidenceKind,
+        ref: event.ref,
+        at: now,
+        ...(event.head !== undefined && { head: event.head }),
+      });
       break;
     }
 
@@ -369,6 +375,16 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
       next.phase = 'review';
       next.status = 'in_review';
       next.waitingOn = 'owner';
+      break;
+    }
+
+    case 'auto_merge_enabled': {
+      const pr = next.prs.find(record => record.number === event.pr);
+      if (!pr) throw new TransitionError(`PR #${event.pr} is not handed over on #${state.issue}`);
+      pr.autoMergeHead = event.head;
+      pr.autoMergeAt = now;
+      // Auto-merge is on: the task waits on GitHub's required checks, not on the owner. The status stays.
+      next.waitingOn = 'external';
       break;
     }
 

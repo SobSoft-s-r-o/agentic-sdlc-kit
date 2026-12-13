@@ -7,9 +7,9 @@ import { DEFAULT_MAX_TOUCH } from '../core/ready.js';
 import { buildTypeRegistry, ConfigError } from '../core/taskTypes.js';
 import type {
   EndsOn,
-  EvidenceKind,
   FlowConfig,
   GateLevel,
+  HandoffEvidenceKind,
   Phase,
   QualityConfig,
   ReleaseConfig,
@@ -92,7 +92,7 @@ const CustomTypeSchema = z
     phases: z.array(z.enum(PHASES satisfies Exhaustive<Phase, typeof PHASES>)).min(1),
     ends_on: z.enum(ENDS_ON satisfies Exhaustive<EndsOn, typeof ENDS_ON>),
     requires_before_review: z
-      .array(z.enum(EVIDENCE_KINDS satisfies Exhaustive<EvidenceKind, typeof EVIDENCE_KINDS>))
+      .array(z.enum(EVIDENCE_KINDS satisfies Exhaustive<HandoffEvidenceKind, typeof EVIDENCE_KINDS>))
       .default([]),
     targets_required: z.boolean().default(false),
   })

@@ -30,14 +30,28 @@ export type EndsOn =
   | 'owner_confirmation'
   | 'merge_or_acceptance';
 
-export type EvidenceKind = 'backup' | 'dry_run';
+/** Evidence a type can require before review; `requires_before_review` accepts only these. */
+export type HandoffEvidenceKind = 'backup' | 'dry_run';
+
+/** Evidence bound to the head commit of a PR: it counts only while the PR still has that head. */
+export type HeadEvidenceKind = 'review' | 'security';
+
+export type EvidenceKind = HandoffEvidenceKind | HeadEvidenceKind;
+
+/** One piece of evidence recorded on a task; `head` is the full sha of the commit it was recorded for, when it was bound to one. */
+export interface EvidenceRecord {
+  kind: EvidenceKind;
+  ref: string;
+  at: string;
+  head?: string;
+}
 
 export interface TaskTypeDef {
   id: string;
   label: string;
   phases: Phase[];
   endsOn: EndsOn;
-  requiresBeforeReview: EvidenceKind[];
+  requiresBeforeReview: HandoffEvidenceKind[];
   targetsRequired: boolean;
   /** The type has a commitment point: `flow` is configured and the type has a `planning` phase. Set by `typeRegistry` only. */
   commitment?: boolean;
@@ -128,6 +142,10 @@ export interface PrRecord {
   number: number;
   scope: 'partial' | 'final';
   mergeSha?: string;
+  /** Full sha of the PR head auto-merge was turned on for; absent until `sdlc merge` turns it on, and in state written before it existed. */
+  autoMergeHead?: string;
+  /** When auto-merge was turned on. */
+  autoMergeAt?: string;
 }
 
 /** The checked `sdlc-ready` block of a plan: what the task commits to. `L` never reaches it; such a plan is split first. */
@@ -181,7 +199,9 @@ export type GapRule =
   | 'force-push'
   | 'worktree-prune'
   | 'rm-rf'
-  | 'gate-not-passed';
+  | 'gate-not-passed'
+  | 'agent-merge'
+  | 'merge-head-changed';
 
 /** A rule an agent broke, or was stopped from breaking, as seen by a harness hook. */
 export interface Gap {
@@ -209,7 +229,7 @@ export interface TaskState {
   pendingTargets: string[];
   prs: PrRecord[];
   stages: Partial<Record<Phase, StageRecord>>;
-  evidence: { kind: EvidenceKind; ref: string; at: string }[];
+  evidence: EvidenceRecord[];
   outcome?: 'completed' | 'cancelled';
   cancelReason?: string;
   /** The owner action that ended the task: set by `accepted`, `confirmed_ran`, `cancelled`. */
@@ -241,8 +261,9 @@ export type TaskEvent =
       ready?: ReadyRecord;
     }
   | { kind: 'stage_approved'; phase: Phase; approval: Approval }
-  | { kind: 'evidence_added'; evidenceKind: EvidenceKind; ref: string }
+  | { kind: 'evidence_added'; evidenceKind: EvidenceKind; ref: string; head?: string }
   | { kind: 'review_handoff'; pr: number; scope: 'partial' | 'final'; targets: string[] }
+  | { kind: 'auto_merge_enabled'; pr: number; head: string }
   | {
       kind: 'pr_merged';
       pr: number;

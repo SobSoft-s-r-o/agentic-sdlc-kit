@@ -1,6 +1,6 @@
 import { typeRegistry, type Config, type Harness, type TargetConfig } from '../config/schema.js';
 import type { OwnerAction } from '../core/ownerCommand.js';
-import type { EndsOn, EvidenceKind } from '../core/types.js';
+import type { EndsOn, HandoffEvidenceKind } from '../core/types.js';
 import { builtinRoles } from './agents.js';
 import type { Change } from './changes.js';
 import { parseFrontMatter } from './frontMatter.js';
@@ -128,7 +128,7 @@ function endsOnText(endsOn: EndsOn, defaultBranch: string): string {
   }
 }
 
-const EVIDENCE_WORDS: Record<EvidenceKind, string> = { backup: 'backup', dry_run: 'dry-run' };
+const EVIDENCE_WORDS: Record<HandoffEvidenceKind, string> = { backup: 'backup', dry_run: 'dry-run' };
 
 function deployText(target: TargetConfig): string {
   const { via, command, workflow } = target.deploy;

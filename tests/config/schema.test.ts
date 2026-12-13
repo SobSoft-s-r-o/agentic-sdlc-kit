@@ -367,6 +367,20 @@ describe('parseConfig / loadConfig', () => {
     expect(noLabel).toContain('task_types.custom[0].label');
   });
 
+  it('keeps requires_before_review to backup and dry_run: review and security evidence is bound to a PR head, not a handoff', () => {
+    const custom = (kinds: string): string =>
+      config({
+        taskTypes: `task_types:
+  enabled: []
+  custom:
+    - { id: runbook, label: Runbook, phases: [intake, delivery], ends_on: merge, requires_before_review: [${kinds}] }
+`,
+      });
+    expect(parseConfig(custom('backup, dry_run')).taskTypes.custom[0]?.requiresBeforeReview).toEqual(['backup', 'dry_run']);
+    expect(messageOf(custom('review'))).toContain('task_types.custom[0].requires_before_review');
+    expect(messageOf(custom('security'))).toContain('task_types.custom[0].requires_before_review');
+  });
+
   it('rejects unknown keys and bad enum values', () => {
     expect(messageOf(config({ header: HEADER + 'merge_polcy: owner_only\n' }))).toContain(
       'merge_polcy',

@@ -289,6 +289,101 @@ describe('evidence_added', () => {
       { kind: 'dry_run', ref: 'logs/dry-run.txt', at: ts(2) },
     ]);
   });
+
+  it('stores the head sha the evidence is bound to, and leaves the key out when none is given', () => {
+    const def = typeDef('feature');
+    const head = 'b'.repeat(40);
+    const next = drive(
+      def,
+      fresh('feature'),
+      [{ kind: 'evidence_added', evidenceKind: 'review', ref: 'https://example.test/review', head }, 1],
+      [{ kind: 'evidence_added', evidenceKind: 'security', ref: 'https://example.test/security' }, 2],
+    );
+    expect(next.evidence[0]).toEqual({ kind: 'review', ref: 'https://example.test/review', at: ts(1), head });
+    const unbound = next.evidence[1] as NonNullable<(typeof next.evidence)[number]>;
+    expect(unbound).toEqual({ kind: 'security', ref: 'https://example.test/security', at: ts(2) });
+    expect(Object.keys(unbound)).toEqual(['kind', 'ref', 'at']);
+  });
+
+  it('does not count head-bound kinds as handoff evidence', () => {
+    const prodData = typeDef('production-data');
+    const withReview = applyEvent(
+      fresh('production-data'),
+      { kind: 'evidence_added', evidenceKind: 'review', ref: 'r', head: 'c'.repeat(40) },
+      prodData,
+      ts(1),
+    );
+    expect(() =>
+      applyEvent(withReview, { kind: 'review_handoff', pr: 3, scope: 'final', targets: [] }, prodData, ts(2)),
+    ).toThrow('missing evidence: backup, dry_run');
+  });
+});
+
+describe('auto_merge_enabled', () => {
+  const feature = typeDef('feature');
+  const head = 'a'.repeat(40);
+  const enable: TaskEvent = { kind: 'auto_merge_enabled', pr: 12, head };
+  const handedOver = (): TaskState =>
+    drive(feature, fresh('feature'), [{ kind: 'review_handoff', pr: 12, scope: 'final', targets: ['web'] }, 1]);
+
+  it('records the head auto-merge was turned on for, and the time, on the PR, and waits on GitHub', () => {
+    const next = applyEvent(handedOver(), enable, feature, ts(5));
+    expect(next.prs).toEqual([{ number: 12, scope: 'final', autoMergeHead: head, autoMergeAt: ts(5) }]);
+    expect(next.status).toBe('in_review');
+    expect(next.phase).toBe('review');
+    expect(next.waitingOn).toBe('external');
+    expect(next.updatedAt).toBe(ts(5));
+  });
+
+  it('keeps the other PRs and the PR scope untouched', () => {
+    const state = drive(
+      feature,
+      fresh('feature'),
+      [{ kind: 'review_handoff', pr: 11, scope: 'partial', targets: [] }, 1],
+      [{ kind: 'review_handoff', pr: 12, scope: 'final', targets: ['web'] }, 2],
+    );
+    const next = applyEvent(state, enable, feature, ts(5));
+    expect(next.prs).toEqual([
+      { number: 11, scope: 'partial' },
+      { number: 12, scope: 'final', autoMergeHead: head, autoMergeAt: ts(5) },
+    ]);
+  });
+
+  it('replaces the head and time when auto-merge is turned on again', () => {
+    const first = applyEvent(handedOver(), enable, feature, ts(5));
+    const again = applyEvent(first, { kind: 'auto_merge_enabled', pr: 12, head: 'd'.repeat(40) }, feature, ts(9));
+    expect(again.prs).toEqual([{ number: 12, scope: 'final', autoMergeHead: 'd'.repeat(40), autoMergeAt: ts(9) }]);
+  });
+
+  it('refuses a PR that was never handed over', () => {
+    expect(() => applyEvent(fresh('feature'), enable, feature, ts(5))).toThrow(TransitionError);
+    expect(() => applyEvent(fresh('feature'), enable, feature, ts(5))).toThrow('PR #12 is not handed over on #7');
+    expect(() => applyEvent(handedOver(), { kind: 'auto_merge_enabled', pr: 99, head }, feature, ts(5))).toThrow(
+      'PR #99 is not handed over on #7',
+    );
+  });
+
+  it('is refused while awaiting deployment and on a done task', () => {
+    const awaiting = drive(
+      feature,
+      fresh('feature'),
+      [{ kind: 'review_handoff', pr: 12, scope: 'final', targets: ['web'] }, 1],
+      [{ kind: 'pr_merged', pr: 12, scope: 'final', mergeSha: 'sha-1' }, 2],
+    );
+    expect(awaiting.status).toBe('awaiting_deployment');
+    expect(() => applyEvent(awaiting, enable, feature, ts(5))).toThrow(
+      'cannot apply "auto_merge_enabled" while awaiting deployment',
+    );
+    const done = applyEvent(fresh('feature'), { kind: 'cancelled', reason: 'dropped', approval: approval(ts(1)) }, feature, ts(2));
+    expect(() => applyEvent(done, enable, feature, ts(5))).toThrow('cannot apply "auto_merge_enabled" to a done task');
+  });
+
+  it('does not mutate the input state', () => {
+    const frozen = deepFreeze(handedOver());
+    const snapshot = structuredClone(frozen);
+    expect(applyEvent(frozen, enable, feature, ts(5))).not.toBe(frozen);
+    expect(frozen).toEqual(snapshot);
+  });
 });
 
 describe('review_handoff', () => {
@@ -672,6 +767,7 @@ describe('while awaiting deployment', () => {
     ['stage_approved', { kind: 'stage_approved', phase: 'planning', approval: approval(ts(50)) }],
     ['evidence_added', { kind: 'evidence_added', evidenceKind: 'backup', ref: 'b' }],
     ['review_handoff', { kind: 'review_handoff', pr: 12, scope: 'final', targets: ['web'] }],
+    ['auto_merge_enabled', { kind: 'auto_merge_enabled', pr: 11, head: 'a'.repeat(40) }],
   ];
 
   it.each(blocked)('rejects %s so the task cannot be pulled out of deployment', (_name, event) => {
@@ -1446,6 +1542,7 @@ describe('events on a done task', () => {
     ['stage_approved', { kind: 'stage_approved', phase: 'planning', approval: approval(ts(50)) }],
     ['evidence_added', { kind: 'evidence_added', evidenceKind: 'backup', ref: 'b' }],
     ['review_handoff', { kind: 'review_handoff', pr: 1, scope: 'final', targets: ['web'] }],
+    ['auto_merge_enabled', { kind: 'auto_merge_enabled', pr: 1, head: 'a'.repeat(40) }],
     ['pr_merged', { kind: 'pr_merged', pr: 1, scope: 'final', mergeSha: 's' }],
     ['targets_deployed', { kind: 'targets_deployed', targets: ['web'], deploymentUrls: [] }],
     ['accepted', { kind: 'accepted', approval: approval(ts(50)) }],
