@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +49,12 @@ function pulledTask(overrides: Partial<TaskState> = {}): TaskState {
   };
 }
 
+/** The main checkouts `setup` made; removed after each test. */
+const tempDirs: string[] = [];
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
 function setup(state: TaskState = pulledTask()) {
   const tracker = new FakeTracker();
   tracker.owners = [...agentCfg.owners];
@@ -67,6 +73,8 @@ function setup(state: TaskState = pulledTask()) {
   const out: unknown[] = [];
   const err: string[] = [];
   let tick = 0;
+  const repoRoot = mkdtempSync(join(tmpdir(), 'sdlc-block-'));
+  tempDirs.push(repoRoot);
   const ctx: CommandContext = {
     tracker,
     cfg: agentCfg,
@@ -74,7 +82,7 @@ function setup(state: TaskState = pulledTask()) {
     out: data => out.push(data),
     err: text => err.push(text),
     // An empty main checkout: no gap waits in the local log for `sdlc merge`.
-    repoRoot: mkdtempSync(join(tmpdir(), 'sdlc-block-')),
+    repoRoot,
   };
   const state7 = async () => (await tracker.getTask(7)).state;
   /** The newest comment on the issue that is not the hidden state comment. */

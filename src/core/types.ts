@@ -65,6 +65,8 @@ export interface MergeSettings {
   requiredChecks?: number;
   /** What could not be read, for the person, e.g. `branch protection (HTTP 403)`, `rulesets (HTTP 404)`. */
   unreadable: string[];
+  /** The repository's default branch as GitHub names it (`default_branch`); left out when the answer has none. */
+  defaultBranch?: string;
 }
 
 export interface TaskTypeDef {

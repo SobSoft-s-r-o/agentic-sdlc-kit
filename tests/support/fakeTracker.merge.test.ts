@@ -25,6 +25,7 @@ describe('FakeTracker merge calls', () => {
       branchProtected: true,
       requiredChecks: 1,
       unreadable: [],
+      defaultBranch: 'main',
     });
     expect(tracker.autoMerges).toEqual([]);
     expect(tracker.writes).toBe(0);

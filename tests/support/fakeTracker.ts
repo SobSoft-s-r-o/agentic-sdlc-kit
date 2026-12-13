@@ -145,13 +145,14 @@ export class FakeTracker implements Tracker {
   defaultBranchShas = new Set<string>();
   /** The changed paths of each PR, by PR number, for `listPrFiles`; a PR not in the map has none. */
   prFiles = new Map<number, string[]>();
-  /** What `getMergeSettings` answers: a repository that allows auto-merge and every method, with a protected branch and one required check. */
+  /** What `getMergeSettings` answers: a repository whose default branch is `main`, that allows auto-merge and every method, with a protected branch and one required check. */
   mergeSettings: MergeSettings = {
     allowAutoMerge: true,
     mergeMethods: ['merge', 'squash', 'rebase'],
     branchProtected: true,
     requiredChecks: 1,
     unreadable: [],
+    defaultBranch: 'main',
   };
   /** The files on the default branch, by path, for `readDefaultBranchFile`; a path not in the map is no file. */
   defaultBranchFiles = new Map<string, string>();

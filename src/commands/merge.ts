@@ -36,6 +36,9 @@ export type MergeResult = {
   state?: TaskState;
 };
 
+/** The owner reason of a release PR; with it, the agent hands nothing over (`describeMerge`). */
+export const RELEASE_OWNER_REASON = "a release PR is the owner's merge";
+
 /** The config file `sdlc merge` reads on the default branch. */
 const CONFIG_FILE = 'sdlc.config.yaml';
 
@@ -171,6 +174,16 @@ export async function agentMerge(ctx: CommandContext, issue: number, input: { pr
     securityPaths: main.merge?.securityPaths ?? [],
   });
   problems.push(...gates.missing);
+  // The configured branch is the checkout's to edit: the contents read, the protection read and the base check above all
+  // used it, so it must be the branch GitHub itself names as the default.
+  if (settings.defaultBranch === undefined) {
+    problems.push(`cannot read the default branch from the repository settings (${settings.unreadable.join(', ') || 'no reason given'})`);
+  } else if (settings.defaultBranch !== branch) {
+    problems.push(
+      `the default branch on GitHub is ${settings.defaultBranch}, but ${CONFIG_FILE} says ${branch}: ` +
+        'sdlc merge reads the merge policy from the default branch',
+    );
+  }
   problems.push(...mergeSettingProblems(settings, branch));
   const mergeMethod = pickMergeMethod(settings);
   // `mergeSettingProblems` already names a repository that allows no method at all.
@@ -180,7 +193,7 @@ export async function agentMerge(ctx: CommandContext, issue: number, input: { pr
 
   // A release PR is never a task PR, even one whose body an agent edited to say `Related to` and `Scope: final`.
   const release = pr.body.trimStart().startsWith(RELEASE_PR_BODY_PREFIX) || pr.headRef?.startsWith(RELEASE_BRANCH_PREFIX) === true;
-  const owner = release ? ["a release PR is the owner's merge", ...gates.owner] : gates.owner;
+  const owner = release ? [RELEASE_OWNER_REASON, ...gates.owner] : gates.owner;
 
   if (problems.length > 0 || next === undefined || mergeMethod === undefined) {
     const lines = [...problems, ...owner].map(problem => `  - ${problem}`);
@@ -227,10 +240,12 @@ export async function agentMerge(ctx: CommandContext, issue: number, input: { pr
 export function describeMerge(result: MergeResult): string {
   const { issue, pr, head } = result;
   if (result.outcome === 'owner') {
-    return (
-      `PR #${pr} of #${issue} is the owner's merge: ${(result.owner ?? []).join('; ')}. ` +
-      `Hand it over with "sdlc review handoff ${issue} --pr ${pr}" and wait.`
-    );
+    const reasons = result.owner ?? [];
+    // A release PR is never handed over: `sdlc review handoff` refuses it, and the owner merges it.
+    const next = reasons.includes(RELEASE_OWNER_REASON)
+      ? 'The owner merges it; hand nothing over.'
+      : `Hand it over with "sdlc review handoff ${issue} --pr ${pr}" and wait.`;
+    return `PR #${pr} of #${issue} is the owner's merge: ${reasons.join('; ')}. ${next}`;
   }
   if (result.outcome === 'merged') {
     return `PR #${pr} of #${issue} was merged at ${shortSha(head)}; run "sdlc reconcile --issue ${issue}"`;

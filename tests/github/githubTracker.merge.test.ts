@@ -113,6 +113,25 @@ describe('GitHubTracker.getMergeSettings', () => {
     expect(run.calls).toEqual([REPO, BRANCH, PROTECTION, RULES]);
   });
 
+  it("keeps the repository's default branch as GitHub names it, and leaves it out when the answer has none", async () => {
+    const named = trackerFor([
+      ok(REPO, repoAnswer({ default_branch: 'trunk' })),
+      ok(BRANCH, JSON.stringify({ protected: true })),
+      ok(PROTECTION, JSON.stringify({ contexts: ['ci'] })),
+      ok(RULES, '[]'),
+    ]);
+    expect((await named.tracker.getMergeSettings()).defaultBranch).toBe('trunk');
+
+    const unnamed = trackerFor([
+      ok(REPO, repoAnswer({ default_branch: '' })),
+      ok(BRANCH, JSON.stringify({ protected: true })),
+      ok(PROTECTION, JSON.stringify({ contexts: ['ci'] })),
+      ok(RULES, '[]'),
+    ]);
+    expect(await unnamed.tracker.getMergeSettings()).not.toHaveProperty('defaultBranch');
+    expect(named.run.calls).toHaveLength(4);
+  });
+
   it('counts the distinct names among the required contexts and checks of the branch protection', async () => {
     const { tracker } = trackerFor([
       ok(REPO, repoAnswer()),

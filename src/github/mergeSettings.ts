@@ -67,8 +67,8 @@ function rulesetChecks(rules: unknown[]): number {
 }
 
 /**
- * What `repo` and its `branch` allow, from four reads: the repository (`allow_auto_merge` and the three merge-method
- * flags), the branch (`protected`), its branch protection (the required status checks) and the rulesets that apply to
+ * What `repo` and its `branch` allow, from four reads: the repository (`allow_auto_merge`, the three merge-method
+ * flags and `default_branch`, which is only kept, never checked here), the branch (`protected`), its branch protection (the required status checks) and the rulesets that apply to
  * it. A read that fails, and a flag the answer leaves out, is named in `unreadable` and leaves its field `undefined`
  * (a method whose flag is missing is not listed as allowed). A branch protection that answers 404 has no required checks:
  * that counts as 0; a rulesets answer of 404 is unreadable. `requiredChecks` is the larger count of the readable sources.
@@ -80,6 +80,7 @@ export async function readMergeSettings(run: GhRunner, repo: string, branch: str
 
   const repository = await read(run, `repos/${repo}`);
   let allowAutoMerge: boolean | undefined;
+  let defaultBranch: string | undefined;
   const mergeMethods: MergeMethod[] = [];
   if (!repository.ok) {
     unreadable.push(`repository (${repository.reason})`);
@@ -87,6 +88,7 @@ export async function readMergeSettings(run: GhRunner, repo: string, branch: str
     unreadable.push('repository (unexpected answer)');
   } else {
     const flags = repository.value;
+    if (typeof flags.default_branch === 'string' && flags.default_branch !== '') defaultBranch = flags.default_branch;
     if (typeof flags.allow_auto_merge === 'boolean') allowAutoMerge = flags.allow_auto_merge;
     else unreadable.push('repository (allow_auto_merge missing)');
     for (const [method, field] of METHOD_FIELDS) {
@@ -124,5 +126,6 @@ export async function readMergeSettings(run: GhRunner, repo: string, branch: str
     branchProtected,
     requiredChecks: counts.length > 0 ? Math.max(...counts) : undefined,
     unreadable,
+    ...(defaultBranch !== undefined && { defaultBranch }),
   };
 }

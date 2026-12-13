@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildProgram } from '../../src/cli.js';
 import type { CommandContext } from '../../src/commands/context.js';
-import { agentMerge } from '../../src/commands/merge.js';
+import { agentMerge, describeMerge } from '../../src/commands/merge.js';
 import { loadConfig, typeRegistry, type Config } from '../../src/config/schema.js';
 import { applyEvent, newTask } from '../../src/core/stateMachine.js';
 import type { TaskState } from '../../src/core/types.js';
@@ -59,6 +59,12 @@ const refusal = (run: Promise<unknown>): Promise<Error> =>
     (error: unknown) => error as Error,
   );
 
+/** The main checkouts `setup` made; removed after each test. */
+const tempDirs: string[] = [];
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
 function setup(options: { cfg?: Config; state?: TaskState; files?: string[]; mainConfig?: string | null } = {}) {
   const cfg = options.cfg ?? agentCfg;
   const tracker = new FakeTracker();
@@ -80,6 +86,7 @@ function setup(options: { cfg?: Config; state?: TaskState; files?: string[]; mai
   const err: string[] = [];
   // The main checkout, whose .sdlc/cache/ holds the gaps the hooks logged and `sdlc sync` has not flushed yet.
   const repoRoot = mkdtempSync(join(tmpdir(), 'sdlc-merge-'));
+  tempDirs.push(repoRoot);
   const ctx: CommandContext = { tracker, cfg, now: () => NOW, out: data => out.push(data), err: text => err.push(text), repoRoot };
   const state = async () => (await tracker.getTask(7)).state;
   const body = async () => (await tracker.getTask(7)).stateCommentBody;
@@ -368,6 +375,13 @@ describe('agentMerge', () => {
     expect(h.tracker.autoMerges).toEqual([]);
   });
 
+  it('tells the agent to hand nothing over for a release PR', () => {
+    const line = describeMerge({ issue: 7, pr: 12, head: H, outcome: 'owner', owner: ["a release PR is the owner's merge"] });
+
+    expect(line).toBe("PR #12 of #7 is the owner's merge: a release PR is the owner's merge. The owner merges it; hand nothing over.");
+    expect(line).not.toContain('sdlc review handoff');
+  });
+
   it('leaves a PR from a release branch to the owner, whatever its body says', async () => {
     const h = setup();
     h.tracker.prs[0]!.head = 'release/v1.2.0';
@@ -375,6 +389,30 @@ describe('agentMerge', () => {
     const result = await agentMerge(h.ctx, 7, { pr: 12 });
 
     expect(result).toMatchObject({ outcome: 'owner', owner: ["a release PR is the owner's merge"] });
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it("refuses when the config's default branch is not the one GitHub names, before trusting the config read there", async () => {
+    const h = setup({ cfg: { ...agentCfg, github: { ...agentCfg.github, defaultBranch: 'staging' } } });
+    h.tracker.prs[0]!.baseRef = 'staging';
+
+    const error = await refusal(agentMerge(h.ctx, 7, { pr: 12 }));
+
+    expect(error.message).toContain(
+      '  - the default branch on GitHub is main, but sdlc.config.yaml says staging: sdlc merge reads the merge policy from the default branch',
+    );
+    expect(h.tracker.writes).toBe(0);
+    expect(h.tracker.autoMerges).toEqual([]);
+  });
+
+  it('refuses when GitHub does not say which branch is the default', async () => {
+    const h = setup();
+    delete h.tracker.mergeSettings.defaultBranch;
+    h.tracker.mergeSettings.unreadable = ['repository (HTTP 502)'];
+
+    const error = await refusal(agentMerge(h.ctx, 7, { pr: 12 }));
+
+    expect(error.message).toContain('  - cannot read the default branch from the repository settings (repository (HTTP 502))');
     expect(h.tracker.writes).toBe(0);
   });
 
