@@ -5,7 +5,7 @@ description: "Use when a tracked task is ready for review, merge or deployment, 
 
 # Delivery
 
-The path of a task to Done: review, merge (owner) and, for a type that ends on a deployment, deploy (explicit owner confirmation), record the deployment, reconcile, Done. Which steps a task needs depends on how its type ends (instruction block). `sdlc` means `npx -y agentic-sdlc-kit@0.5.1` unless `sdlc` is on PATH.
+The path of a task to Done: review, merge (owner) and, for a type that ends on a deployment, deploy (explicit owner confirmation), record the deployment, reconcile, Done. Which steps a task needs depends on how its type ends (instruction block). `sdlc` means `npx -y agentic-sdlc-kit@0.5.2` unless `sdlc` is on PATH.
 
 ## 1. Review
 
@@ -58,7 +58,7 @@ Only the owner cancels, with a `/cancel <reason>` comment, recorded by reconcile
 
 ## 6. After Done
 
-Run `sdlc worktree finish <issue>` from the main checkout, never from inside the task's worktree. It fast-forwards the local `main` when that checkout is on it and clean, then removes the worktree (`git worktree remove`) and the merged branch (`git branch -d`), never forced. `--dry-run` shows the plan first. A Claude Code session started in that worktree keeps its hooks after it is removed, but the app cannot reopen it; a session of another harness loses its hooks there. Either way, start the next task in a new session in its worktree.
+Run `sdlc worktree finish <issue>` from the main checkout, never from inside the task's worktree. It fast-forwards the local `main` when that checkout is on it and clean, then removes the worktree (`git worktree remove`) and the merged branch (`git branch -d`), never forced. `--dry-run` shows the plan first.
 
 - It refuses while the worktree has uncommitted or untracked changes or holds an ignored `.env` or `.env.*` file, and while the task is neither Awaiting deployment nor Done and none of its PRs has merged (after a reopen: no final PR has merged since). Move the `.env` file out and commit or discard the changes with the owner's say, then run it again.
 - Other ignored files (`node_modules`, build output) are deleted together with the worktree. Anything you want to keep must be committed or moved out first.

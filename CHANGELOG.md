@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-13
+
+Agents carry tasks to Awaiting deployment on their own: a scoped quality gate, Backlog, Ready and pull with WIP limits, a Definition of Ready, feature groups and batched releases, merges behind recorded gates, and flow numbers.
+
 ### Added
 
 - A scoped quality gate (#38). The new optional `quality` block in `sdlc.config.yaml` maps changed files to the tests they need, by scope and level. `sdlc gate plan` shows which checks a change brings and why, and `sdlc gate run` runs them, for a task or for a commit range; a run for a task is recorded on the task, for the commit it tested. With a `quality` block `sdlc review handoff` needs a passed gate run for the PR's head commit: `enforce` refuses the handoff, `observe` warns and records a `gate-not-passed` gap. The rendered instructions and skills tell agents to run `sdlc gate run`. A config without `quality` behaves as before, and its rendered files do not change. Add the block only after `kit_ref` points at the release that adds `quality`: an older kit refuses the config, and every `sdlc` command and hook fails.
@@ -52,6 +56,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The state schema stays `1`, and the block is an optional field of the planning stage (#42). An older `sdlc` reads a state that has a block without trouble, but when it publishes a plan it writes the stage without the block, so the task has no checked block and the pull check above refuses it until a current `sdlc` publishes the plan again. An older `sdlc` also refuses a config that sets `flow.ready`.
 - Under `owner_only`, the default, any `gh pr merge` is now the hook violation `agent-merge` (#48); before only `--admin` was refused. An agent that merged with `gh pr merge` against the instructions now gets a warning in `observe` and a block in `enforce`, and the gap is recorded. `gh pr merge --disable-auto` and `agent_on_request` are not affected. This repository's own config is `owner_only`, so it is affected.
 - The harness hooks take `merge_policy` from the main checkout's config, as they take `mode` (#48), so that a worktree cannot loosen the policy by editing its own `sdlc.config.yaml`. The worktree's own policy applies when `--config` names the file or the main checkout has no config that loads.
+- The kit's own configuration pins `kit_ref: v0.5.2`.
 
 ### Fixed
 
@@ -211,7 +216,8 @@ First release. It installs an agentic SDLC into any repository: the task lifecyc
 - Secret guard: the pre-commit and pre-push hooks run 76 content rules and 10 file-name rules. Output is masked and the guard fails closed; gitleaks is optional.
 - `sdlc doctor`: preflight and install checks.
 
-[Unreleased]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/SobSoft-s-r-o/agentic-sdlc-kit/compare/v0.4.1...v0.5.0

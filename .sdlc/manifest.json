@@ -84,27 +84,27 @@
     {
       "path": ".claude/skills/accept/SKILL.md",
       "kind": "file",
-      "hash": "sha256:ba7c8305dabca99d20a046aad774e5abd4ade92097edb1e997048299891d61f0"
+      "hash": "sha256:b0779dafcde37328254e90235fac0c6318d248b8a83abb75084294acf430a1b4"
     },
     {
       "path": ".claude/skills/approve/SKILL.md",
       "kind": "file",
-      "hash": "sha256:c73f3afe85a31f620cb249793523b16a0286c9caab39b4a38070ae8dd9060b1f"
+      "hash": "sha256:dae14daaa7d56129d7a8fcb8043ed8d17462313c2173a7db89489b923077dee5"
     },
     {
       "path": ".claude/skills/cancel/SKILL.md",
       "kind": "file",
-      "hash": "sha256:103c6f7e879bdd3b81814e438cf4d0f47114ca4a81d245b1cf468f807a993a3a"
+      "hash": "sha256:559894581d7d6bc508ed63eb2e79f023c2f4a6cc63c9ba1674458b2a0d284496"
     },
     {
       "path": ".claude/skills/ran/SKILL.md",
       "kind": "file",
-      "hash": "sha256:6c535a5ef014ce7ee46b27f6cad84d5bea9d35e8cde0c4cb26f9f11c2f00ef4c"
+      "hash": "sha256:c9edece9e7a493276477e6c94c8887c61c0061ff1c1e097d7f3c67cf87b116cd"
     },
     {
       "path": ".claude/skills/sdlc-delivery/SKILL.md",
       "kind": "file",
-      "hash": "sha256:ff937dab751bf8cb397782f068d9da46618b3d2812259e43c163665f78cc8dc1"
+      "hash": "sha256:7b767e1addb546f81be6859aea23100a9e277562029a5d5ff82e6fd40f5906e0"
     },
     {
       "path": ".claude/skills/sdlc-orientation/SKILL.md",
@@ -114,7 +114,7 @@
     {
       "path": ".claude/skills/sdlc-task-tracking/SKILL.md",
       "kind": "file",
-      "hash": "sha256:fb6f1b8aa581d20b24684c2a536013e81119e11a27cf8ecb75f6caf137c9cb03"
+      "hash": "sha256:30c1fb27f6ec82ee9a2463aa76e6ffc6ffaa60fc746a991a5e6a819956e21bee"
     },
     {
       "path": ".github/pull_request_template.md",
@@ -166,7 +166,7 @@
     {
       "path": "CLAUDE.md",
       "kind": "md-block",
-      "hash": "sha256:ad2d77dcddb70792c720f3edc3cd9c1ad94b52130a854d24a17b409e7a4a9305"
+      "hash": "sha256:11fb93afb0decbffe34401e8d242b09b6cb8983e56f1e12c4ede6d0db0ffcd16"
     }
   ]
 }

@@ -23,9 +23,9 @@ const board = read('docs/guide/board.md');
 const readme = read('README.md');
 const changelog = read('CHANGELOG.md');
 
-/** The text of the `## [Unreleased]` section of the changelog; empty when there is none. */
+/** The text of the `## [0.6.0]` section of the changelog, the release that shipped the flow numbers; empty when there is none. */
 function unreleased(text: string): string {
-  const start = text.indexOf('\n## [Unreleased]\n');
+  const start = text.indexOf('\n## [0.6.0] ');
   if (start < 0) return '';
   const end = text.indexOf('\n## [', start + 1);
   return text.slice(start, end < 0 ? undefined : end);
@@ -47,7 +47,7 @@ describe('the documents of the flow numbers', () => {
     expect(readme).toContain('sdlc status --flow');
   });
 
-  it('the changelog names #50 and the command under Unreleased', () => {
+  it('the changelog names #50 and the command under 0.6.0', () => {
     const section = unreleased(changelog);
     expect(section).not.toBe('');
     expect(section).toContain('#50');

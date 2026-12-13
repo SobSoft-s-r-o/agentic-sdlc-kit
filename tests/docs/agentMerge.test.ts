@@ -41,9 +41,9 @@ function section(text: string, heading: string, level = '##'): string {
   return next === null ? rest : rest.slice(0, marker.length - 1 + next.index);
 }
 
-/** The `## [Unreleased]` section of the changelog. */
+/** The `## [0.6.0]` section of the changelog, the release that shipped the agent merges. */
 function unreleased(): string {
-  const start = changelog.indexOf('## [Unreleased]');
+  const start = changelog.indexOf('## [0.6.0] ');
   if (start < 0) return '';
   const end = changelog.indexOf('\n## [', start + 1);
   return end < 0 ? changelog.slice(start) : changelog.slice(start, end);
@@ -376,7 +376,7 @@ describe('the threat model', () => {
 describe('the changelog', () => {
   const entries = unreleased();
 
-  it('has the agent merges entries under Unreleased', () => {
+  it('has the agent merges entries under 0.6.0', () => {
     expect(entries.length).toBeGreaterThan(3000);
     for (const term of ['#48', 'sdlc merge', 'agent_when_green']) expect(entries, term).toContain(term);
   });
