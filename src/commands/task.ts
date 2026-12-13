@@ -4,7 +4,7 @@ import { typeRegistry } from '../config/schema.js';
 import { normalizeCommentUrl, recordedRefs, validateOwnerComment } from '../core/approvals.js';
 import { pullLosers, readyQueue, WIP_COLUMN_LABELS, wipCounts } from '../core/flow.js';
 import { displayPhase, STATUS_LABELS } from '../core/projection.js';
-import type { Approval, EndsOn, TaskState, TypeChange, WaitingOn } from '../core/types.js';
+import type { Approval, EndsOn, Status, TaskState, TypeChange, WaitingOn } from '../core/types.js';
 import { StateCommentError } from '../core/stateComment.js';
 import { ConfigError } from '../core/taskTypes.js';
 import { BACKLOG_LABEL, NoStateCommentError, type TrackedTask } from '../tracker/types.js';
@@ -12,9 +12,11 @@ import { findComment } from './approve.js';
 import {
   CommandError,
   commit,
+  commitLoaded,
   describeState,
   expectedOf,
   fetchTask,
+  loadTask,
   parseCheckpointStatus,
   parseIssueNumber,
   parseWaitingOn,
@@ -333,6 +335,53 @@ export function taskCheckpoint(
   });
 }
 
+/** The statuses of a task that is not being worked on: it has nothing to be blocked on. */
+const NOT_BEING_WORKED_ON: ReadonlySet<Status> = new Set(['backlog', 'ready', 'awaiting_deployment', 'done']);
+
+/** The comment that carries the question of `task block`; the owner answers it on the issue or in the agent's session. */
+const blockedComment = (question: string): string =>
+  [
+    '### Blocked: a question for the owner',
+    '',
+    question,
+    '',
+    "The task waits on you. Answer here or in the agent's session.",
+  ].join('\n');
+
+/**
+ * Blocks a task on a question for the owner: posts the question on the issue, then records the checkpoint
+ * `status: blocked, waitingOn: owner`. The question is trimmed and must not be empty (checked before
+ * anything is read); a task in Backlog, Ready, Awaiting deployment or Done is refused with nothing posted.
+ * A comment that cannot be posted leaves the task as it was; a state write that fails after it says the
+ * question is posted and how to record the checkpoint by hand. The next phase start, or a checkpoint with
+ * `--status in_progress`, ends the block. Never queued for `sdlc sync`: a replay would post the question twice.
+ */
+export async function taskBlock(ctx: CommandContext, issue: number, input: { question: string }): Promise<TaskState> {
+  const question = input.question.trim();
+  if (!question) throw new Error('task block needs a question for the owner');
+  const loaded = await loadTask(ctx, issue);
+  const { status } = loaded.task.state;
+  if (NOT_BEING_WORKED_ON.has(status)) {
+    throw new Error(`#${issue} is ${STATUS_LABELS[status]}: task block is for a task that is being worked on`);
+  }
+  return commitLoaded(
+    ctx,
+    loaded,
+    { kind: 'checkpoint', status: 'blocked', waitingOn: 'owner' },
+    {
+      beforeWrite: async () => {
+        await trackerStep(
+          'postComment',
+          issue,
+          () => ctx.tracker.postComment(issue, blockedComment(question)),
+          'the state was not changed',
+        );
+      },
+      writeHint: `the question is posted; run "sdlc task checkpoint ${issue} --status blocked --waiting-on owner"`,
+    },
+  );
+}
+
 /** Reopens a done task: back to its first phase, issue open again. */
 export function taskReopen(ctx: CommandContext, issue: number): Promise<TaskState> {
   return commit(ctx, issue, { kind: 'reopened' });
@@ -473,7 +522,7 @@ const describePull = (result: PullResult): string => {
     : 'No Ready task has a checked plan: publish its plan again (see sdlc status).';
 };
 
-/** Registers `sdlc task new|set-type|checkpoint|reopen|pull`. */
+/** Registers `sdlc task new|set-type|checkpoint|block|reopen|pull`. */
 export function registerTaskCommand(program: Command, makeContext: ContextFactory): void {
   const task = program.command('task').description('Create and update tracked tasks');
 
@@ -568,6 +617,21 @@ export function registerTaskCommand(program: Command, makeContext: ContextFactor
         );
       },
     );
+
+  task
+    .command('block')
+    .description('Block the task on a question for the owner: posts the question on the issue and waits on the owner')
+    .argument('<issue>', 'issue number')
+    .requiredOption('--question <text>', 'the question for the owner')
+    .option('--json', 'print machine-readable JSON')
+    .action(async (issue: string, options: { question: string; json?: boolean }) => {
+      await runCommand(
+        makeContext,
+        options,
+        ctx => taskBlock(ctx, parseIssueNumber(issue), { question: options.question }),
+        describeState,
+      );
+    });
 
   task
     .command('reopen')
