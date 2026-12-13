@@ -234,8 +234,6 @@ describe('computeFlow, the fixed set of 8 tasks', () => {
     const outside = [
       // done a millisecond before the window starts
       completed(21, at('11-01T00:00'), '2026-11-15T11:59:59.999Z', 'feature'),
-      // done after now
-      completed(22, at('12-01T00:00'), '2026-12-13T12:00:00.001Z', 'feature'),
       // cancelled long ago
       task(23, 'feature', { status: 'done', outcome: 'cancelled', doneAt: at('10-01T00:00') }, { created: at('09-01T00:00') }),
       // merged and done before the window
@@ -290,16 +288,53 @@ describe('computeFlow statistics', () => {
 });
 
 describe('computeFlow window', () => {
-  it('counts a task done exactly at the start of the window and exactly at now, not a millisecond outside', () => {
+  it('counts a task done exactly at the start of the window and exactly at now, not a millisecond before the start', () => {
     const tasks = [
       completed(1, at('11-01T00:00'), FROM),
       completed(2, at('11-01T00:00'), NOW),
       completed(3, at('11-01T00:00'), '2026-11-15T11:59:59.999Z'),
-      completed(4, at('11-01T00:00'), '2026-12-13T12:00:00.001Z'),
     ];
     const flow = flowOf(tasks);
     expect(flow.leadTime.n).toBe(2);
     expect(flow.throughput.weeks.reduce((sum, w) => sum + w.done, 0)).toBe(2);
+  });
+
+  it('treats a done time after now (the clock of GitHub is ahead) as now: the task is in the window and its durations end at now', () => {
+    // Done a millisecond and a day after now. Created 10 days before now; the feature's final PR merged 3 days before now.
+    const aheadByMs = task(
+      1,
+      'feature',
+      { status: 'done', outcome: 'completed', finalMergedAt: at('12-10T12:00'), doneAt: '2026-12-13T12:00:00.001Z' },
+      { created: at('12-03T12:00') },
+    );
+    const aheadByDay = task(
+      2,
+      'feature',
+      { status: 'done', outcome: 'completed', finalMergedAt: at('12-10T12:00'), doneAt: at('12-14T12:00') },
+      { created: at('12-03T12:00') },
+    );
+    const flow = flowOf([aheadByMs, aheadByDay]);
+    expect(flow.leadTime).toEqual({ n: 2, medianMs: 10 * DAY, p85Ms: 10 * DAY, clamped: 0 });
+    expect(flow.deployWait).toEqual({ n: 2, medianMs: 3 * DAY, p85Ms: 3 * DAY, clamped: 0 });
+    // Both are in W50, the week of now, and in the average.
+    expect(flow.throughput.weeks.at(-1)).toEqual({ week: '2026-W50', done: 2 });
+    expect(flow.throughput.averagePerWeek).toBe(0.5);
+    expect(flow.blockedTime).toEqual({ totalMs: 0, tasks: 2, unknown: 0 });
+    expect(flow.unknownDone).toBe(0);
+  });
+
+  it('treats a close time after now, used for a task with no doneAt, as now too, and counts the fallback', () => {
+    const t = task(1, 'feature', { status: 'done', outcome: 'completed' }, { created: at('12-03T12:00'), closed: at('12-14T00:00') });
+    const flow = flowOf([t]);
+    expect(flow.leadTime).toEqual({ n: 1, medianMs: 10 * DAY, p85Ms: 10 * DAY, clamped: 0 });
+    expect(flow.doneFromClosedAt).toBe(1);
+  });
+
+  it('counts a cancelled task whose done time is after now as cancelled', () => {
+    const t = task(1, 'feature', { status: 'done', outcome: 'cancelled', doneAt: at('12-14T00:00') }, { created: at('12-01T00:00') });
+    const flow = flowOf([t]);
+    expect(flow.cancelled).toBe(1);
+    expect(flow.unknownDone).toBe(0);
   });
 
   it('puts a task in cycle time by its final merge, not its done time', () => {
@@ -312,12 +347,13 @@ describe('computeFlow window', () => {
       );
     const flow = flowOf([
       merged(1, at('11-10T00:00'), at('12-01T00:00')), // merged before the window, done inside it
-      merged(2, at('12-01T00:00'), '2026-12-14T00:00:00.000Z'), // merged inside the window, done after now
+      merged(2, at('12-01T00:00'), '2026-12-14T00:00:00.000Z'), // merged inside the window, done after now: done at now
     ]);
     expect(flow.cycleTime.n).toBe(1);
     expect(flow.cycleTime.medianMs).toBe(30 * DAY);
-    expect(flow.leadTime.n).toBe(1);
-    expect(flow.deployWait.n).toBe(1);
+    // Both are done in the window, the second at now: 21 days and 12.5 days from their merges.
+    expect(flow.leadTime.n).toBe(2);
+    expect(flow.deployWait).toEqual({ n: 2, medianMs: ((21 + 12.5) / 2) * DAY, p85Ms: 21 * DAY, clamped: 0 });
   });
 
   it('counts a task awaiting deployment in cycle time only: it has no done time', () => {
@@ -420,11 +456,20 @@ describe('computeFlow done time', () => {
     expect(flow.doneFromClosedAt).toBe(0);
   });
 
-  it('counts a cancelled task with no done time as unknown, not as cancelled', () => {
+  it('counts a cancelled task with no readable done time nowhere: not as cancelled, not as unknown done', () => {
     const none = task(1, 'feature', { status: 'done', outcome: 'cancelled' }, { created: at('11-20T00:00') });
-    const flow = flowOf([none]);
-    expect(flow.unknownDone).toBe(1);
+    const unreadable = task(2, 'feature', { status: 'done', outcome: 'cancelled', doneAt: 'yesterday' }, { created: at('11-20T00:00') });
+    const badClose = task(3, 'feature', { status: 'done', outcome: 'cancelled' }, { created: at('11-20T00:00'), closed: 'garbage' });
+    const flow = flowOf([none, unreadable, badClose]);
+    expect(flow.unknownDone).toBe(0);
     expect(flow.cancelled).toBe(0);
+    expect(flow.doneFromClosedAt).toBe(0);
+  });
+
+  it('counts only the completed tasks in unknownDone when a cancelled one has no done time either', () => {
+    const cancelled = task(1, 'feature', { status: 'done', outcome: 'cancelled' }, { created: at('11-20T00:00') });
+    const completedNoTime = task(2, 'feature', { status: 'done', outcome: 'completed' }, { created: at('11-20T00:00') });
+    expect(flowOf([cancelled, completedNoTime]).unknownDone).toBe(1);
   });
 
   it('still counts the cycle time of a done task whose done time is unknown: its end is the final merge', () => {

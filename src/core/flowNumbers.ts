@@ -41,7 +41,7 @@ export interface FlowNumbers {
   cancelled: number;
   /** Completed tasks in the window whose Done time is the issue's `closedAt`, because the state has no `doneAt`. */
   doneFromClosedAt: number;
-  /** Done tasks whose Done time is unknown, so the window cannot place them; they count in no number that needs it. */
+  /** Completed tasks whose Done time is unknown, so the window cannot place them; they count in no number that needs it. */
   unknownDone: number;
 }
 
@@ -117,8 +117,8 @@ function blockedSinceMs(state: TaskState, nowMs: number): number | undefined {
 /**
  * Flow numbers for the `days` days up to `now`, from tasks as the tracker scan reads them. Pure: it reads no
  * tracker and no clock. A time that cannot be read is unknown, never 0: the duration it ends is left out, and
- * nothing else counts it. `types` says which task types end on a deploy; a task of a type it lacks has no
- * deploy wait.
+ * nothing else counts it. A Done time after `now` (a clock that is ahead of ours) is taken as `now`. `types`
+ * says which task types end on a deploy; a task of a type it lacks has no deploy wait.
  *
  * @throws RangeError when `now` is not a time or `days` is not a positive whole number.
  */
@@ -171,11 +171,15 @@ export function computeFlow(
     if (state.status !== 'done') continue;
 
     const usesClosedAt = state.doneAt === undefined;
-    const doneMs = parseTime(state.doneAt ?? task.issueClosedAt);
-    if (doneMs === undefined) {
-      unknownDone++;
+    const readDoneMs = parseTime(state.doneAt ?? task.issueClosedAt);
+    if (readDoneMs === undefined) {
+      // A cancelled task is in no number but its own count, which needs a time: it is not an unknown done.
+      if (!isCancelled) unknownDone++;
       continue;
     }
+    // A Done time after now comes from a clock that is ahead of ours (GitHub's): the task is done, so it is
+    // in the window, and its durations end at now.
+    const doneMs = Math.min(readDoneMs, nowMs);
     if (!inWindow(doneMs)) continue;
     if (isCancelled) {
       cancelled++;
