@@ -1,5 +1,4 @@
 import type { Command } from 'commander';
-import { parsePrBody } from '../core/prBody.js';
 import type { EvidenceKind, HeadEvidenceKind, TaskState } from '../core/types.js';
 import {
   commit,
@@ -8,8 +7,8 @@ import {
   loadTask,
   parseEvidenceKind,
   parseIssueNumber,
+  readLinkedPr,
   runCommand,
-  trackerStep,
   type CommandContext,
   type ContextFactory,
 } from './context.js';
@@ -41,11 +40,7 @@ export async function evidenceAdd(
     throw new Error(`--kind ${input.kind} needs --pr <number>: the evidence is bound to the PR's head commit`);
   }
   const loaded = await loadTask(ctx, issue);
-  const pr = await trackerStep('getPr', issue, () => ctx.tracker.getPr(prNumber));
-  if (!pr) throw new Error(`PR #${prNumber} was not found`);
-  if (!parsePrBody(pr.body).issues.includes(issue)) {
-    throw new Error(`PR #${prNumber} is not linked to #${issue} (add "Related to #${issue}" to its body)`);
-  }
+  const pr = await readLinkedPr(ctx, issue, prNumber);
   return commitLoaded(ctx, loaded, { kind: 'evidence_added', evidenceKind: input.kind, ref, head: pr.headSha });
 }
 

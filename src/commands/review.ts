@@ -10,8 +10,9 @@ import {
   parseIssueNumber,
   parseTargetList,
   persist,
+  readLinkedPr,
   runCommand,
-  trackerStep,
+  scopeProblem,
   type CommandContext,
   type ContextFactory,
 } from './context.js';
@@ -34,17 +35,11 @@ export async function reviewHandoff(
   input: { pr: number; targets?: string[] },
 ): Promise<TaskState> {
   const loaded = await loadTask(ctx, issue);
-  // Read directly: the PR search index can lag behind a PR opened moments ago.
-  const pr = await trackerStep('getPr', issue, () => ctx.tracker.getPr(input.pr));
-  if (!pr) throw new Error(`PR #${input.pr} was not found`);
-  if (!parsePrBody(pr.body).issues.includes(issue)) {
-    throw new Error(`PR #${input.pr} is not linked to #${issue} (add "Related to #${issue}" to its body)`);
-  }
+  const pr = await readLinkedPr(ctx, issue, input.pr);
 
   const info = parsePrBody(pr.body);
-  if (!info.scopeRecognized) {
-    throw new Error(`PR #${pr.number} has a "Scope:" line with no recognised value (accepted: "Scope: partial", "Scope: final")`);
-  }
+  const badScope = scopeProblem(pr);
+  if (badScope !== undefined) throw new Error(badScope);
 
   const targets = input.targets && input.targets.length > 0 ? input.targets : info.targets;
   if (loaded.type.targetsRequired) {

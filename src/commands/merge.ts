@@ -1,0 +1,178 @@
+import type { Command } from 'commander';
+import { targetByName } from '../config/schema.js';
+import { checkMergeGates, mergeSettingProblems, pickMergeMethod } from '../core/mergeGates.js';
+import { parsePrBody } from '../core/prBody.js';
+import { applyEvent, TransitionError } from '../core/stateMachine.js';
+import { ConfigError } from '../core/taskTypes.js';
+import { shortSha } from '../core/text.js';
+import type { TaskState } from '../core/types.js';
+import {
+  CommandError,
+  loadTask,
+  parseIssueNumber,
+  persist,
+  readPr,
+  reasonOf,
+  runCommand,
+  scopeProblem,
+  trackerStep,
+  unlinkedProblem,
+  type CommandContext,
+  type ContextFactory,
+} from './context.js';
+
+export type MergeResult = {
+  issue: number;
+  pr: number;
+  /** Full sha of the PR head the gates were checked at (and auto-merge was turned on for). */
+  head: string;
+  outcome: 'auto_merge' | 'merged' | 'owner';
+  /** Reasons, with outcome `owner`. */
+  owner?: string[];
+  /** The saved state, with `auto_merge` and `merged`. */
+  state?: TaskState;
+};
+
+/** A `TransitionError` or `ConfigError` as a problem to list; anything else is rethrown. */
+function problemOf(error: unknown): string {
+  if (error instanceof TransitionError || error instanceof ConfigError) return error.message;
+  throw error;
+}
+
+/**
+ * Turns GitHub auto-merge on for PR `input.pr` of task `issue`, behind the recorded merge gates. Only under
+ * `merge_policy: agent_when_green`; observe mode does not soften anything here.
+ *
+ * The PR (and its head sha) is read first, then its files, then the repository's merge settings; every check runs
+ * against that one head, and auto-merge is turned on with exactly that head as `expectedHeadOid`, so GitHub refuses
+ * the merge if the branch moved since. Nothing is written (no state, no comment, no auto-merge) unless every check
+ * passes: a problem the agent can fix, or a repository setting, refuses; a reason only the owner can clear (a risk
+ * path, an unsafe gap since the plan) returns outcome `owner` and leaves the merge to them. The enable is never
+ * retried or queued: a failure (a timeout included) is reported. Once it is on, one write saves the handoff (when the
+ * task is not in review with this PR yet) and the `auto_merge_enabled` event.
+ */
+export async function agentMerge(ctx: CommandContext, issue: number, input: { pr: number }): Promise<MergeResult> {
+  const policy = ctx.cfg.mergePolicy;
+  if (policy !== 'agent_when_green') {
+    throw new Error(`sdlc merge needs merge_policy: agent_when_green in sdlc.config.yaml (it is ${policy}); the owner merges`);
+  }
+
+  const loaded = await loadTask(ctx, issue);
+  const pr = await readPr(ctx, issue, input.pr);
+  const head = pr.headSha;
+  const files = await trackerStep('listPrFiles', issue, () => ctx.tracker.listPrFiles(pr.number));
+  const settings = await trackerStep('getMergeSettings', issue, () => ctx.tracker.getMergeSettings());
+  const branch = ctx.cfg.github.defaultBranch;
+  const state = loaded.task.state;
+
+  const problems: string[] = [];
+  const unlinked = unlinkedProblem(pr, issue);
+  if (unlinked !== undefined) problems.push(unlinked);
+  const badScope = scopeProblem(pr);
+  if (badScope !== undefined) problems.push(badScope);
+  if (pr.merged) problems.push(`PR #${pr.number} is merged already: run "sdlc reconcile --issue ${issue}"`);
+  // The settings describe the default branch only: a PR into another branch is not one they cover.
+  if (pr.baseRef !== branch) problems.push(`PR #${pr.number} targets ${pr.baseRef}, not ${branch}`);
+
+  const info = parsePrBody(pr.body);
+  if (loaded.type.targetsRequired) {
+    for (const target of info.targets) {
+      try {
+        targetByName(ctx.cfg, target);
+      } catch (error) {
+        problems.push(problemOf(error));
+      }
+    }
+  }
+
+  // The whole new state is worked out before anything is written, so no transition can fail after the enable.
+  let next: TaskState | undefined;
+  try {
+    const handOver = state.status !== 'in_review' || !state.prs.some(record => record.number === pr.number);
+    const handedOver = handOver
+      ? applyEvent(state, { kind: 'review_handoff', pr: pr.number, scope: info.scope, targets: info.targets }, loaded.type, ctx.now())
+      : state;
+    next = applyEvent(handedOver, { kind: 'auto_merge_enabled', pr: pr.number, head }, loaded.type, ctx.now());
+  } catch (error) {
+    problems.push(problemOf(error));
+  }
+
+  const gates = checkMergeGates({
+    state,
+    issue,
+    pr: pr.number,
+    head,
+    files,
+    riskPaths: ctx.cfg.merge?.riskPaths ?? [],
+    securityPaths: ctx.cfg.merge?.securityPaths ?? [],
+  });
+  problems.push(...gates.missing);
+  problems.push(...mergeSettingProblems(settings, branch));
+  const mergeMethod = pickMergeMethod(settings);
+  // `mergeSettingProblems` already names a repository that allows no method at all.
+  if (mergeMethod === undefined && settings.mergeMethods.length > 0) {
+    problems.push('the repository allows none of the merge methods merge, squash, rebase');
+  }
+
+  if (problems.length > 0 || next === undefined || mergeMethod === undefined) {
+    const lines = [...problems, ...gates.owner].map(problem => `  - ${problem}`);
+    throw new Error(`PR #${pr.number} of #${issue} was not merged; nothing was written:\n${lines.join('\n')}`);
+  }
+  if (gates.owner.length > 0) return { issue, pr: pr.number, head, outcome: 'owner', owner: gates.owner };
+
+  // Never retried: whether a failed or timed-out call left auto-merge on is GitHub's to say.
+  const enabled = await trackerStep(
+    'enableAutoMerge',
+    issue,
+    () => ctx.tracker.enableAutoMerge(pr.number, { expectedHeadOid: head, mergeMethod }),
+    `nothing was written; check on GitHub whether auto-merge is on for PR #${pr.number} before running "sdlc merge" again`,
+  );
+
+  try {
+    await persist(ctx, loaded, next);
+  } catch (error) {
+    // Only a failed state write leaves the state unsaved; a later step says reconcile finishes it.
+    if (!(error instanceof CommandError) || error.step !== 'writeState') throw error;
+    const what =
+      enabled === 'merged'
+        ? `PR #${pr.number} was merged at ${head}, but the state of #${issue} was not saved: run "sdlc reconcile --issue ${issue}"`
+        : `auto-merge is on for PR #${pr.number} at ${head}, but the state of #${issue} was not saved: ` +
+          `run "sdlc merge ${issue} --pr ${pr.number}" again (if GitHub says auto-merge is on already, ` +
+          `run "gh pr merge --disable-auto ${pr.number}" first)`;
+    throw new Error(`${what}\n  ${reasonOf(error)}`, { cause: error });
+  }
+  return { issue, pr: pr.number, head, outcome: enabled === 'merged' ? 'merged' : 'auto_merge', state: next };
+}
+
+/** One line for human output. */
+export function describeMerge(result: MergeResult): string {
+  const { issue, pr, head } = result;
+  if (result.outcome === 'owner') {
+    return (
+      `PR #${pr} of #${issue} is the owner's merge: ${(result.owner ?? []).join('; ')}. ` +
+      `Hand it over with "sdlc review handoff ${issue} --pr ${pr}" and wait.`
+    );
+  }
+  if (result.outcome === 'merged') {
+    return `PR #${pr} of #${issue} was merged at ${shortSha(head)}; run "sdlc reconcile --issue ${issue}"`;
+  }
+  return `PR #${pr} of #${issue}: auto-merge is on at ${shortSha(head)}; GitHub merges it once the required checks pass`;
+}
+
+/** Registers `sdlc merge`. It is never queued for `sdlc sync`: the head it checks is read when it runs. */
+export function registerMergeCommand(program: Command, makeContext: ContextFactory): void {
+  program
+    .command('merge')
+    .description('Turn GitHub auto-merge on for a task PR once every recorded merge gate is met (merge_policy: agent_when_green)')
+    .argument('<issue>', 'issue number')
+    .requiredOption('--pr <number>', 'pull request number; its body must say "Related to #<issue>"')
+    .option('--json', 'print machine-readable JSON')
+    .action(async (issue: string, options: { pr: string; json?: boolean }) => {
+      await runCommand(
+        makeContext,
+        options,
+        ctx => agentMerge(ctx, parseIssueNumber(issue), { pr: parseIssueNumber(options.pr, 'pull request number') }),
+        describeMerge,
+      );
+    });
+}

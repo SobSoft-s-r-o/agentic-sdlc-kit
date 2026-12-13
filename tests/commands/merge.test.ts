@@ -1,0 +1,292 @@
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { buildProgram } from '../../src/cli.js';
+import type { CommandContext } from '../../src/commands/context.js';
+import { agentMerge } from '../../src/commands/merge.js';
+import { loadConfig, typeRegistry, type Config } from '../../src/config/schema.js';
+import { applyEvent, newTask } from '../../src/core/stateMachine.js';
+import type { TaskState } from '../../src/core/types.js';
+import { isQueueableCommandPath } from '../../src/outbox/outbox.js';
+import { FakeTracker } from '../support/fakeTracker.js';
+import { READY } from '../support/ready.js';
+
+const NOW = '2026-06-01T00:00:00.000Z';
+const APPROVED = '2026-05-01T00:00:00.000Z';
+const H = 'c'.repeat(40);
+const base = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
+const agentCfg: Config = {
+  ...base,
+  mode: 'enforce',
+  mergePolicy: 'agent_when_green',
+  merge: { riskPaths: ['infra/**'], securityPaths: [] },
+};
+const feature = typeRegistry(base).get('feature')!;
+
+/** Feature #7, pulled past an approved plan with the `READY` block, with a passed gate run at `H`. */
+function pulledTask(overrides: Partial<TaskState> = {}): TaskState {
+  return {
+    ...newTask({ issue: 7, type: feature, summary: 'Search', now: APPROVED }),
+    phase: 'implementation',
+    pulledAt: APPROVED,
+    stages: {
+      planning: {
+        revision: 1,
+        publishedAt: APPROVED,
+        approval: { source: 'comment', ref: 'https://x/c', by: 'shop-owner', at: APPROVED },
+        ready: READY,
+      },
+    },
+    gates: [
+      { gate: 'task', head: H, base: 'b'.repeat(40), mode: 'full', scopes: [], levels: [], passed: true, at: APPROVED },
+    ],
+    evidence: [{ kind: 'review', ref: 'https://x/review', at: APPROVED, head: H }],
+    ...overrides,
+  };
+}
+
+/** The error `run` rejects with; fails the test when it resolves. */
+const refusal = (run: Promise<unknown>): Promise<Error> =>
+  run.then(
+    () => {
+      throw new Error('expected a refusal');
+    },
+    (error: unknown) => error as Error,
+  );
+
+function setup(options: { cfg?: Config; state?: TaskState; files?: string[] } = {}) {
+  const cfg = options.cfg ?? agentCfg;
+  const tracker = new FakeTracker();
+  tracker.owners = [...cfg.owners];
+  tracker.seedTask(options.state ?? pulledTask());
+  tracker.prs.push({
+    number: 12,
+    issue: 7,
+    url: 'https://github.test/pull/12',
+    merged: false,
+    baseRef: 'main',
+    body: 'Related to #7\nScope: final\nTargets: web',
+    headSha: H,
+  });
+  tracker.prFiles.set(12, options.files ?? ['src/search.ts']);
+  const out: unknown[] = [];
+  const err: string[] = [];
+  const ctx: CommandContext = { tracker, cfg, now: () => NOW, out: data => out.push(data), err: text => err.push(text) };
+  const state = async () => (await tracker.getTask(7)).state;
+  const body = async () => (await tracker.getTask(7)).stateCommentBody;
+  return { tracker, ctx, out, err, state, body };
+}
+
+describe('agentMerge', () => {
+  it('turns auto-merge on at the checked head when every gate is met', async () => {
+    const h = setup();
+
+    const result = await agentMerge(h.ctx, 7, { pr: 12 });
+
+    expect(result).toMatchObject({ issue: 7, pr: 12, head: H, outcome: 'auto_merge' });
+    expect(h.tracker.autoMerges).toEqual([{ pr: 12, expectedHeadOid: H, mergeMethod: 'merge' }]);
+    const saved = await h.state();
+    expect(saved.status).toBe('in_review');
+    expect(saved.waitingOn).toBe('external');
+    expect(saved.prs[0]?.autoMergeHead).toBe(H);
+    expect(result.state).toEqual(saved);
+  });
+
+  it('does not hand over twice a task already in review', async () => {
+    const type = feature;
+    const handedOver = applyEvent(
+      pulledTask(),
+      { kind: 'review_handoff', pr: 12, scope: 'final', targets: ['web'] },
+      type,
+      APPROVED,
+    );
+    const h = setup({ state: handedOver });
+
+    const result = await agentMerge(h.ctx, 7, { pr: 12 });
+
+    expect(result.outcome).toBe('auto_merge');
+    const saved = await h.state();
+    expect(saved.prs).toHaveLength(1);
+    expect(saved.prs[0]).toMatchObject({ number: 12, scope: 'final', autoMergeHead: H });
+  });
+
+  it('reports a PR GitHub merged at once', async () => {
+    const h = setup();
+    h.tracker.mergeNow.add(12);
+
+    const result = await agentMerge(h.ctx, 7, { pr: 12 });
+
+    expect(result.outcome).toBe('merged');
+    expect(h.tracker.autoMerges).toHaveLength(1);
+  });
+
+  it.each(['enforce', 'observe'] as const)('refuses missing gates in %s mode and writes nothing', async mode => {
+    const h = setup({
+      cfg: { ...agentCfg, mode },
+      state: pulledTask({ evidence: [] }),
+      files: ['src/search.ts', 'src/other.ts'],
+    });
+    const before = await h.body();
+
+    const error = await refusal(agentMerge(h.ctx, 7, { pr: 12 }));
+
+    expect(error.message).toContain('PR #12 of #7 was not merged; nothing was written:');
+    expect(error.message).toContain('  - no review evidence for ');
+    expect(error.message).toContain("  - files outside the plan's touch list: src/other.ts");
+    expect(h.tracker.writes).toBe(0);
+    expect(h.tracker.autoMerges).toEqual([]);
+    expect(await h.body()).toBe(before);
+    expect((await h.state()).gaps ?? []).not.toContainEqual(expect.objectContaining({ rule: 'gate-not-passed' }));
+  });
+
+  it("leaves a risk-path PR to the owner and writes nothing", async () => {
+    const h = setup({
+      state: pulledTask({ stages: { planning: { ...pulledTask().stages.planning!, ready: { ...READY, touch: ['src', 'infra'] } } } }),
+      files: ['infra/main.tf'],
+    });
+
+    const result = await agentMerge(h.ctx, 7, { pr: 12 });
+
+    expect(result.outcome).toBe('owner');
+    expect(result.owner).toEqual(['PR #12 touches risk paths: infra/main.tf']);
+    expect(result.state).toBeUndefined();
+    expect(h.tracker.writes).toBe(0);
+    expect(h.tracker.autoMerges).toEqual([]);
+  });
+
+  it('refuses a risk-path PR with a missing gate and lists the risk line too', async () => {
+    const h = setup({ state: pulledTask({ evidence: [] }), files: ['infra/main.tf'] });
+
+    await expect(agentMerge(h.ctx, 7, { pr: 12 })).rejects.toThrow('  - PR #12 touches risk paths: infra/main.tf');
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('refuses a branch with no required status check', async () => {
+    const h = setup();
+    h.tracker.mergeSettings.requiredChecks = 0;
+
+    await expect(agentMerge(h.ctx, 7, { pr: 12 })).rejects.toThrow('has no required status check');
+    expect(h.tracker.writes).toBe(0);
+    expect(h.tracker.autoMerges).toEqual([]);
+  });
+
+  it('refuses under owner_only before reading anything', async () => {
+    const h = setup({ cfg: { ...agentCfg, mergePolicy: 'owner_only' } });
+    h.tracker.failNext('getTask');
+
+    await expect(agentMerge(h.ctx, 7, { pr: 12 })).rejects.toThrow(
+      'sdlc merge needs merge_policy: agent_when_green in sdlc.config.yaml (it is owner_only); the owner merges',
+    );
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('lists the handoff refusal of a task in Backlog', async () => {
+    const h = setup({ state: pulledTask({ status: 'backlog' }) });
+
+    await expect(agentMerge(h.ctx, 7, { pr: 12 })).rejects.toThrow(
+      '  - #7 is in Backlog: start a phase first with "sdlc stage start 7 <phase>"',
+    );
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('refuses a PR that is not linked, has a bad scope, merged already, or targets another branch', async () => {
+    const h = setup();
+    Object.assign(h.tracker.prs[0]!, { body: 'Related to #9\nScope: maybe', merged: true, baseRef: 'develop' });
+
+    const error = await refusal(agentMerge(h.ctx, 7, { pr: 12 }));
+
+    expect(error.message).toContain('  - PR #12 is not linked to #7 (add "Related to #7" to its body)');
+    expect(error.message).toContain('  - PR #12 has a "Scope:" line with no recognised value');
+    expect(error.message).toContain('  - PR #12 is merged already: run "sdlc reconcile --issue 7"');
+    expect(error.message).toContain('  - PR #12 targets develop, not main');
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('refuses a PR that does not exist', async () => {
+    const h = setup();
+
+    await expect(agentMerge(h.ctx, 7, { pr: 99 })).rejects.toThrow('PR #99 was not found');
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('does not retry a failed enable and writes no state', async () => {
+    const h = setup();
+    h.tracker.failNext('enableAutoMerge');
+
+    await expect(agentMerge(h.ctx, 7, { pr: 12 })).rejects.toThrow('enableAutoMerge failed for #7');
+    expect(h.tracker.autoMerges).toEqual([]);
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('says auto-merge is on when the state write fails after the enable', async () => {
+    const h = setup();
+    const before = await h.body();
+    h.tracker.failNext('writeState');
+
+    await expect(agentMerge(h.ctx, 7, { pr: 12 })).rejects.toThrow(
+      `auto-merge is on for PR #12 at ${H}, but the state of #7 was not saved: run "sdlc merge 7 --pr 12" again`,
+    );
+    expect(h.tracker.autoMerges).toHaveLength(1);
+    expect(await h.body()).toBe(before);
+  });
+});
+
+describe('sdlc merge', () => {
+  let exitCode: typeof process.exitCode;
+  beforeEach(() => {
+    exitCode = process.exitCode;
+  });
+  afterEach(() => {
+    process.exitCode = exitCode;
+  });
+
+  it('is a command with --pr and --json that is never queued', () => {
+    const merge = buildProgram({ makeContext: () => setup().ctx }).commands.find(c => c.name() === 'merge');
+
+    expect(merge).toBeDefined();
+    expect(merge!.options.map(o => o.long)).toEqual(expect.arrayContaining(['--pr', '--json']));
+    expect(isQueueableCommandPath('merge')).toBe(false);
+  });
+
+  it('prints the auto-merge line', async () => {
+    const h = setup();
+
+    await buildProgram({ makeContext: () => h.ctx }).parseAsync(['merge', '7', '--pr', '12'], { from: 'user' });
+
+    expect(h.out).toEqual([
+      `PR #12 of #7: auto-merge is on at ${H.slice(0, 12)}; GitHub merges it once the required checks pass`,
+    ]);
+    expect(process.exitCode).toBe(exitCode);
+  });
+
+  it("prints the owner line and exits 0", async () => {
+    const h = setup({
+      state: pulledTask({ stages: { planning: { ...pulledTask().stages.planning!, ready: { ...READY, touch: ['infra'] } } } }),
+      files: ['infra/main.tf'],
+    });
+
+    await buildProgram({ makeContext: () => h.ctx }).parseAsync(['merge', '7', '--pr', '12'], { from: 'user' });
+
+    expect(h.out).toEqual([
+      'PR #12 of #7 is the owner\'s merge: PR #12 touches risk paths: infra/main.tf. Hand it over with "sdlc review handoff 7 --pr 12" and wait.',
+    ]);
+    expect(process.exitCode).toBe(exitCode);
+  });
+
+  it('exits 1 on a refusal', async () => {
+    const h = setup({ state: pulledTask({ evidence: [] }) });
+
+    await buildProgram({ makeContext: () => h.ctx }).parseAsync(['merge', '7', '--pr', '12'], { from: 'user' });
+
+    expect(process.exitCode).toBe(1);
+    expect(h.err.join('\n')).toContain('PR #12 of #7 was not merged; nothing was written:');
+  });
+
+  it('prints the result as JSON with --json', async () => {
+    const h = setup();
+
+    await buildProgram({ makeContext: () => h.ctx }).parseAsync(['merge', '7', '--pr', '12', '--json'], { from: 'user' });
+
+    expect(JSON.parse(h.out[0] as string)).toMatchObject({ issue: 7, pr: 12, head: H, outcome: 'auto_merge' });
+  });
+});

@@ -26,6 +26,7 @@ import {
 } from './commands/githook.js';
 import { GIT_TIMEOUT_MS, registerHookCommand, type HookContext } from './commands/hook.js';
 import { registerInitCommand } from './commands/init.js';
+import { registerMergeCommand } from './commands/merge.js';
 import type { InstallContext, InstallContextFactory } from './commands/install.js';
 import { registerReconcileCommand } from './commands/reconcile.js';
 import { registerReleaseCommand } from './commands/release.js';
@@ -422,6 +423,7 @@ export function buildProgram(deps: CliDeps = {}): Command {
   registerStageCommand(program, makeContext);
   registerEvidenceCommand(program, makeContext);
   registerReviewCommand(program, makeContext);
+  registerMergeCommand(program, makeContext);
   registerGateCommand(program, makeGateContext);
   registerApproveCommand(program, makeContext);
   registerDeployCommand(program, makeContext);
