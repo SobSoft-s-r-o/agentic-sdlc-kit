@@ -5,11 +5,12 @@ import type { CommandContext } from '../../src/commands/context.js';
 import { loadConfig, typeRegistry, type Config } from '../../src/config/schema.js';
 import { newTask } from '../../src/core/stateMachine.js';
 import type { TaskState } from '../../src/core/types.js';
-import { statusReport } from '../../src/engine/status.js';
+import { flowReport, statusReport } from '../../src/engine/status.js';
 import type { GitRunner } from '../../src/install/provision.js';
 import { GROUP_LABEL } from '../../src/tracker/types.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 import { READY } from '../support/ready.js';
+import { recordCalls } from '../support/recordCalls.js';
 
 const cfg = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
 const types = typeRegistry(cfg);
@@ -845,5 +846,74 @@ describe('groups', () => {
 
     expect(report.pendingReconcile.map(a => [a.issue, a.kind])).toContainEqual([7, 'group_closed']);
     expect(h.tracker.issues.find(i => i.number === 7)?.open).toBe(true);
+  });
+});
+
+describe('flowReport', () => {
+  /** The clock reads 2026-06-01T00:00Z, so 30 days reach back to 2026-05-02T00:00Z. */
+  const done = (issue: number, doneAt: string): TaskState =>
+    task(issue, 'feature', { status: 'done', phase: 'delivery', outcome: 'completed', waitingOn: 'none', doneAt, updatedAt: doneAt });
+  let h: ReturnType<typeof setup>;
+
+  beforeEach(() => {
+    h = setup();
+    // Done 5 days ago, issue created 9 days ago: a lead time of 4 days.
+    h.tracker.seedTask(done(1, ago(5)), { open: false, updatedAt: ago(5), createdAt: ago(9), closedAt: ago(5) });
+    // Done 40 days ago: closed before a 30-day window, inside a 60-day one.
+    h.tracker.seedTask(done(2, ago(40)), { open: false, updatedAt: ago(40), createdAt: ago(46), closedAt: ago(40) });
+    h.tracker.seedTask(task(3, 'feature', { status: 'in_progress', phase: 'implementation' }), { updatedAt: ago(100) });
+  });
+
+  it('makes one scan, of the open tasks and those closed since the start of the window, and nothing else', async () => {
+    const { tracker, calls } = recordCalls(h.tracker);
+
+    await flowReport({ ...h.ctx, tracker }, { days: 30 });
+
+    expect(calls).toEqual([{ method: 'scanTasks', args: [{ closedSince: '2026-05-02' }] }]);
+  });
+
+  it('reads the closed tasks back to the start of the window, in UTC, whatever the time of day', async () => {
+    const scan = vi.spyOn(h.tracker, 'scanTasks');
+
+    await flowReport({ ...h.ctx, now: () => '2026-06-01T15:30:00.000Z' }, { days: 7 });
+
+    expect(scan).toHaveBeenCalledWith({ closedSince: '2026-05-25' });
+  });
+
+  it('counts the tasks that were done in the window, and the window is --days wide', async () => {
+    const thirty = (await flowReport(h.ctx, { days: 30 })).flow;
+    const sixty = (await flowReport(h.ctx, { days: 60 })).flow;
+
+    expect(thirty).toMatchObject({ days: 30, to: NOW, from: ago(30) });
+    expect(thirty.leadTime).toEqual({ n: 1, medianMs: 4 * DAY, p85Ms: 4 * DAY, clamped: 0 });
+    expect(sixty).toMatchObject({ days: 60, from: ago(60) });
+    expect(sixty.leadTime.n).toBe(2);
+  });
+
+  it('knows which task types end on a deploy from the configuration', async () => {
+    h.tracker.seedTask(done(4, ago(2)), { open: false, updatedAt: ago(2), createdAt: ago(3) });
+    // Merged 12 hours before it was done: a deploy wait for a feature, which ends on a deploy.
+    const merged = done(5, ago(1));
+    h.tracker.seedTask({ ...merged, finalMergedAt: ago(1, 12) }, { open: false, updatedAt: ago(1), createdAt: ago(3) });
+
+    const { flow } = await flowReport(h.ctx, { days: 30 });
+
+    expect(flow.deployWait).toEqual({ n: 1, medianMs: 12 * HOUR, p85Ms: 12 * HOUR, clamped: 0 });
+  });
+
+  it('fails with the scan\'s own error, as when a closed-issue list was cut', async () => {
+    const cut = new Error('gh issue list returned 1000 results, its limit of 1000; some may be missing');
+    vi.spyOn(h.tracker, 'scanTasks').mockRejectedValue(cut);
+
+    await expect(flowReport(h.ctx, { days: 30 })).rejects.toBe(cut);
+  });
+
+  it('refuses a window that starts before any date that can be read, without asking GitHub', async () => {
+    const scan = vi.spyOn(h.tracker, 'scanTasks');
+
+    await expect(flowReport(h.ctx, { days: Number.MAX_SAFE_INTEGER })).rejects.toThrow(RangeError);
+    await expect(flowReport({ ...h.ctx, now: () => 'yesterday' }, { days: 30 })).rejects.toThrow(RangeError);
+
+    expect(scan).not.toHaveBeenCalled();
   });
 });

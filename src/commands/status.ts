@@ -1,14 +1,19 @@
 import type { Command } from 'commander';
 import { WIP_COLUMN_LABELS, type WipCount } from '../core/flow.js';
+import type { Durations, FlowNumbers } from '../core/flowNumbers.js';
 import { displayPhase, STATUS_LABELS } from '../core/projection.js';
 import type { ReconcileAction } from '../engine/reconcile.js';
-import { statusReport, type GroupSummary, type StatusReport, type TaskSummary } from '../engine/status.js';
+import { flowReport, statusReport, type GroupSummary, type StatusReport, type TaskSummary } from '../engine/status.js';
 import type { OrphanWorktree } from '../git/worktrees.js';
 import { createGitRunner } from '../install/provision.js';
 import { runCommand, type ContextFactory } from './context.js';
 import { taskIssueOf } from './githook.js';
 
 const DEFAULT_STALE_DAYS = '7';
+
+/** The window of `--flow` when `--days` is not given, and the longest one it accepts. */
+const DEFAULT_FLOW_DAYS = 30;
+const MAX_FLOW_DAYS = 3650;
 
 /** Listing worktrees reads local files only; a git that takes longer is not worth waiting for. */
 const GIT_TIMEOUT_MS = 10_000;
@@ -21,6 +26,16 @@ export function parseStaleDays(value: string): number {
     throw new Error(`Invalid --stale-days "${value}" (expected a positive integer such as 7)`);
   }
   return days;
+}
+
+/** `value` as a whole number of days from 1 to `MAX_FLOW_DAYS`; anything else (`0`, `1.5`, `7d`, `3651`, ...) is an error. */
+export function parseFlowDays(value: string): number {
+  const text = value.trim();
+  const flowDays = /^\d+$/.test(text) ? Number(text) : 0;
+  if (!Number.isSafeInteger(flowDays) || flowDays < 1 || flowDays > MAX_FLOW_DAYS) {
+    throw new Error(`Invalid --days "${value}" (expected a whole number from 1 to ${MAX_FLOW_DAYS}, such as ${DEFAULT_FLOW_DAYS})`);
+  }
+  return flowDays;
 }
 
 const days = (count: number): string => `${count} day${count === 1 ? '' : 's'}`;
@@ -112,7 +127,86 @@ export function describeStatus(report: StatusReport, staleDays: number): string 
   return blocks.join('\n\n');
 }
 
-/** Registers `sdlc status [--stale-days 7] [--all] [--json]`. */
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+
+/** A length of time as one decimal of days (`3.2d`), or of hours when it is under a day (`7.5h`). */
+function span(ms: number): string {
+  const hours = Math.round((ms / HOUR_MS) * 10) / 10;
+  // 23.96 hours would print as 24.0h: that is a day.
+  return ms < DAY_MS && hours < 24 ? `${hours.toFixed(1)}h` : `${(ms / DAY_MS).toFixed(1)}d`;
+}
+
+/** `median 3.2d, 85% 6.0d, n=7`, with `, 1 clamped` for durations that ran backwards; `no tasks` without any. */
+function durationsLine({ n, medianMs, p85Ms, clamped }: Durations): string {
+  if (n === 0 || medianMs === undefined || p85Ms === undefined) return 'no tasks';
+  return [`median ${span(medianMs)}`, `85% ${span(p85Ms)}`, `n=${n}`, ...(clamped > 0 ? [`${clamped} clamped`] : [])].join(', ');
+}
+
+const taskCount = (count: number): string => `${count} task${count === 1 ? '' : 's'}`;
+
+/** `#6 Pick a design (blocked for 1.0d, waiting on owner)`; the time is `an unknown time` when the state has no open period. */
+function blockedLine(task: FlowNumbers['blockedNow'][number]): string {
+  const details = [
+    `blocked for ${task.sinceMs === undefined ? 'an unknown time' : span(task.sinceMs)}`,
+    ...(task.waitingOn === 'none' ? [] : [`waiting on ${task.waitingOn}`]),
+  ];
+  return `  #${task.issue} ${task.title} (${details.join(', ')})`;
+}
+
+/** The longest blocked first, those blocked for an unknown time last, then by issue number. */
+function byTimeBlocked(a: FlowNumbers['blockedNow'][number], b: FlowNumbers['blockedNow'][number]): number {
+  if (a.sinceMs === b.sinceMs) return a.issue - b.issue;
+  if (a.sinceMs === undefined) return 1;
+  if (b.sinceMs === undefined) return -1;
+  return b.sinceMs - a.sinceMs || a.issue - b.issue;
+}
+
+/**
+ * Plain-text flow numbers: the window, lead time, cycle time and the wait for a deploy (median, 85th percentile
+ * and how many tasks), throughput per ISO week, the tasks blocked now, the time blocked of the tasks done in the
+ * window (a time that is not known is said to be unknown, never counted as 0) and the cancelled tasks, then a
+ * note for each count of Done times that are not exact.
+ */
+export function describeFlow({ flow }: { flow: FlowNumbers }): string {
+  const { blockedNow, blockedTime } = flow;
+  const timeBlocked =
+    blockedTime.tasks === 0
+      ? blockedTime.unknown === 0
+        ? 'no tasks'
+        : `unknown for ${blockedTime.unknown}`
+      : `${span(blockedTime.totalMs)} over ${taskCount(blockedTime.tasks)}${blockedTime.unknown > 0 ? `, unknown for ${blockedTime.unknown}` : ''}`;
+
+  const blocks = [
+    `Flow, last ${days(flow.days)} (${flow.from.slice(0, 10)} to ${flow.to.slice(0, 10)})`,
+    [
+      `Lead time:       ${durationsLine(flow.leadTime)}`,
+      `Cycle time:      ${durationsLine(flow.cycleTime)}`,
+      `Wait for deploy: ${durationsLine(flow.deployWait)}`,
+    ].join('\n'),
+    [`Throughput: ${flow.throughput.averagePerWeek.toFixed(1)} per week`, ...flow.throughput.weeks.map(({ week, done }) => `  ${week}: ${done}`)].join('\n'),
+    blockedNow.length === 0 ? 'Blocked now: none' : ['Blocked now:', ...[...blockedNow].sort(byTimeBlocked).map(blockedLine)].join('\n'),
+    [`Time blocked: ${timeBlocked}`, `Cancelled: ${flow.cancelled}`].join('\n'),
+  ];
+  const notes = [
+    ...(flow.doneFromClosedAt > 0 ? [`Note: Done time taken from the issue's close time for ${flow.doneFromClosedAt} of the tasks above.`] : []),
+    ...(flow.unknownDone > 0
+      ? [`Note: ${flow.unknownDone} done ${flow.unknownDone === 1 ? 'task has' : 'tasks have'} no readable done time and ${flow.unknownDone === 1 ? 'is' : 'are'} not counted.`]
+      : []),
+  ];
+  if (notes.length > 0) blocks.push(notes.join('\n'));
+  return blocks.join('\n\n');
+}
+
+interface StatusOptions {
+  staleDays: string;
+  all?: boolean;
+  flow?: boolean;
+  days?: string;
+  json?: boolean;
+}
+
+/** Registers `sdlc status [--stale-days 7] [--all] [--json]` and `sdlc status --flow [--days 30] [--json]`. */
 export function registerStatusCommand(program: Command, makeContext: ContextFactory): void {
   program
     .command('status')
@@ -123,12 +217,34 @@ export function registerStatusCommand(program: Command, makeContext: ContextFact
       DEFAULT_STALE_DAYS,
     )
     .option('--all', 'also read tasks closed longer ago than reconcile.closed_lookback_days')
+    .option('--flow', 'show flow numbers (lead time, cycle time, wait for deploy, throughput, blocked work) instead of the status')
+    .option('--days <days>', `with --flow, the number of days to look back, from 1 to ${MAX_FLOW_DAYS} (default ${DEFAULT_FLOW_DAYS})`)
     .option('--json', 'print machine-readable JSON')
-    .action(async (options: { staleDays: string; all?: boolean; json?: boolean }) => {
+    .action(async (options: StatusOptions, command: Command) => {
+      if (options.flow === true) {
+        let flowDays = DEFAULT_FLOW_DAYS;
+        await runCommand(
+          // A refused option is reported before the config is read or anything is asked of GitHub.
+          () => {
+            // `--stale-days` has a default, so only a value that was typed counts as combined.
+            if (options.all === true || command.getOptionValueSource('staleDays') === 'cli') {
+              throw new Error('--flow cannot be combined with --all or --stale-days');
+            }
+            if (options.days !== undefined) flowDays = parseFlowDays(options.days);
+            return makeContext();
+          },
+          options,
+          ctx => flowReport(ctx, { days: flowDays }),
+          describeFlow,
+        );
+        return;
+      }
+
       let staleDays = 0;
       await runCommand(
         // A bad --stale-days is reported before the config is read or anything is asked of GitHub.
         () => {
+          if (options.days !== undefined) throw new Error('--days needs --flow');
           staleDays = parseStaleDays(options.staleDays);
           return makeContext();
         },
