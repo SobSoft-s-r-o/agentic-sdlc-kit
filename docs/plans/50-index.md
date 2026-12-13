@@ -9,9 +9,12 @@ Goal: step 5 of #37. `sdlc status --flow` reports lead time, cycle time, wait fo
 
 ## Files
 - Spec: docs/superpowers/specs/2026-12-13-flow-numbers-design.md
+- Plan: docs/superpowers/plans/2026-12-13-flow-numbers.md (6 tasks)
 
 ## Done
 - Design written; builder check answered in the spec.
+- Design approved by the owner on 2026-12-13 ("schvaľujem #50").
+- Plan written.
 
 ## Next
-- Owner approves the published design, then the plan.
+- Owner approves the plan, then subagent-driven-development.
