@@ -59,7 +59,7 @@ export function renderStateComment(state: TaskState): string {
  * the marker (an ordinary comment); throws `StateCommentError` when it does but the state is
  * unusable: no JSON fence, malformed JSON, an unsupported schema, or a missing or mistyped
  * `issue`, `status`, `phase`, `type`, `updatedAt`, `targets`, `pendingTargets`, `prs`,
- * `evidence` or `stages`, or a mistyped optional `typeChanges`, `gaps` or `gates` (the error names the field).
+ * `evidence` or `stages`, or a mistyped optional `typeChanges`, `gaps`, `lastUnsafeGapAt` or `gates` (the error names the field).
  */
 export function parseStateComment(body: string): TaskState | null {
   const start = body.trimStart();
@@ -111,6 +111,9 @@ export function parseStateComment(body: string): TaskState | null {
         'state comment has invalid "gaps": every entry needs string at, rule, text and harness, and boolean blocked',
       );
     }
+  }
+  if (candidate.lastUnsafeGapAt !== undefined && typeof candidate.lastUnsafeGapAt !== 'string') {
+    throw new StateCommentError('state comment has invalid "lastUnsafeGapAt": expected a string');
   }
   if (candidate.gates !== undefined) {
     if (!Array.isArray(candidate.gates)) {

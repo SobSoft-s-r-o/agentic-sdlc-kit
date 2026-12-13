@@ -1420,6 +1420,48 @@ describe('gap_recorded', () => {
     ...overrides,
   });
 
+  it('keeps the newest time of an unblocked unsafe gap in lastUnsafeGapAt, past the MAX_GAPS cap', () => {
+    const harmless = (n: number) => gap(n, { rule: 'subagent-tier', text: `tier ${n}` });
+    const first = applyEvent(
+      fresh('feature'),
+      { kind: 'gap_recorded', gaps: [gap(1, { rule: 'force-push' }), gap(9, { rule: 'rm-rf', blocked: true }), harmless(10)] },
+      feature,
+      ts(20),
+    );
+    expect(first.lastUnsafeGapAt).toBe(ts(1));
+
+    const later = applyEvent(
+      first,
+      { kind: 'gap_recorded', gaps: Array.from({ length: MAX_GAPS + 1 }, (_, i) => harmless(30 + i)) },
+      feature,
+      ts(80),
+    );
+    expect(later.gaps?.some(entry => entry.rule === 'force-push')).toBe(false);
+    expect(later.lastUnsafeGapAt).toBe(ts(1));
+
+    const newer = applyEvent(later, { kind: 'gap_recorded', gaps: [gap(5, { rule: 'agent-merge' }), gap(90, { rule: 'ai-cli' })] }, feature, ts(95));
+    expect(newer.lastUnsafeGapAt).toBe(ts(90));
+    const older = applyEvent(newer, { kind: 'gap_recorded', gaps: [gap(2, { rule: 'no-verify', text: 'old' })] }, feature, ts(96));
+    expect(older.lastUnsafeGapAt).toBe(ts(90));
+  });
+
+  it('keeps an unreadable time of an unsafe gap in lastUnsafeGapAt, so it never clears the owner gate', () => {
+    const first = applyEvent(fresh('feature'), { kind: 'gap_recorded', gaps: [gap(1, { rule: 'force-push', at: 'garbage' })] }, feature, ts(5));
+    expect(first.lastUnsafeGapAt).toBe('garbage');
+    const next = applyEvent(first, { kind: 'gap_recorded', gaps: [gap(9, { rule: 'force-push', text: 'b' })] }, feature, ts(10));
+    expect(next.lastUnsafeGapAt).toBe('garbage');
+  });
+
+  it('sets no lastUnsafeGapAt for harmless or blocked gaps', () => {
+    const next = applyEvent(
+      fresh('feature'),
+      { kind: 'gap_recorded', gaps: [gap(1, { rule: 'subagent-tier' }), gap(2, { rule: 'force-push', blocked: true })] },
+      feature,
+      ts(5),
+    );
+    expect(next).not.toHaveProperty('lastUnsafeGapAt');
+  });
+
   it('appends gaps to a state that has none', () => {
     const next = applyEvent(fresh('feature'), { kind: 'gap_recorded', gaps: [gap(1), gap(2)] }, feature, ts(5));
     expect(next.gaps).toEqual([gap(1), gap(2)]);
@@ -1479,7 +1521,8 @@ describe('gap_recorded', () => {
   it('changes neither status, phase, waitingOn nor updatedAt: a note is not work on the task', () => {
     const inReview = featureInReview(['web']);
     const next = applyEvent(inReview, { kind: 'gap_recorded', gaps: [gap(1)] }, feature, ts(30));
-    expect(next).toEqual({ ...inReview, gaps: [gap(1)] });
+    // `plan-not-approved` is an unsafe rule, so its time is kept as well.
+    expect(next).toEqual({ ...inReview, gaps: [gap(1)], lastUnsafeGapAt: ts(1) });
     expect(next.updatedAt).toBe(inReview.updatedAt);
   });
 

@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildProgram } from '../../src/cli.js';
 import type { CommandContext } from '../../src/commands/context.js';
@@ -75,10 +78,17 @@ function setup(options: { cfg?: Config; state?: TaskState; files?: string[]; mai
   tracker.prFiles.set(12, options.files ?? ['src/search.ts']);
   const out: unknown[] = [];
   const err: string[] = [];
-  const ctx: CommandContext = { tracker, cfg, now: () => NOW, out: data => out.push(data), err: text => err.push(text) };
+  // The main checkout, whose .sdlc/cache/ holds the gaps the hooks logged and `sdlc sync` has not flushed yet.
+  const repoRoot = mkdtempSync(join(tmpdir(), 'sdlc-merge-'));
+  const ctx: CommandContext = { tracker, cfg, now: () => NOW, out: data => out.push(data), err: text => err.push(text), repoRoot };
   const state = async () => (await tracker.getTask(7)).state;
   const body = async () => (await tracker.getTask(7)).stateCommentBody;
-  return { tracker, ctx, out, err, state, body };
+  /** Writes `lines` (objects as JSON, strings as they are) to the cache file `file` of the main checkout. */
+  const logLocally = (file: string, lines: unknown[]) => {
+    mkdirSync(join(repoRoot, '.sdlc', 'cache'), { recursive: true });
+    writeFileSync(join(repoRoot, '.sdlc', 'cache', file), lines.map(line => (typeof line === 'string' ? line : JSON.stringify(line))).join('\n') + '\n');
+  };
+  return { tracker, ctx, out, err, state, body, repoRoot, logLocally };
 }
 
 describe('agentMerge', () => {
@@ -304,6 +314,46 @@ describe('agentMerge', () => {
     expect(error.message).toContain('  - PR #12 has a "Scope:" line with no recognised value');
     expect(error.message).toContain('  - PR #12 is merged already: run "sdlc reconcile --issue 7"');
     expect(error.message).toContain('  - PR #12 targets develop, not main');
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('refuses while gaps of the task, or of no task, are only in the local log, and writes nothing', async () => {
+    const h = setup();
+    const logged = (extra: object) => ({ at: NOW, rule: 'subagent-tier', text: 't', harness: 'claude', blocked: false, ...extra });
+    h.logLocally('gaps.jsonl', [logged({ issue: 7 }), logged({ issue: 8 }), 'not json', { issue: 7 }]);
+    h.logLocally('gaps.jsonl.syncing', [logged({ rule: 'force-push' })]);
+
+    const error = await refusal(agentMerge(h.ctx, 7, { pr: 12 }));
+
+    expect(error.message).toContain('  - 2 gap(s) for #7 are only in the local log: run "sdlc sync", then "sdlc merge" again');
+    expect(h.tracker.writes).toBe(0);
+    expect(h.tracker.autoMerges).toEqual([]);
+  });
+
+  it('goes ahead when the local log holds only gaps of other tasks', async () => {
+    const h = setup();
+    h.logLocally('gaps.jsonl', [{ at: NOW, rule: 'force-push', text: 't', harness: 'claude', blocked: false, issue: 8 }]);
+
+    expect((await agentMerge(h.ctx, 7, { pr: 12 })).outcome).toBe('auto_merge');
+  });
+
+  it('refuses when the local log cannot be read', async () => {
+    const h = setup();
+    mkdirSync(join(h.repoRoot, '.sdlc', 'cache', 'gaps.jsonl'), { recursive: true });
+
+    const error = await refusal(agentMerge(h.ctx, 7, { pr: 12 }));
+
+    expect(error.message).toMatch(/ {2}- cannot read the local gap log \.sdlc\/cache\/gaps\.jsonl: .*EISDIR/);
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('refuses when there is no main checkout to read the local log from', async () => {
+    const h = setup();
+    delete h.ctx.repoRoot;
+
+    const error = await refusal(agentMerge(h.ctx, 7, { pr: 12 }));
+
+    expect(error.message).toContain('  - cannot read the local gap log: no main checkout (run sdlc merge inside the repository)');
     expect(h.tracker.writes).toBe(0);
   });
 

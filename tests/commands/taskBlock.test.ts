@@ -1,3 +1,5 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -71,6 +73,8 @@ function setup(state: TaskState = pulledTask()) {
     now: () => new Date(Date.UTC(2026, 5, 1, 0, 0, ++tick)).toISOString(),
     out: data => out.push(data),
     err: text => err.push(text),
+    // An empty main checkout: no gap waits in the local log for `sdlc merge`.
+    repoRoot: mkdtempSync(join(tmpdir(), 'sdlc-block-')),
   };
   const state7 = async () => (await tracker.getTask(7)).state;
   /** The newest comment on the issue that is not the hidden state comment. */

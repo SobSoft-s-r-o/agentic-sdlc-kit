@@ -267,6 +267,12 @@ export interface TaskState {
   typeChanges?: TypeChange[];
   /** Rule gaps recorded by the harness hooks, newest last, capped; absent in state written before it existed. */
   gaps?: Gap[];
+  /**
+   * The newest `at` of an unblocked gap of an unsafe rule (`UNSAFE_GAP_RULES`) ever recorded, kept when the gap itself
+   * is pushed out of the capped `gaps`; an unreadable time is kept over any other. Absent in state written before it
+   * existed and on a task with no such gap.
+   */
+  lastUnsafeGapAt?: string;
   /** Quality gate runs, one per gate and commit, newest last, capped; absent in state written before it existed. */
   gates?: GateRecord[];
   updatedAt: string;

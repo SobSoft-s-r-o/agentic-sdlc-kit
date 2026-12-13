@@ -1,5 +1,6 @@
 import { STATUS_LABELS } from './projection.js';
 import type { Approval, EndsOn, Gap, Phase, PrRecord, TaskEvent, TaskState, TaskTypeDef } from './types.js';
+import { UNSAFE_GAP_RULES } from './unsafeGaps.js';
 
 export class TransitionError extends Error {
   constructor(message: string) {
@@ -140,6 +141,21 @@ function mergeGaps(existing: readonly Gap[], incoming: readonly Gap[]): Gap[] {
   }
   const merged = [...newest.values()].sort((a, b) => gapTime(a) - gapTime(b));
   return merged.slice(-MAX_GAPS);
+}
+
+/**
+ * The new `lastUnsafeGapAt`: the newest `at` of `previous` and the unblocked gaps of an unsafe rule in `incoming`, or
+ * `undefined` when there is none. A time that cannot be read is kept over any other (the first one met, `previous`
+ * first), so a date that cannot be ordered never clears the owner gate.
+ */
+function newestUnsafeGapAt(previous: string | undefined, incoming: readonly Gap[]): string | undefined {
+  const times = [
+    ...(previous === undefined ? [] : [previous]),
+    ...incoming.filter(gap => !gap.blocked && UNSAFE_GAP_RULES.has(gap.rule)).map(gap => gap.at),
+  ];
+  const unreadable = times.find(at => Number.isNaN(Date.parse(at)));
+  if (unreadable !== undefined) return unreadable;
+  return times.reduce<string | undefined>((newest, at) => (newest === undefined || isAfter(at, newest) ? at : newest), undefined);
 }
 
 /** De-duplicated concatenation, keeping first-seen order. */
@@ -553,6 +569,8 @@ export function applyEvent(state: TaskState, event: TaskEvent, type: TaskTypeDef
 
     case 'gap_recorded': {
       next.gaps = mergeGaps(state.gaps ?? [], event.gaps);
+      const unsafeAt = newestUnsafeGapAt(state.lastUnsafeGapAt, event.gaps);
+      if (unsafeAt !== undefined) next.lastUnsafeGapAt = unsafeAt;
       // A note is not work on the task: `updatedAt` stays, so a flush of old gaps never makes a stale task look fresh.
       return next;
     }

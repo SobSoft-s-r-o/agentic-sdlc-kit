@@ -128,6 +128,14 @@ describe('parseStateComment', () => {
     expect(() => parseStateComment(render({}))).toThrow('"gaps"');
   });
 
+  it('round-trips lastUnsafeGapAt, reads state written before it existed, and refuses one that is not a string', () => {
+    const marked: TaskState = { ...base(), lastUnsafeGapAt: '2026-01-02T00:00:00.000Z' };
+    expect(parseStateComment(renderStateComment(marked))).toStrictEqual(marked);
+    expect(parseStateComment(renderStateComment(base()))).not.toHaveProperty('lastUnsafeGapAt');
+    const malformed = renderStateComment({ ...base(), lastUnsafeGapAt: 5 } as unknown as TaskState);
+    expect(() => parseStateComment(malformed)).toThrow('invalid "lastUnsafeGapAt"');
+  });
+
   it('round-trips recorded gates, reads state written before they existed, and refuses a malformed list', () => {
     const gated: TaskState = {
       ...base(),

@@ -5,6 +5,8 @@ import { parsePrBody } from '../core/prBody.js';
 import { applyEvent, TransitionError } from '../core/stateMachine.js';
 import { ConfigError } from '../core/taskTypes.js';
 import { shortSha } from '../core/text.js';
+import { CACHE_DIR, GAPS_FILE, isLoggedGap, readJsonLines } from '../hooks/localLog.js';
+import { GAPS_SYNCING_FILE } from '../outbox/outbox.js';
 import type { TaskState } from '../core/types.js';
 import {
   CommandError,
@@ -61,6 +63,27 @@ async function mainMergeConfig(
   }
 }
 
+/**
+ * Why the hooks' local log stops the merge, or `undefined`: a gap logged for `issue`, or for no task, that
+ * `sdlc sync` has not written to the task yet (in `gaps.jsonl`, or taken into `gaps.jsonl.syncing` by a sync that
+ * runs or died) is one the gates cannot see. The log lives in the main checkout (`ctx.repoRoot`), whichever worktree
+ * runs the command. A missing file is an empty log; a file that cannot be read, or no main checkout, refuses.
+ */
+async function localGapProblem(ctx: CommandContext, issue: number): Promise<string | undefined> {
+  const root = ctx.repoRoot;
+  if (root === undefined) return 'cannot read the local gap log: no main checkout (run sdlc merge inside the repository)';
+  let count = 0;
+  for (const file of [GAPS_FILE, GAPS_SYNCING_FILE]) {
+    try {
+      const lines = await readJsonLines<unknown>(root, file);
+      count += lines.filter(line => isLoggedGap(line) && (line.issue === undefined || line.issue === issue)).length;
+    } catch (error) {
+      return `cannot read the local gap log ${CACHE_DIR}/${file}: ${reasonOf(error)}`;
+    }
+  }
+  return count > 0 ? `${count} gap(s) for #${issue} are only in the local log: run "sdlc sync", then "sdlc merge" again` : undefined;
+}
+
 /** A `TransitionError` or `ConfigError` as a problem to list; anything else is rethrown. */
 function problemOf(error: unknown): string {
   if (error instanceof TransitionError || error instanceof ConfigError) return error.message;
@@ -104,6 +127,8 @@ export async function agentMerge(ctx: CommandContext, issue: number, input: { pr
 
   const problems: string[] = [];
   if (main.problem !== undefined) problems.push(main.problem);
+  const localGaps = await localGapProblem(ctx, issue);
+  if (localGaps !== undefined) problems.push(localGaps);
   const unlinked = unlinkedProblem(pr, issue);
   if (unlinked !== undefined) problems.push(unlinked);
   const badScope = scopeProblem(pr);

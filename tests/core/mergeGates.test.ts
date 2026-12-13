@@ -10,7 +10,7 @@ import {
   pickMergeMethod,
   UNSAFE_GAP_RULES,
 } from '../../src/core/mergeGates.js';
-import { newTask } from '../../src/core/stateMachine.js';
+import { applyEvent, newTask } from '../../src/core/stateMachine.js';
 import { BUILTIN_TYPES } from '../../src/core/taskTypes.js';
 import type { EvidenceRecord, Gap, GapRule, GateRecord, MergeSettings, TaskState } from '../../src/core/types.js';
 import { READY } from '../support/ready.js';
@@ -307,6 +307,26 @@ describe('gapsSincePlan', () => {
       gaps: [gap('force-push', ts(5)), gap('subagent-tier', ts(6)), gap('agent-merge', ts(30))],
     };
     expect(gapsSincePlan(state).map(entry => entry.rule)).toEqual(['force-push', 'agent-merge']);
+  });
+
+  it('leaves the merge to the owner when an unsafe gap was pushed out of the list by 21 later harmless gaps', () => {
+    const recorded = applyEvent(base(), { kind: 'gap_recorded', gaps: [gap('force-push', ts(30))] }, feature, ts(30));
+    const harmless = Array.from({ length: 21 }, (_, i) => ({ ...gap('subagent-tier', ts(40 + i)), text: `tier ${i}` }));
+    const pushedOut: TaskState = { ...applyEvent(recorded, { kind: 'gap_recorded', gaps: harmless }, feature, ts(70)), gates: [gateRecord(H)], evidence: [evidence('review', H)] };
+    expect(pushedOut.gaps?.some(entry => entry.rule === 'force-push')).toBe(false);
+
+    expect(gapsSincePlan(pushedOut)).toEqual([]);
+    expect(checkMergeGates(input(pushedOut)).owner).toEqual([
+      `an unsafe gap was recorded at ${ts(30)}, after the plan was approved; it is no longer among the task's last gaps`,
+    ]);
+  });
+
+  it('counts lastUnsafeGapAt once, beside the listed gaps, and not when it is before the plan approval', () => {
+    const listed: TaskState = { ...green(), gaps: [gap('force-push', ts(30))], lastUnsafeGapAt: ts(30) };
+    expect(checkMergeGates(input(listed)).owner).toEqual([`gaps since the plan was approved: force-push at ${ts(30)}`]);
+    expect(checkMergeGates(input({ ...green(), lastUnsafeGapAt: ts(5) })).owner).toEqual([]);
+    expect(checkMergeGates(input({ ...green(), lastUnsafeGapAt: ts(20) })).owner).toEqual([]);
+    expect(checkMergeGates(input({ ...green(), lastUnsafeGapAt: 'garbage' })).owner).toHaveLength(1);
   });
 
   it('has no gaps for a state without any', () => {

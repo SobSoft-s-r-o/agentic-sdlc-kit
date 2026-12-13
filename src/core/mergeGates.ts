@@ -3,30 +3,10 @@ import { taskGateProblem } from './gate.js';
 import { compileGlob } from './glob.js';
 import { isAfter } from './stateMachine.js';
 import { shortSha } from './text.js';
-import type { EvidenceRecord, Gap, GapRule, HeadEvidenceKind, MergeMethod, MergeSettings, TaskState } from './types.js';
+import type { EvidenceRecord, Gap, HeadEvidenceKind, MergeMethod, MergeSettings, TaskState } from './types.js';
+import { UNSAFE_GAP_RULES } from './unsafeGaps.js';
 
-/**
- * The rules whose gaps stop an agent from merging on its own: a gap of one of them, recorded after the plan was
- * approved, is something the owner must have seen first (the merge goes to the owner instead). They are the rules
- * that break a hard rule of the kit: a bypassed check, a force push or `rm -rf`, a merge the agent was not to make,
- * another AI CLI, a changed mode, a spoofed hook, a removed kit, a pruned worktree, or work before the plan was
- * approved. The rules that only warn (a gate not passed, a subagent role or tier, a protected path, no task, a task
- * that is done or not started, a PR head that changed) do not stop it: the gates look at those themselves.
- */
-export const UNSAFE_GAP_RULES: ReadonlySet<GapRule> = new Set<GapRule>([
-  'no-verify',
-  'force-push',
-  'rm-rf',
-  'admin-merge',
-  'api-merge',
-  'agent-merge',
-  'plan-not-approved',
-  'ai-cli',
-  'mode-change',
-  'hook-spoof',
-  'kit-removal',
-  'worktree-prune',
-]);
+export { UNSAFE_GAP_RULES } from './unsafeGaps.js';
 
 /** A message names at most this many files; the rest are counted. */
 const MAX_LISTED_FILES = 8;
@@ -48,6 +28,17 @@ export function gapsSincePlan(state: TaskState): Gap[] {
       UNSAFE_GAP_RULES.has(gap.rule) &&
       (approvedAt === undefined || !readable(gap.at) || !readable(approvedAt) || isAfter(gap.at, approvedAt)),
   );
+}
+
+/**
+ * `lastUnsafeGapAt` of the task when it counts against the plan: after the plan was approved, or with no approval, or
+ * when either time cannot be read; otherwise `undefined`. It outlives the gap list, which keeps only the newest gaps.
+ */
+export function unsafeGapAtSincePlan(state: TaskState): string | undefined {
+  const at = state.lastUnsafeGapAt;
+  if (at === undefined) return undefined;
+  const approvedAt = state.stages.planning?.approval?.at;
+  return approvedAt === undefined || !readable(at) || !readable(approvedAt) || isAfter(at, approvedAt) ? at : undefined;
 }
 
 /**
@@ -107,7 +98,8 @@ export interface MergeGateResult {
  * security evidence for the head when the PR touches a security path; every changed file inside the plan's touch list
  * (skipped when the plan has no Ready record). `owner` (not the agent's to clear): the PR changes a file that is
  * always the owner's merge (`isOwnerMergePath`: the config, `.sdlc/`, the harness settings, the workflows); the PR
- * touches a risk path; an unsafe gap was recorded since the plan was approved. A merge goes ahead only when both lists are empty.
+ * touches a risk path; an unsafe gap was recorded since the plan was approved (one listed in `gaps`, or one only
+ * `lastUnsafeGapAt` still remembers). A merge goes ahead only when both lists are empty.
  */
 export function checkMergeGates(input: MergeGateInput): MergeGateResult {
   const { state, issue, pr, head, files, riskPaths, securityPaths } = input;
@@ -153,8 +145,12 @@ export function checkMergeGates(input: MergeGateInput): MergeGateResult {
   if (risky.length > 0) owner.push(`PR #${pr} touches risk paths: ${listFiles(risky)}`);
 
   const gaps = gapsSincePlan(state);
+  const stickyAt = unsafeGapAtSincePlan(state);
   if (gaps.length > 0) {
     owner.push(`gaps since the plan was approved: ${gaps.map(gap => `${gap.rule} at ${gap.at}`).join(', ')}`);
+  } else if (stickyAt !== undefined) {
+    // The gap itself was pushed out of the capped list by later ones; the time it was recorded at was kept.
+    owner.push(`an unsafe gap was recorded at ${stickyAt}, after the plan was approved; it is no longer among the task's last gaps`);
   }
 
   return { missing, owner };
