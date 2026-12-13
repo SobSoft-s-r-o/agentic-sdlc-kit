@@ -867,6 +867,28 @@ export class GitHubTracker implements Tracker {
   }
 
   /**
+   * `GET repos/{repo}/contents/{path}?ref=<default branch>`, decoded from base64. A 404 is no such file (`undefined`);
+   * anything but a file whose content GitHub inlines as base64 rejects, so a caller never reads a part or a guess.
+   */
+  async readDefaultBranchFile(path: string): Promise<string | undefined> {
+    const branch = this.cfg.github.defaultBranch;
+    const route =
+      `repos/${this.repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}` +
+      `?ref=${encodeURIComponent(branch)}`;
+    let row: { type?: unknown; encoding?: unknown; content?: unknown } | undefined;
+    try {
+      row = await ghJson<typeof row>(this.run, ['api', route]);
+    } catch (error) {
+      if (error instanceof GhError && HTTP_404.test(error.stderr)) return undefined;
+      throw error;
+    }
+    if (row?.type !== 'file' || row.encoding !== 'base64' || typeof row.content !== 'string') {
+      throw new Error(`GitHub did not return ${path} on ${branch} as a file`);
+    }
+    return Buffer.from(row.content, 'base64').toString('utf8');
+  }
+
+  /**
    * Turns auto-merge on for the PR, for the head that was checked: GitHub then merges only while the head is still
    * `expectedHeadOid`, and only once the branch protection's required checks pass. A PR that can merge right now is
    * refused with "clean status", as there is nothing to wait for; only after that report is it merged with

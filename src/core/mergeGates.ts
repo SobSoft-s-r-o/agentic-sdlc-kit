@@ -1,3 +1,4 @@
+import { isOwnerMergePath } from '../hooks/policy.js';
 import { taskGateProblem } from './gate.js';
 import { compileGlob } from './glob.js';
 import { isAfter } from './stateMachine.js';
@@ -95,7 +96,7 @@ export interface MergeGateInput {
 export interface MergeGateResult {
   /** What the agent can still do itself, in gate order: gate run, review, security evidence, touch list. */
   missing: string[];
-  /** What only the owner can clear: risk paths touched, gaps since the plan. */
+  /** What only the owner can clear: files always the owner's merge, risk paths touched, gaps since the plan. */
   owner: string[];
 }
 
@@ -104,8 +105,9 @@ export interface MergeGateResult {
  *
  * `missing` (the agent's to fix, in this order): a passed `task` gate run at the head; review evidence for the head;
  * security evidence for the head when the PR touches a security path; every changed file inside the plan's touch list
- * (skipped when the plan has no Ready record). `owner` (not the agent's to clear): the PR touches a risk path; an
- * unsafe gap was recorded since the plan was approved. A merge goes ahead only when both lists are empty.
+ * (skipped when the plan has no Ready record). `owner` (not the agent's to clear): the PR changes a file that is
+ * always the owner's merge (`isOwnerMergePath`: the config, `.sdlc/`, the harness settings, the workflows); the PR
+ * touches a risk path; an unsafe gap was recorded since the plan was approved. A merge goes ahead only when both lists are empty.
  */
 export function checkMergeGates(input: MergeGateInput): MergeGateResult {
   const { state, issue, pr, head, files, riskPaths, securityPaths } = input;
@@ -143,6 +145,9 @@ export function checkMergeGates(input: MergeGateInput): MergeGateResult {
       );
     }
   }
+
+  const ownerFiles = files.filter(file => isOwnerMergePath(file));
+  if (ownerFiles.length > 0) owner.push(`PR #${pr} changes files only the owner merges: ${listFiles(ownerFiles)}`);
 
   const risky = matchingFiles(files, riskPaths);
   if (risky.length > 0) owner.push(`PR #${pr} touches risk paths: ${listFiles(risky)}`);

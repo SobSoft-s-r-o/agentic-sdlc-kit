@@ -24,6 +24,8 @@ export interface CommandContext {
    * the outbox of a command that could not reach GitHub is queued there. Without it nothing is queued.
    */
   repoRoot?: string;
+  /** True when the config was named with `--config` rather than found in the git root: `sdlc merge` refuses then. */
+  explicitConfig?: boolean;
 }
 
 export type ContextFactory = () => CommandContext | Promise<CommandContext>;

@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { targetByName } from '../config/schema.js';
+import { ConfigValidationError, loadConfigFromString, targetByName, type MergeConfig } from '../config/schema.js';
 import { checkMergeGates, mergeSettingProblems, pickMergeMethod } from '../core/mergeGates.js';
 import { parsePrBody } from '../core/prBody.js';
 import { applyEvent, TransitionError } from '../core/stateMachine.js';
@@ -33,6 +33,34 @@ export type MergeResult = {
   state?: TaskState;
 };
 
+/** The config file `sdlc merge` reads on the default branch. */
+const CONFIG_FILE = 'sdlc.config.yaml';
+
+/**
+ * `merge_policy` and the `merge` block of `sdlc.config.yaml` on the default branch, as GitHub holds it: the checkout's
+ * copy is the agent's to edit, so it never decides whether an agent may merge. A missing, unreadable or invalid file
+ * is a `problem` (fail closed); the policy is then unknown.
+ */
+async function mainMergeConfig(
+  ctx: CommandContext,
+  branch: string,
+): Promise<{ policy?: string; merge?: MergeConfig; problem?: string }> {
+  let text: string | undefined;
+  try {
+    text = await ctx.tracker.readDefaultBranchFile(CONFIG_FILE);
+  } catch (error) {
+    return { problem: `cannot read ${CONFIG_FILE} on ${branch}: ${reasonOf(error)}` };
+  }
+  if (text === undefined) return { problem: `there is no ${CONFIG_FILE} on ${branch}` };
+  try {
+    const cfg = loadConfigFromString(text);
+    return { policy: cfg.mergePolicy, merge: cfg.merge };
+  } catch (error) {
+    if (!(error instanceof ConfigValidationError)) throw error;
+    return { problem: `${CONFIG_FILE} on ${branch} is not a valid config: ${error.message.split('\n').join(' ')}` };
+  }
+}
+
 /** A `TransitionError` or `ConfigError` as a problem to list; anything else is rethrown. */
 function problemOf(error: unknown): string {
   if (error instanceof TransitionError || error instanceof ConfigError) return error.message;
@@ -41,7 +69,9 @@ function problemOf(error: unknown): string {
 
 /**
  * Turns GitHub auto-merge on for PR `input.pr` of task `issue`, behind the recorded merge gates. Only under
- * `merge_policy: agent_when_green`; observe mode does not soften anything here.
+ * `merge_policy: agent_when_green` in `sdlc.config.yaml` on the default branch, which also gives the risk and security
+ * paths: the checkout's config is the agent's to edit, so it decides neither (and a run with `--config` is refused).
+ * Observe mode does not soften anything here.
  *
  * The PR (and its head sha) is read first, then its files, then the repository's merge settings; every check runs
  * against that one head, and auto-merge is turned on with exactly that head as `expectedHeadOid`, so GitHub refuses
@@ -52,9 +82,17 @@ function problemOf(error: unknown): string {
  * task is not in review with this PR yet) and the `auto_merge_enabled` event.
  */
 export async function agentMerge(ctx: CommandContext, issue: number, input: { pr: number }): Promise<MergeResult> {
-  const policy = ctx.cfg.mergePolicy;
-  if (policy !== 'agent_when_green') {
-    throw new Error(`sdlc merge needs merge_policy: agent_when_green in sdlc.config.yaml (it is ${policy}); the owner merges`);
+  const branch = ctx.cfg.github.defaultBranch;
+  if (ctx.explicitConfig === true) {
+    throw new Error(
+      `sdlc merge does not take --config: it reads merge_policy and the merge block from ${CONFIG_FILE} on ${branch}; run it without --config`,
+    );
+  }
+  const main = await mainMergeConfig(ctx, branch);
+  if (main.policy !== undefined && main.policy !== 'agent_when_green') {
+    throw new Error(
+      `sdlc merge needs merge_policy: agent_when_green in ${CONFIG_FILE} on ${branch} (it is ${main.policy} there); the owner merges`,
+    );
   }
 
   const loaded = await loadTask(ctx, issue);
@@ -62,10 +100,10 @@ export async function agentMerge(ctx: CommandContext, issue: number, input: { pr
   const head = pr.headSha;
   const files = await trackerStep('listPrFiles', issue, () => ctx.tracker.listPrFiles(pr.number));
   const settings = await trackerStep('getMergeSettings', issue, () => ctx.tracker.getMergeSettings());
-  const branch = ctx.cfg.github.defaultBranch;
   const state = loaded.task.state;
 
   const problems: string[] = [];
+  if (main.problem !== undefined) problems.push(main.problem);
   const unlinked = unlinkedProblem(pr, issue);
   if (unlinked !== undefined) problems.push(unlinked);
   const badScope = scopeProblem(pr);
@@ -103,8 +141,8 @@ export async function agentMerge(ctx: CommandContext, issue: number, input: { pr
     pr: pr.number,
     head,
     files,
-    riskPaths: ctx.cfg.merge?.riskPaths ?? [],
-    securityPaths: ctx.cfg.merge?.securityPaths ?? [],
+    riskPaths: main.merge?.riskPaths ?? [],
+    securityPaths: main.merge?.securityPaths ?? [],
   });
   problems.push(...gates.missing);
   problems.push(...mergeSettingProblems(settings, branch));

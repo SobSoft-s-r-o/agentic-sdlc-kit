@@ -1,5 +1,3 @@
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildProgram } from '../../src/cli.js';
 import type { CommandContext } from '../../src/commands/context.js';
@@ -8,13 +6,17 @@ import { loadConfig, typeRegistry, type Config } from '../../src/config/schema.j
 import { applyEvent, newTask } from '../../src/core/stateMachine.js';
 import type { TaskState } from '../../src/core/types.js';
 import { isQueueableCommandPath } from '../../src/outbox/outbox.js';
+import { AGENT_MAIN_YAML, VALID_CONFIG_PATH, VALID_CONFIG_YAML } from '../support/agentMergeMain.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 import { READY } from '../support/ready.js';
 
 const NOW = '2026-06-01T00:00:00.000Z';
 const APPROVED = '2026-05-01T00:00:00.000Z';
 const H = 'c'.repeat(40);
-const base = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
+const VALID_YAML = VALID_CONFIG_PATH;
+const base = loadConfig(VALID_YAML);
+const BASE_YAML = VALID_CONFIG_YAML;
+const MAIN_YAML = AGENT_MAIN_YAML;
 const agentCfg: Config = {
   ...base,
   mode: 'enforce',
@@ -54,9 +56,11 @@ const refusal = (run: Promise<unknown>): Promise<Error> =>
     (error: unknown) => error as Error,
   );
 
-function setup(options: { cfg?: Config; state?: TaskState; files?: string[] } = {}) {
+function setup(options: { cfg?: Config; state?: TaskState; files?: string[]; mainConfig?: string | null } = {}) {
   const cfg = options.cfg ?? agentCfg;
   const tracker = new FakeTracker();
+  // `null`: no sdlc.config.yaml on the default branch.
+  if (options.mainConfig !== null) tracker.defaultBranchFiles.set('sdlc.config.yaml', options.mainConfig ?? MAIN_YAML);
   tracker.owners = [...cfg.owners];
   tracker.seedTask(options.state ?? pulledTask());
   tracker.prs.push({
@@ -170,14 +174,115 @@ describe('agentMerge', () => {
     expect(h.tracker.autoMerges).toEqual([]);
   });
 
-  it('refuses under owner_only before reading anything', async () => {
-    const h = setup({ cfg: { ...agentCfg, mergePolicy: 'owner_only' } });
+  it('refuses when the default branch says owner_only, whatever the checkout says, before reading the task', async () => {
+    const h = setup({ mainConfig: BASE_YAML });
     h.tracker.failNext('getTask');
 
     await expect(agentMerge(h.ctx, 7, { pr: 12 })).rejects.toThrow(
-      'sdlc merge needs merge_policy: agent_when_green in sdlc.config.yaml (it is owner_only); the owner merges',
+      'sdlc merge needs merge_policy: agent_when_green in sdlc.config.yaml on main (it is owner_only there); the owner merges',
     );
     expect(h.tracker.writes).toBe(0);
+    expect(h.tracker.autoMerges).toEqual([]);
+  });
+
+  it('goes by the default branch when the checkout says owner_only and main says agent_when_green', async () => {
+    const h = setup({ cfg: { ...base, mode: 'enforce' } });
+
+    const result = await agentMerge(h.ctx, 7, { pr: 12 });
+
+    expect(result.outcome).toBe('auto_merge');
+    expect(h.tracker.autoMerges).toHaveLength(1);
+  });
+
+  it("takes the risk paths from the default branch, not from the checkout", async () => {
+    const h = setup({
+      cfg: { ...agentCfg, merge: { riskPaths: [], securityPaths: [] } },
+      state: pulledTask({ stages: { planning: { ...pulledTask().stages.planning!, ready: { ...READY, touch: ['src', 'infra'] } } } }),
+      files: ['infra/main.tf'],
+    });
+
+    const result = await agentMerge(h.ctx, 7, { pr: 12 });
+
+    expect(result).toMatchObject({ outcome: 'owner', owner: ['PR #12 touches risk paths: infra/main.tf'] });
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('takes the security paths from the default branch', async () => {
+    const h = setup({
+      cfg: { ...agentCfg, merge: { riskPaths: [], securityPaths: [] } },
+      mainConfig: `${BASE_YAML}merge_policy: agent_when_green\nmerge:\n  security_paths: ["src/**"]\n`,
+    });
+
+    const error = await refusal(agentMerge(h.ctx, 7, { pr: 12 }));
+
+    expect(error.message).toContain('touches security paths (src/search.ts)');
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it.each([
+    ['missing', null, 'there is no sdlc.config.yaml on main'],
+    ['invalid', 'version: 2\n', 'sdlc.config.yaml on main is not a valid config'],
+  ])('refuses when the config on the default branch is %s, and writes nothing', async (_name, mainConfig, line) => {
+    const h = setup({ mainConfig });
+
+    const error = await refusal(agentMerge(h.ctx, 7, { pr: 12 }));
+
+    expect(error.message).toContain('PR #12 of #7 was not merged; nothing was written:');
+    expect(error.message).toContain(`  - ${line}`);
+    expect(h.tracker.writes).toBe(0);
+    expect(h.tracker.autoMerges).toEqual([]);
+  });
+
+  it('refuses when the config on the default branch cannot be read', async () => {
+    const h = setup();
+    h.tracker.failNext('readDefaultBranchFile');
+
+    const error = await refusal(agentMerge(h.ctx, 7, { pr: 12 }));
+
+    expect(error.message).toContain('  - cannot read sdlc.config.yaml on main: FakeTracker.readDefaultBranchFile failed');
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('refuses a run with an explicit --config before reading anything', async () => {
+    const h = setup();
+    h.ctx.explicitConfig = true;
+    h.tracker.failNext('readDefaultBranchFile');
+
+    await expect(agentMerge(h.ctx, 7, { pr: 12 })).rejects.toThrow(
+      'sdlc merge does not take --config: it reads merge_policy and the merge block from sdlc.config.yaml on main; run it without --config',
+    );
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it.each([
+    ['sdlc.config.yaml'],
+    ['.github/workflows/ci.yml'],
+    ['.sdlc/hooks/run.mjs'],
+    ['.claude/settings.json'],
+    ['.SDLC/githooks/pre-push'],
+  ])('leaves a PR that changes %s to the owner, whatever the config says', async file => {
+    const h = setup({
+      state: pulledTask({ stages: { planning: { ...pulledTask().stages.planning!, ready: { ...READY, touch: ['src', file] } } } }),
+      files: ['src/search.ts', file],
+    });
+
+    const result = await agentMerge(h.ctx, 7, { pr: 12 });
+
+    expect(result.outcome).toBe('owner');
+    expect(result.owner).toEqual([`PR #12 changes files only the owner merges: ${file}`]);
+    expect(h.tracker.writes).toBe(0);
+    expect(h.tracker.autoMerges).toEqual([]);
+  });
+
+  it('does not force a custom agent definition under .sdlc/agents/custom/ to the owner', async () => {
+    const h = setup({
+      state: pulledTask({ stages: { planning: { ...pulledTask().stages.planning!, ready: { ...READY, touch: ['src', '.sdlc/agents/custom'] } } } }),
+      files: ['.sdlc/agents/custom/x.md'],
+    });
+
+    const result = await agentMerge(h.ctx, 7, { pr: 12 });
+
+    expect(result.outcome).toBe('auto_merge');
   });
 
   it('lists the handoff refusal of a task in Backlog', async () => {
@@ -280,6 +385,20 @@ describe('sdlc merge', () => {
 
     expect(process.exitCode).toBe(1);
     expect(h.err.join('\n')).toContain('PR #12 of #7 was not merged; nothing was written:');
+  });
+
+  it('refuses a run with --config through the real context, before any gh call', async () => {
+    const out: unknown[] = [];
+    const err: string[] = [];
+
+    await buildProgram({ out: text => out.push(text), err: text => err.push(text) }).parseAsync(
+      ['--config', VALID_YAML, 'merge', '7', '--pr', '12'],
+      { from: 'user' },
+    );
+
+    expect(process.exitCode).toBe(1);
+    expect(err.join('\n')).toContain('sdlc merge does not take --config');
+    expect(out).toEqual([]);
   });
 
   it('prints the result as JSON with --json', async () => {

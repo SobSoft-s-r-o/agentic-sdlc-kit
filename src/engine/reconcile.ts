@@ -172,6 +172,7 @@ export function runTracker(inner: Tracker, dryRun: boolean): Tracker {
     isOnDefaultBranch: sha => inner.isOnDefaultBranch(sha),
     listPrFiles: pr => inner.listPrFiles(pr),
     getMergeSettings: () => inner.getMergeSettings(),
+    readDefaultBranchFile: path => inner.readDefaultBranchFile(path),
     createIssue: write('createIssue', (title, body, labels) => inner.createIssue(title, body, labels)),
     addToBoard: write('addToBoard', issue => inner.addToBoard(issue)),
     writeState: write('writeState', (issue, state, expected) => inner.writeState(issue, state, expected)),

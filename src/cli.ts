@@ -188,6 +188,7 @@ export function buildProgram(deps: CliDeps = {}): Command {
         err,
         // Where a command that cannot reach GitHub is queued: outside a repository nothing is.
         ...(mainRoot === undefined ? {} : { repoRoot: mainRoot }),
+        ...(program.opts<{ config?: string }>().config !== undefined && { explicitConfig: true }),
       };
     });
   const makeBoardContext =

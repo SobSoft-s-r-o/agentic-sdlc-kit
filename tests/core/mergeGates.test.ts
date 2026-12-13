@@ -240,6 +240,25 @@ describe('findHeadEvidence', () => {
   });
 });
 
+describe('checkMergeGates: files always the owner\'s merge', () => {
+  it('names the config, .sdlc/, the harness settings and the workflows, whatever the risk paths say', () => {
+    const files = ['sdlc.config.yaml', '.sdlc/hooks/x.mjs', '.claude/settings.json', '.github/workflows/ci.yml', 'src/a.ts'];
+    const state = { ...green(), stages: { planning: { ...green().stages.planning!, ready: { ...READY, touch: ['.', ...files] } } } };
+    const result = checkMergeGates(input(state, { files, riskPaths: [] }));
+
+    expect(result.owner).toEqual([
+      "PR #12 changes files only the owner merges: sdlc.config.yaml, .sdlc/hooks/x.mjs, .claude/settings.json, .github/workflows/ci.yml",
+    ]);
+  });
+
+  it('leaves .sdlc/agents/custom/ and .github/ outside the workflows to the other gates', () => {
+    const files = ['.sdlc/agents/custom/x.md', '.github/CODEOWNERS'];
+    const state = { ...green(), stages: { planning: { ...green().stages.planning!, ready: { ...READY, touch: files } } } };
+
+    expect(checkMergeGates(input(state, { files, riskPaths: [] })).owner).toEqual([]);
+  });
+});
+
 describe('gapsSincePlan', () => {
   it('counts only unblocked gaps of the unsafe rules after the plan approval', () => {
     const state: TaskState = {

@@ -98,7 +98,7 @@ export function isUserHarnessFile(path: string, home: string): boolean {
  * say) can never let a protected file pass. Matched without regard to case, since the default macOS
  * filesystem would open the same file.
  */
-function isProtectedPath(relPath: string): boolean {
+export function isProtectedPath(relPath: string): boolean {
   const path = normalizePath(relPath).toLowerCase();
   return (
     escapesCheckout(path) ||
@@ -108,6 +108,15 @@ function isProtectedPath(relPath: string): boolean {
     (path.startsWith('.sdlc/') && !path.startsWith('.sdlc/agents/custom/')) ||
     isHarnessSettings(path)
   );
+}
+
+/**
+ * Whether a change to `relPath` is always the owner's merge, whatever the config says: a protected file
+ * (`isProtectedPath`: `sdlc.config.yaml`, `.sdlc/` except `.sdlc/agents/custom/`, the harness settings) or a
+ * GitHub Actions workflow under `.github/workflows/`, which runs with the repository's tokens. Without regard to case.
+ */
+export function isOwnerMergePath(relPath: string): boolean {
+  return isProtectedPath(relPath) || normalizePath(relPath).toLowerCase().startsWith('.github/workflows/');
 }
 
 const protectedText = (path: string): string =>

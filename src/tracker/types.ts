@@ -281,6 +281,12 @@ export interface Tracker {
    */
   getMergeSettings(): Promise<MergeSettings>;
   /**
+   * The text of the file at `path` on the repository's default branch, as GitHub holds it (not the checkout's copy);
+   * `undefined` when there is no such file. Rejects on any other failure, and when GitHub does not answer with the
+   * file's content (a directory, a symlink, a file too large to inline).
+   */
+  readDefaultBranchFile(path: string): Promise<string | undefined>;
+  /**
    * Turns auto-merge on for `pr` with GitHub's `enablePullRequestAutoMerge`, which merges only while the PR's head is
    * still `expectedHeadOid` and only once the required checks pass; answers `'enabled'`. Only when GitHub reports that
    * the PR can merge now (clean status) does it merge it with `mergePullRequest`, for the same head, and answer

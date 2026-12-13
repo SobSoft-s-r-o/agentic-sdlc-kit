@@ -117,4 +117,15 @@ describe('FakeTracker merge calls', () => {
     await expect(tracker.listPrFiles(12)).rejects.toThrow(/injected by failNext/);
     await expect(tracker.getMergeSettings()).rejects.toThrow(/injected by failNext/);
   });
+
+  it('reads the default-branch files a test sets, undefined for others, and counts no write', async () => {
+    const tracker = new FakeTracker();
+    tracker.defaultBranchFiles.set('sdlc.config.yaml', 'version: 1\n');
+
+    expect(await tracker.readDefaultBranchFile('sdlc.config.yaml')).toBe('version: 1\n');
+    expect(await tracker.readDefaultBranchFile('other.yaml')).toBeUndefined();
+    expect(tracker.writes).toBe(0);
+    tracker.failNext('readDefaultBranchFile');
+    await expect(tracker.readDefaultBranchFile('sdlc.config.yaml')).rejects.toThrow(/injected by failNext/);
+  });
 });

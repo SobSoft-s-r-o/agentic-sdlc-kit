@@ -365,3 +365,46 @@ describe('GitHubTracker.enableAutoMerge', () => {
     expect(run.calls).toEqual([PR_ID]);
   });
 });
+
+describe('GitHubTracker.readDefaultBranchFile', () => {
+  const route = 'repos/acme/shop/contents/sdlc.config.yaml?ref=main';
+  const encoded = (text: string) => JSON.stringify({ type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64') });
+
+  it('reads the file on the default branch through the contents API and decodes it', async () => {
+    const { run, tracker } = trackerFor([ok(['api', route], encoded('merge_policy: owner_only\n'))]);
+
+    expect(await tracker.readDefaultBranchFile('sdlc.config.yaml')).toBe('merge_policy: owner_only\n');
+    expect(run.calls).toEqual([['api', route]]);
+  });
+
+  it('encodes each segment of the path and the branch', async () => {
+    const { run, tracker } = trackerFor([ok(['api'], encoded('x'))]);
+
+    await tracker.readDefaultBranchFile('a dir/b#c.yaml');
+    expect(run.calls[0]).toEqual(['api', 'repos/acme/shop/contents/a%20dir/b%23c.yaml?ref=main']);
+  });
+
+  it('answers undefined when there is no such file (404)', async () => {
+    const { tracker } = trackerFor([failing(['api', route], 'gh: Not Found (HTTP 404)')]);
+
+    expect(await tracker.readDefaultBranchFile('sdlc.config.yaml')).toBeUndefined();
+  });
+
+  it('rejects on any other failure', async () => {
+    const { tracker } = trackerFor([failing(['api', route], 'gh: Forbidden (HTTP 403)')]);
+
+    await expect(tracker.readDefaultBranchFile('sdlc.config.yaml')).rejects.toThrow(/HTTP 403/);
+  });
+
+  it.each([
+    ['a directory', JSON.stringify([{ name: 'x' }])],
+    ['a file GitHub does not inline', JSON.stringify({ type: 'file', encoding: 'none', content: '' })],
+    ['a symlink', JSON.stringify({ type: 'symlink', target: 'x' })],
+  ])('rejects %s', async (_name, stdout) => {
+    const { tracker } = trackerFor([ok(['api', route], stdout)]);
+
+    await expect(tracker.readDefaultBranchFile('sdlc.config.yaml')).rejects.toThrow(
+      'GitHub did not return sdlc.config.yaml on main as a file',
+    );
+  });
+});

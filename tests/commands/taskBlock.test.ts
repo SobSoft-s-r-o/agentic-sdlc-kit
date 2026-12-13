@@ -9,6 +9,7 @@ import { loadConfig, typeRegistry, type Config } from '../../src/config/schema.j
 import { applyEvent, newTask } from '../../src/core/stateMachine.js';
 import type { Status, TaskState } from '../../src/core/types.js';
 import { isQueueableCommandPath } from '../../src/outbox/outbox.js';
+import { AGENT_MAIN_YAML } from '../support/agentMergeMain.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 import { READY } from '../support/ready.js';
 
@@ -60,6 +61,7 @@ function setup(state: TaskState = pulledTask()) {
     headSha: H,
   });
   tracker.prFiles.set(12, ['src/search.ts']);
+  tracker.defaultBranchFiles.set('sdlc.config.yaml', AGENT_MAIN_YAML);
   const out: unknown[] = [];
   const err: string[] = [];
   let tick = 0;

@@ -151,6 +151,8 @@ export class FakeTracker implements Tracker {
     requiredChecks: 1,
     unreadable: [],
   };
+  /** The files on the default branch, by path, for `readDefaultBranchFile`; a path not in the map is no file. */
+  defaultBranchFiles = new Map<string, string>();
   /** The calls of `enableAutoMerge` that GitHub would have accepted, in order. */
   autoMerges: { pr: number; expectedHeadOid: string; mergeMethod: MergeMethod }[] = [];
   /** PRs that can merge right now: `enableAutoMerge` merges them and answers `'merged'`, as GitHub does for a PR in clean status. */
@@ -537,6 +539,12 @@ export class FakeTracker implements Tracker {
   async listPrFiles(pr: number): Promise<string[]> {
     this.begin('listPrFiles');
     return [...(this.prFiles.get(pr) ?? [])];
+  }
+
+  /** The text in `defaultBranchFiles`, `undefined` for a path not there. */
+  async readDefaultBranchFile(path: string): Promise<string | undefined> {
+    this.begin('readDefaultBranchFile');
+    return this.defaultBranchFiles.get(path);
   }
 
   /** `mergeSettings`, as a copy. */
