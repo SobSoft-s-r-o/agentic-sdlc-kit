@@ -54,6 +54,9 @@ export interface ReleaseCandidate {
   closedPr?: number;
 }
 
+/** How the body of every release PR starts (`releasePrBody`); `sdlc merge` leaves a PR whose body starts so to the owner. */
+export const RELEASE_PR_BODY_PREFIX = 'Release: v';
+
 export interface ReleasePrBodyInput {
   version: string;
   base: string;
@@ -94,7 +97,7 @@ const titleLine = (text: string): string =>
  */
 export function releasePrBody(input: ReleasePrBodyInput): string {
   const lines = [
-    `Release: v${input.version}`,
+    `${RELEASE_PR_BODY_PREFIX}${input.version}`,
     `Base: ${input.base}`,
     `Includes ${input.members.map(member => `#${member.issue}`).join(', ')}`,
     '',

@@ -60,9 +60,9 @@ export type FakeComment = IssueComment & { issue: number; updatedAt: string };
  * `headSha` is left out for a PR whose head commit does not matter to the test: it reads as 40 zeros.
  * `listOpenPrsByHeadPrefix` lists a PR that is not merged and not `closed`, has a `head` (the name of its head
  * branch; left out when the test does not care) and is not `fromFork` (its head branch is in another
- * repository, or in none because the fork is deleted). `title` is what `updatePr` changes, as `PrInfo` has none.
+ * repository, or in none because the fork is deleted); `getPr` reads it as `headRef`. `title` is what `updatePr` changes, as `PrInfo` has none.
  */
-export type FakePr = Omit<PrInfo, 'labels' | 'headSha'> & {
+export type FakePr = Omit<PrInfo, 'labels' | 'headSha' | 'headRef'> & {
   issue?: number;
   labels?: string[];
   headSha?: string;
@@ -90,6 +90,7 @@ const toPrInfo = ({
   body,
   bodyEditedAt,
   labels,
+  head,
 }: FakePr): PrInfo => ({
   number,
   url,
@@ -98,6 +99,7 @@ const toPrInfo = ({
   ...(mergedAt !== undefined && { mergedAt }),
   baseRef,
   headSha: headSha ?? '0'.repeat(40),
+  ...(head !== undefined && { headRef: head }),
   body,
   ...(bodyEditedAt !== undefined && { bodyEditedAt }),
   labels: [...(labels ?? [])],

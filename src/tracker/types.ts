@@ -130,6 +130,8 @@ export interface PrInfo {
   baseRef: string;
   /** The commit the PR's branch points at when it was read (`headRefOid`): what `review handoff` checks the gate against. */
   headSha: string;
+  /** The name of the PR's head branch (`headRefName`), when the tracker read it. */
+  headRef?: string;
   body: string;
   /**
    * When the PR body was last edited, ISO 8601 (GitHub's `lastEditedAt`); `undefined` when it never

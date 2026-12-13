@@ -6,6 +6,7 @@ import { applyEvent, TransitionError } from '../core/stateMachine.js';
 import { ConfigError } from '../core/taskTypes.js';
 import { shortSha } from '../core/text.js';
 import { CACHE_DIR, GAPS_FILE, isLoggedGap, readJsonLines } from '../hooks/localLog.js';
+import { RELEASE_BRANCH_PREFIX, RELEASE_PR_BODY_PREFIX } from '../engine/releaseCandidate.js';
 import { GAPS_SYNCING_FILE } from '../outbox/outbox.js';
 import type { TaskState } from '../core/types.js';
 import {
@@ -177,11 +178,15 @@ export async function agentMerge(ctx: CommandContext, issue: number, input: { pr
     problems.push('the repository allows none of the merge methods merge, squash, rebase');
   }
 
+  // A release PR is never a task PR, even one whose body an agent edited to say `Related to` and `Scope: final`.
+  const release = pr.body.trimStart().startsWith(RELEASE_PR_BODY_PREFIX) || pr.headRef?.startsWith(RELEASE_BRANCH_PREFIX) === true;
+  const owner = release ? ["a release PR is the owner's merge", ...gates.owner] : gates.owner;
+
   if (problems.length > 0 || next === undefined || mergeMethod === undefined) {
-    const lines = [...problems, ...gates.owner].map(problem => `  - ${problem}`);
+    const lines = [...problems, ...owner].map(problem => `  - ${problem}`);
     throw new Error(`PR #${pr.number} of #${issue} was not merged; nothing was written:\n${lines.join('\n')}`);
   }
-  if (gates.owner.length > 0) return { issue, pr: pr.number, head, outcome: 'owner', owner: gates.owner };
+  if (owner.length > 0) return { issue, pr: pr.number, head, outcome: 'owner', owner };
 
   // Never retried: whether a failed or timed-out call left auto-merge on is GitHub's to say.
   const enabled = await trackerStep(

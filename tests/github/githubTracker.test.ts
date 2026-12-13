@@ -1074,7 +1074,7 @@ describe('GitHubTracker pull requests', () => {
   const prList = [
     'pr', 'list', '--repo', 'acme/shop', '--state', 'all',
     '--search', '"Related to #12" in:body',
-    '--json', 'id,number,url,mergedAt,mergeCommit,baseRefName,headRefOid,body,labels', '--limit', '100',
+    '--json', 'id,number,url,mergedAt,mergeCommit,baseRefName,headRefOid,headRefName,body,labels', '--limit', '100',
   ];
   /** What the one GraphQL query for `lastEditedAt` answers: the nodes asked for, by node id. */
   const editTimes = (...nodes: ({ id: string; lastEditedAt: string | null } | null)[]): FakeGhStep =>
@@ -1198,7 +1198,7 @@ describe('GitHubTracker pull requests', () => {
   });
 
   describe('getPr', () => {
-    const view = ['pr', 'view', '35', '--repo', 'acme/shop', '--json', 'id,number,url,mergedAt,mergeCommit,baseRefName,headRefOid,body,labels'];
+    const view = ['pr', 'view', '35', '--repo', 'acme/shop', '--json', 'id,number,url,mergedAt,mergeCommit,baseRefName,headRefOid,headRefName,body,labels'];
     const row = {
       id: 'PR_kwDOAcme35', number: 35, url: 'https://github.com/acme/shop/pull/35', mergedAt: '2026-11-22T09:00:00Z',
       mergeCommit: { oid: 'c'.repeat(40) }, baseRefName: 'main', headRefOid: 'd'.repeat(40), body: 'Related to #12',

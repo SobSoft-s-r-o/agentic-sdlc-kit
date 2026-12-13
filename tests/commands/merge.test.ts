@@ -357,6 +357,27 @@ describe('agentMerge', () => {
     expect(h.tracker.writes).toBe(0);
   });
 
+  it("leaves a release PR that an agent edited to look like a task PR to the owner", async () => {
+    const h = setup();
+    h.tracker.prs[0]!.body = `Release: v1.2.0\nBase: ${'b'.repeat(40)}\nIncludes #7\n\nRelated to #7\nScope: final\nTargets: web\n`;
+
+    const result = await agentMerge(h.ctx, 7, { pr: 12 });
+
+    expect(result).toMatchObject({ outcome: 'owner', owner: ["a release PR is the owner's merge"] });
+    expect(h.tracker.writes).toBe(0);
+    expect(h.tracker.autoMerges).toEqual([]);
+  });
+
+  it('leaves a PR from a release branch to the owner, whatever its body says', async () => {
+    const h = setup();
+    h.tracker.prs[0]!.head = 'release/v1.2.0';
+
+    const result = await agentMerge(h.ctx, 7, { pr: 12 });
+
+    expect(result).toMatchObject({ outcome: 'owner', owner: ["a release PR is the owner's merge"] });
+    expect(h.tracker.writes).toBe(0);
+  });
+
   it('refuses a PR that does not exist', async () => {
     const h = setup();
 

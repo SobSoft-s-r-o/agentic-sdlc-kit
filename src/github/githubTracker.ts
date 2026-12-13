@@ -177,13 +177,15 @@ interface PrRow {
   baseRefName: string;
   /** The commit the PR's branch points at. */
   headRefOid: string;
+  /** The name of the PR's head branch. */
+  headRefName?: string;
   body: string | null;
   /** `gh` answers each label as an object (`id`, `name`, `description`, `color`); only the name is read. */
   labels?: { name: string }[] | null;
 }
 
 /** The `--json` fields of `gh pr list` and `gh pr view` that `toPrInfo` reads. */
-const PR_FIELDS = 'id,number,url,mergedAt,mergeCommit,baseRefName,headRefOid,body,labels';
+const PR_FIELDS = 'id,number,url,mergedAt,mergeCommit,baseRefName,headRefOid,headRefName,body,labels';
 
 /**
  * `gh pr list/view --json` offers no edit time of the body, GraphQL does: `PullRequest.lastEditedAt`
@@ -376,6 +378,7 @@ const toPrInfo = (pr: PrRow, bodyEditedAt?: string): PrInfo => ({
   ...(pr.mergedAt !== null && { mergedAt: pr.mergedAt }),
   baseRef: pr.baseRefName,
   headSha: pr.headRefOid,
+  ...(typeof pr.headRefName === 'string' && { headRef: pr.headRefName }),
   body: pr.body ?? '',
   ...(bodyEditedAt !== undefined && { bodyEditedAt }),
   labels: (pr.labels ?? []).map(label => label.name),
