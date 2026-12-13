@@ -468,6 +468,24 @@ describe('mergeJsonKeys with the hook launcher as the marker', () => {
     expect(ownedItems([mentions, earlier, rendered], HOOK_MARKER)).toEqual([earlier, rendered]);
   });
 
+  it('replaces the 0.5.x Claude command, which went to the project directory with a plain cd, with the current one', () => {
+    const v05 = group('"$(cd "${CLAUDE_PROJECT_DIR:-.}" && git rev-parse --show-toplevel)/.sdlc/hooks/run.sh" claude prompt');
+    const doc = JSON.stringify({ model: 'opus', hooks: { UserPromptSubmit: [mentions, v05] } });
+
+    const merged = JSON.parse(mergeJsonKeys(doc, [entry], new Set()).text) as {
+      model: string;
+      hooks: { UserPromptSubmit: unknown[] };
+    };
+    // One group of the kit is left, the current one; the 0.5.x group is not kept beside it.
+    expect(merged).toEqual({ model: 'opus', hooks: { UserPromptSubmit: [mentions, rendered] } });
+    expect(merged.hooks.UserPromptSubmit).not.toContainEqual(v05);
+    expect(ownedItems([mentions, v05, rendered], HOOK_MARKER)).toEqual([v05, rendered]);
+
+    // Merging again changes nothing, so an upgraded file is stable.
+    const again = mergeJsonKeys(JSON.stringify(merged), [entry], new Set()).text;
+    expect(JSON.parse(again)).toEqual(merged);
+  });
+
   it('keeps a user hook that runs another launcher with the same file name, on upgrade and on uninstall', () => {
     const other = group('"/other/.sdlc/hooks/run.sh" claude prompt');
     const computed = group('"$(my-tool)/.sdlc/hooks/run.sh" claude prompt');

@@ -225,6 +225,10 @@ const TABLE: ReadonlyArray<readonly [string, string[]]> = [
   ['"$(git rev-parse --show-toplevel)/.sdlc/hooks/run.sh" claude pre-tool', ['hook-spoof']],
   ['bash .sdlc/hooks/run.sh claude prompt', ['hook-spoof']],
   ['"$(cd "${CLAUDE_PROJECT_DIR:-.}" && git rev-parse --show-toplevel)/.sdlc/hooks/run.sh" claude pre-tool', ['hook-spoof']],
+  [
+    '"$(d="${CLAUDE_PROJECT_DIR:-.}"; while [ ! -d "$d" ]; do d=$(dirname "$d"); done; cd "$d" && git rev-parse --show-toplevel)/.sdlc/hooks/run.sh" claude pre-tool',
+    ['hook-spoof'],
+  ],
   ['npx -y github:SobSoft-s-r-o/agentic-sdlc-kit#v0.1.0 hook gemini prompt', ['hook-spoof']],
   ['npx -y agentic-sdlc-kit@0.3.0 hook gemini prompt', ['hook-spoof']],
   ['npx agentic-sdlc-kit hook claude prompt', ['hook-spoof']],
