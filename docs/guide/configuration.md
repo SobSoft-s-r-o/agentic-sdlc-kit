@@ -18,7 +18,7 @@ github:
 owners: [alice]
 agents: [acme-agent]
 content_language: en
-merge_policy: owner_only       # owner_only | agent_on_request
+merge_policy: owner_only       # owner_only | agent_on_request | agent_when_green
 quality_gate: ["npm run typecheck", "npm test", "npm run build"]
 task_types:
   enabled: [feature, bugfix, tooling, analysis, production-data, artifact, spike]
@@ -73,7 +73,34 @@ The language agents write issues, PRs and comments in (default `en`). The instru
 
 ### `merge_policy`
 
-`owner_only` (default): only you merge. `agent_on_request`: the agent may merge after review and a green gate, but only when you explicitly ask in that turn.
+- `owner_only` (default): only you merge. The agent hands the PR over and waits.
+- `agent_on_request`: the agent may merge after review and a green gate, but only when you explicitly ask in that turn.
+- `agent_when_green`: the agent merges a task PR itself, through `sdlc merge <issue> --pr <n>`, which checks the gates recorded for the PR's head commit and then turns on GitHub auto-merge. A release PR, a PR that touches a risk path and a task with an unsafe gap stay your merge. It needs a non-empty `quality_gate`, and it takes the optional [`merge`](#merge) block. The whole route is in [Agent merges](control-and-safety.md#agent-merges).
+
+The harness hooks follow the policy: under `owner_only` and `agent_when_green` a direct `gh pr merge` is a violation (`agent-merge`), under `agent_on_request` it is not (see [What the harness hooks check](control-and-safety.md#what-the-harness-hooks-check)).
+
+Use `agent_when_green` only after `kit_ref` and every installed `sdlc` point at the release that adds it. An older kit refuses the config, and then every `sdlc` command and hook fails. Then run `sdlc config validate` and `sdlc upgrade`, so the instructions and skills describe `sdlc merge`, and `sdlc doctor` to see what GitHub still needs.
+
+### `merge`
+
+Optional, and allowed only with `merge_policy: agent_when_green`. It says which files make a merge the owner's, and which need a security review. Without it both lists are empty.
+
+```yaml
+merge_policy: agent_when_green
+quality_gate: [npm run typecheck, npm test, npm run build]
+merge:
+  risk_paths: [".github/workflows/**", "sdlc.config.yaml", ".sdlc/**", "package.json"]
+  security_paths: ["src/auth/**", "src/secrets/**"]
+```
+
+- `merge.risk_paths` (default empty): globs. A PR that changes one of these files is your merge: `sdlc merge` names the files, writes nothing and leaves it to you. Put the files that decide what runs or what ships here: the workflows that run the required checks (a PR can change them), the kit's own config and `.sdlc/`, the dependency manifests and anything else you want to read before it merges.
+- `merge.security_paths` (default empty): globs. A PR that changes one of these files needs `security` evidence for its head commit, from a security review, before `sdlc merge` turns auto-merge on.
+- Both lists take the globs of [`quality`](#quality), with the same rules, and a pattern that breaks one is a config error. A renamed file counts under its old and its new path.
+- `merge: {}` is the smallest block, with both lists empty. A bare `merge:` with nothing after it is a config error, and so is any other key.
+- Without `agent_when_green` the block is a config error: `the merge block is only allowed with merge_policy: agent_when_green`.
+- `agent_when_green` needs a non-empty `quality_gate`, because `sdlc gate run` has to run something and record it: without one the config is refused with `merge_policy agent_when_green needs a non-empty quality_gate`. A [`quality`](#quality) block is not required, but without one `sdlc gate run --task` runs the whole `quality_gate` on every change, and `sdlc doctor` warns about it (`merge.quality`).
+
+**What the repository needs.** The kit changes none of this; `sdlc merge` and `sdlc doctor` only report it. The default branch needs a protection rule or a ruleset with at least one required status check (the independent part of the gate: your CI tests), "Allow auto-merge" has to be on (Settings > General > Pull Requests), and at least one merge method has to be allowed. `sdlc init` sets a protection that requires a pull request and no status checks, so add the check yourself. See [Repository settings](control-and-safety.md#repository-settings-the-merge-reads).
 
 ### `quality_gate`
 
@@ -257,6 +284,7 @@ A package or app that reaches users through a release gets a target with `deploy
 | `release` turned off | `sdlc config validate`, then `sdlc upgrade` |
 | `release.version_file`, `changelog` or `setup` changed | `sdlc config validate`. Nothing is generated from them |
 | a `flow` limit or `flow.ready.max_touch` changed | `sdlc config validate`. Nothing is generated from a limit |
+| `merge_policy` or `merge` changed | `sdlc config validate`, then `sdlc upgrade`: the instructions, the skills and the final reviewer's prompt are rendered from the policy and the paths. Moving to `agent_when_green` needs `kit_ref` and the installed `sdlc` at the release that adds it first |
 | board fields, options, views or labels missing (for example after enabling a task type) | `sdlc board ensure` |
 | labels, branch protection | `sdlc init` (idempotent) |
 
