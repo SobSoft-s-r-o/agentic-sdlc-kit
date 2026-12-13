@@ -1,6 +1,6 @@
 # The board
 
-The board is where you see all the agents' work at a glance. This page covers what `init` sets up on it, what each field means, which command moves a card where, and how to read `sdlc status` in the terminal.
+The board is where you see all the agents' work at a glance. This page covers what `init` sets up on it, what each field means, which command moves a card where, how to read `sdlc status` in the terminal, and how to read the flow numbers of `sdlc status --flow`.
 
 The board is a normal GitHub Projects (v2) board, owned by your organization or user account. `sdlc` writes it. You can read, filter and comment on it, but do not move cards by hand: the next write or `reconcile` puts them back where the task state says.
 
@@ -130,5 +130,116 @@ Groups (2)
 ```
 
 `sdlc status --json` has `byStatus.backlog`, and with a limit a `wip` list: the column, its count, its limit and its tasks. With a `flow` block it also has `groups`, the open groups with their members. A task summary has the optional fields `size` and `risk` when the task's plan has a stored Ready block, whatever the task's status.
+
+For how long work takes and how much gets done, not where each task is now, see [Flow numbers](#flow-numbers).
+
+## Flow numbers
+
+`sdlc status` shows where each task is. `sdlc status --flow` shows whether work flows: how long a task takes from the request to Done, how long from the pull to the merge, how long a merged task waits for its deploy, how many tasks get done each week, and how much time goes to waiting on others. It is read-only, makes one scan of the tasks on GitHub and prints only the flow block, not the normal status.
+
+```bash
+sdlc status --flow              # the last 30 days
+sdlc status --flow --days 90    # the last 90 days
+sdlc status --flow --json       # the same numbers for a script
+```
+
+This is the block for a window of 30 days (`--days` sets another):
+
+```text
+Flow, last 30 days (2026-11-13 to 2026-12-13)
+
+Lead time:       median 3.2d, 85% 6.0d, n=9
+Cycle time:      median 1.4d, 85% 2.9d, n=8
+Wait for deploy: median 18.0h, 85% 2.1d, n=7, 1 clamped
+
+Throughput: 2.1 per week
+  2026-W46: 1
+  2026-W47: 2
+  2026-W48: 1
+  2026-W49: 3
+  2026-W50: 2
+
+Blocked now:
+  #61 Choose the export format (blocked for 2.5d, waiting on owner)
+  #58 Run the data fix (blocked for 7.5h, waiting on external)
+  #47 Move the billing job (blocked for an unknown time, waiting on owner)
+
+Time blocked: 3.5d over 6 tasks, unknown for 3
+Cancelled: 1
+
+Note: Done time taken from the issue's close time for 3 of the tasks above.
+Note: 1 done task has no readable done time and is not counted.
+```
+
+### What each number means
+
+| Number | Starts | Ends | A task counts when |
+|---|---|---|---|
+| Lead time | the task's issue is created (a task filed in Backlog starts there) | the task is Done | it was completed, not cancelled, and became Done in the window |
+| Cycle time | `sdlc task pull` pulled it into implementation | its final PR merged, which is the start of Awaiting deployment | it was pulled, was not cancelled, and its final PR merged in the window. It need not be Done yet |
+| Wait for deploy | its final PR merged | the task is Done | its type ends on a deploy (`feature` and `bugfix`, or a custom type with `ends_on: deploy`), it was completed, and became Done in the window |
+
+- **The window** is the last `--days` days up to now, both ends included. A task counts when the end of its span is inside it: the Done time for lead time, wait for deploy and throughput, the merge time for cycle time. A task Done a day before the window starts is not counted, however long it took.
+- **The statistics** are the median, the 85th percentile and `n`, the number of tasks the line is computed from. The 85th percentile is by nearest rank: sort the `n` durations from shortest and take the one at position `ceil(0.85 * n)`. At least 85% of the tasks took that long or less. With few tasks it is the longest one or close to it, so read it together with `n`. With no task the line says `no tasks`.
+- **A length of time** is days with one decimal (`3.2d`), or hours when it is under a day (`18.0h`).
+- **`1 clamped`** says that one of the durations would have been negative, because the two times come from clocks that disagree (the machine of the agent and GitHub). A negative duration counts as 0. The line shows `clamped` only when there was one.
+- **Cycle time needs a pull.** The pull time is recorded by `sdlc task pull`, so a task that was never pulled (no `flow` block, or a type with no commitment point) is in no cycle time. A type with no PR (`analysis`, `spike`) has no final merge, so it is left out of cycle time and of the wait for deploy by that rule, not by its name. A type that does not end on a deploy (`tooling`, for one) has no wait for deploy.
+- **Throughput** is the completed tasks that became Done in the window, per ISO week (Monday to Sunday, UTC), oldest first, and the average per week: the number of tasks divided by `days / 7`, with one decimal. The first and the last week are usually partial.
+- **Blocked now** lists every task whose status is Blocked, whatever the window: the longest blocked first, those blocked for an unknown time last. It says how long the task has been blocked, and on whom it waits (`owner`, `agent` or `external`; nothing when it waits on no one).
+- **Time blocked** is the time the tasks that became Done in the window spent blocked, in total (`3.5d over 6 tasks`). A task that was never blocked counts as a task with 0. `unknown for 3` counts the tasks whose time blocked is not recorded. The tasks and the unknown ones together are the tasks done in the window.
+- **Cancelled** counts the cancelled tasks that ended in the window. They are in no other number: not in the durations and not in throughput.
+
+### Unknown is not 0
+
+A time the state does not hold is shown as unknown. It is never counted as 0, so a number never looks more exact than it is.
+
+- **Time blocked** is recorded for tasks created with this version. A task created before it has no record and none is started for it, so its time blocked stays unknown, even if it is blocked later. It is counted in `unknown for <n>`, and in Blocked now it reads `blocked for an unknown time`. `sdlc status --flow` does not guess it from GitHub's issue events, which would cost a call per task and give only an estimate.
+- **The Done time** of a task that became Done before this version is not in its state. The flow numbers take the issue's close time instead, and say how many tasks they did that for: `Note: Done time taken from the issue's close time for 3 of the tasks above.` `reconcile` closes the issue, and can do it later than the deployment, so these tasks look a little slower than they were. A task whose Done time cannot be read from either place is in no number that needs it, and a second note says how many.
+- **A start that is missing** (an issue with no creation time, a task with no pull time) leaves that task out of that one duration. `n` is the count of what was measured.
+
+### Where the times come from
+
+The state of each task is the hidden comment on its issue (see [How it works](how-it-works.md)). `sdlc` records these times in it, and the optional fields are absent from a state written before them, which stays valid:
+
+- `pulledAt` and `finalMergedAt`: the pull and the merge of the final PR.
+- `doneAt`: when the task became Done, completed or cancelled. It is the time of the event that ended the task, as `sdlc` learned it. `reconcile` applies a deployment at the time GitHub made it (a release at its publish time), a merge at its merge time and an owner's comment at its time, so for a task that ends on a deploy `doneAt` is normally the deployment time. A command such as `sdlc approve` uses the time it ran. Reopening a task removes `doneAt`.
+- `blocked`: the periods in which the task was Blocked, each with `from`, `to` (absent while it lasts) and `waitingOn`. A period opens when the status becomes Blocked and closes when it leaves Blocked, at the time of the event that changes the status, whichever command or `reconcile` applies it. `sdlc task set-type` closes the open period too, when it takes a Blocked task back to In progress. A new task starts with an empty list, and the empty list is what says that the time blocked is known. A task keeps at most 20 periods, newest last. When an older one is pushed out, its length is added to `blockedMs`, so the total stays right.
+
+The issue's creation and close times come from the same `gh issue list` call that reads the tasks for `sdlc status`, so they cost no new call.
+
+### Options and what is read
+
+| Option | Meaning |
+|---|---|
+| `--flow` | Print the flow numbers instead of the status. |
+| `--days <n>` | The window: a whole number of days from 1 to 3650 (default 30). |
+| `--json` | Print `{ "flow": { ... } }` instead of text. |
+
+`--days` needs `--flow`, and `--flow` cannot be combined with `--all` or `--stale-days` (not even with the default value, once typed). A refusal exits with 1, before the config is read or anything is asked of GitHub.
+
+`--flow` does one task scan: the open `sdlc:task` issues, and those closed since the first day of the window, so a little more than the window is read. It does not run the dry-run `reconcile`, read the groups or the worktrees, or look at the local queue, and it writes nothing. If GitHub cut the list of closed issues at its limit, the command fails with `gh issue list returned 1000 results, its limit of 1000; some may be missing`, instead of printing numbers that may leave tasks out. A shorter `--days` reads fewer. `sdlc status` without `--flow` reads and prints what it did before.
+
+With `--json` the durations are in milliseconds (`medianMs` and `p85Ms` are absent when `n` is 0), and the other lines are fields of the same name:
+
+```json
+{
+  "flow": {
+    "days": 30,
+    "from": "2026-11-13T12:00:00.000Z",
+    "to": "2026-12-13T12:00:00.000Z",
+    "leadTime": { "n": 9, "medianMs": 276480000, "p85Ms": 518400000, "clamped": 0 },
+    "cycleTime": { "n": 8, "medianMs": 120960000, "p85Ms": 250560000, "clamped": 0 },
+    "deployWait": { "n": 7, "medianMs": 64800000, "p85Ms": 181440000, "clamped": 1 },
+    "throughput": { "weeks": [{ "week": "2026-W46", "done": 1 }, "..."], "averagePerWeek": 2.1 },
+    "blockedNow": [{ "issue": 61, "title": "Choose the export format", "sinceMs": 216000000, "waitingOn": "owner" }, "..."],
+    "blockedTime": { "totalMs": 302400000, "tasks": 6, "unknown": 3 },
+    "cancelled": 1,
+    "doneFromClosedAt": 3,
+    "unknownDone": 1
+  }
+}
+```
+
+(The file is shortened here: `--json` prints it indented and complete. `sinceMs` is absent for a task whose blocked time is unknown.)
 
 Next: [Control and safety](control-and-safety.md)
