@@ -75,7 +75,7 @@
     - `after.blocked !== undefined`:
       - Entering `blocked`: append `{ from: now, waitingOn: after.waitingOn }`.
       - Leaving `blocked`: set `to = now` on the open period.
-      - Over `MAX_BLOCKED_PERIODS`: drop the oldest closed periods and add their duration to `blockedMs`. Unparseable times add 0.
+      - Over `MAX_BLOCKED_PERIODS`: drop the oldest closed periods and add their duration to `blockedMs`. Unparseable times add 0 (superseded by a controller ruling during implementation: an unreadable dropped period deletes `blocked` and `blockedMs`, so the time blocked becomes unknown).
     - `before.blocked === undefined`: record nothing about blocking.
 
 - [ ] **Step 1: Write the failing tests** (through `applyEvent` with real events: checkpoint to `blocked`, checkpoint back to `in_progress`, `cancelled` while blocked, completion through `accepted`/`pr_merged` for a tooling task, `reopened`):

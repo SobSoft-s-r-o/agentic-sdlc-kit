@@ -16,5 +16,18 @@ Goal: step 5 of #37. `sdlc status --flow` reports lead time, cycle time, wait fo
 - Design approved by the owner on 2026-12-13 ("schvaľujem #50").
 - Plan written.
 
+- Plan approved by the owner on 2026-12-13 ("schvaľujem #50").
+- Tasks 1-6 implemented with subagent-driven-development, each reviewed:
+  - b302b9e state fields `doneAt`, `blocked`, `blockedMs`;
+  - 2d590ac + a2eae92 `recordFlow` in the state machine and in `task set-type`;
+  - c0c262e issue `createdAt`/`closedAt` in the task scan;
+  - 015541c `computeFlow`;
+  - 1503b68 `sdlc status --flow`;
+  - 215985b docs and CHANGELOG.
+- Final whole-branch review: ready, small fixes only.
+
+## Files touched
+src/core/{types,stateComment,stateMachine,flowNumbers}.ts, src/commands/{status,task}.ts, src/engine/status.ts, src/tracker/types.ts, src/github/githubTracker.ts, tests/support/{fakeTracker,recordCalls}.ts, docs/guide/{board,cli-reference}.md, README.md, CHANGELOG.md.
+
 ## Next
-- Owner approves the plan, then subagent-driven-development.
+- Final fix wave, full gate, PR (`Scope: final`, `Targets: npm`), verification, review handoff. The owner merges.
