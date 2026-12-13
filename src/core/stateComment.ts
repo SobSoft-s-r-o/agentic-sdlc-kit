@@ -1,3 +1,4 @@
+import { WAITING_ON_LABELS } from './projection.js';
 import type { TaskState } from './types.js';
 
 /** First line of the hidden state comment; what `parseStateComment` looks for. */
@@ -39,6 +40,17 @@ function isGateRecord(value: unknown): boolean {
   );
 }
 
+function isBlockedPeriod(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const period = value as Record<string, unknown>;
+  return (
+    typeof period.from === 'string' &&
+    (period.to === undefined || typeof period.to === 'string') &&
+    typeof period.waitingOn === 'string' &&
+    Object.keys(WAITING_ON_LABELS).includes(period.waitingOn)
+  );
+}
+
 export class StateCommentError extends Error {
   constructor(message: string) {
     super(message);
@@ -59,7 +71,8 @@ export function renderStateComment(state: TaskState): string {
  * the marker (an ordinary comment); throws `StateCommentError` when it does but the state is
  * unusable: no JSON fence, malformed JSON, an unsupported schema, or a missing or mistyped
  * `issue`, `status`, `phase`, `type`, `updatedAt`, `targets`, `pendingTargets`, `prs`,
- * `evidence` or `stages`, or a mistyped optional `typeChanges`, `gaps`, `lastUnsafeGapAt` or `gates` (the error names the field).
+ * `evidence` or `stages`, or a mistyped optional `typeChanges`, `gaps`, `lastUnsafeGapAt`, `gates`, `doneAt`, `blocked` or
+ * `blockedMs` (the error names the field).
  */
 export function parseStateComment(body: string): TaskState | null {
   const start = body.trimStart();
@@ -124,6 +137,25 @@ export function parseStateComment(body: string): TaskState | null {
         'state comment has invalid "gates": every entry needs string gate, head, base, mode and at, array scopes and levels, and boolean passed',
       );
     }
+  }
+  if (candidate.doneAt !== undefined && typeof candidate.doneAt !== 'string') {
+    throw new StateCommentError('state comment has invalid "doneAt": expected a string');
+  }
+  if (candidate.blocked !== undefined) {
+    if (!Array.isArray(candidate.blocked)) {
+      throw new StateCommentError('state comment has invalid "blocked": expected an array');
+    }
+    if (!candidate.blocked.every(isBlockedPeriod)) {
+      throw new StateCommentError(
+        'state comment has invalid "blocked": every entry needs a string from, a string or absent to, and a waitingOn of owner, agent, external or none',
+      );
+    }
+  }
+  if (
+    candidate.blockedMs !== undefined &&
+    (typeof candidate.blockedMs !== 'number' || !Number.isFinite(candidate.blockedMs) || candidate.blockedMs < 0)
+  ) {
+    throw new StateCommentError('state comment has invalid "blockedMs": expected a finite number of at least 0');
   }
   return parsed as TaskState;
 }

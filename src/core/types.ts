@@ -203,6 +203,13 @@ export interface TypeChange {
   source: Approval['source'];
 }
 
+/** One stretch in which the task waited on someone else; `to` is absent while it still waits. */
+export interface BlockedPeriod {
+  from: string;
+  to?: string;
+  waitingOn: WaitingOn;
+}
+
 /** The harness-hook rules whose violations are recorded as gaps. */
 export type GapRule =
   | 'no-task'
@@ -277,6 +284,12 @@ export interface TaskState {
   lastUnsafeGapAt?: string;
   /** Quality gate runs, one per gate and commit, newest last, capped; absent in state written before it existed. */
   gates?: GateRecord[];
+  /** When the task ended; absent in state written before it existed and while the task is open. */
+  doneAt?: string;
+  /** Stretches in which the task waited on someone else, newest last, capped; absent in state written before it existed. */
+  blocked?: BlockedPeriod[];
+  /** The total of closed `blocked` periods that were pushed out by the cap, in milliseconds. */
+  blockedMs?: number;
   updatedAt: string;
 }
 

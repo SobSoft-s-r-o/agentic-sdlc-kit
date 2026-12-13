@@ -17,6 +17,9 @@ export const MAX_GAPS = 20;
 /** The state is one comment, so it keeps only this many gate runs (the newest). */
 export const MAX_GATES = 10;
 
+/** The state is one comment, so it keeps only this many blocked periods (the newest). */
+export const MAX_BLOCKED_PERIODS = 20;
+
 export function newTask(input: {
   issue: number;
   type: TaskTypeDef;
@@ -42,6 +45,7 @@ export function newTask(input: {
     prs: [],
     stages: {},
     evidence: [],
+    blocked: [],
     updatedAt: input.now,
   };
 }

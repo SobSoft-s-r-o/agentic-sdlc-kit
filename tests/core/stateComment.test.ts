@@ -136,6 +136,60 @@ describe('parseStateComment', () => {
     expect(() => parseStateComment(malformed)).toThrow('invalid "lastUnsafeGapAt"');
   });
 
+  it('reads state written before the flow fields existed, leaving doneAt, blocked and blockedMs undefined', () => {
+    const { blocked: _blocked, ...legacy } = base();
+    const parsed = parseStateComment(renderStateComment(legacy as TaskState));
+    expect(parsed).not.toHaveProperty('doneAt');
+    expect(parsed).not.toHaveProperty('blocked');
+    expect(parsed).not.toHaveProperty('blockedMs');
+    expect(parsed?.doneAt).toBeUndefined();
+    expect(parsed?.blocked).toBeUndefined();
+    expect(parsed?.blockedMs).toBeUndefined();
+  });
+
+  it('round-trips doneAt and refuses one that is not a string', () => {
+    const done: TaskState = { ...base(), doneAt: '2026-01-02T00:00:00.000Z' };
+    expect(parseStateComment(renderStateComment(done))).toStrictEqual(done);
+    const malformed = renderStateComment({ ...base(), doneAt: 5 } as unknown as TaskState);
+    expect(() => parseStateComment(malformed)).toThrow(StateCommentError);
+    expect(() => parseStateComment(malformed)).toThrow('invalid "doneAt"');
+  });
+
+  it('round-trips blocked periods, open and closed, and refuses a malformed list', () => {
+    const waited: TaskState = {
+      ...base(),
+      blocked: [
+        { from: '2026-01-02T00:00:00.000Z', to: '2026-01-02T01:00:00.000Z', waitingOn: 'owner' },
+        { from: '2026-01-03T00:00:00.000Z', waitingOn: 'external' },
+      ],
+    };
+    expect(parseStateComment(renderStateComment(waited))).toStrictEqual(waited);
+    expect(parseStateComment(renderStateComment({ ...base(), blocked: [] }))).toStrictEqual({ ...base(), blocked: [] });
+    const render = (blocked: unknown): string => renderStateComment({ ...base(), blocked } as unknown as TaskState);
+    expect(() => parseStateComment(render('x'))).toThrow(StateCommentError);
+    expect(() => parseStateComment(render('x'))).toThrow('invalid "blocked"');
+    expect(() => parseStateComment(render({}))).toThrow('invalid "blocked"');
+    expect(() => parseStateComment(render([{ from: 1, waitingOn: 'owner' }]))).toThrow('invalid "blocked"');
+    expect(() => parseStateComment(render([{ waitingOn: 'owner' }]))).toThrow('invalid "blocked"');
+    expect(() => parseStateComment(render([{ from: 'a', to: 5, waitingOn: 'owner' }]))).toThrow('invalid "blocked"');
+    expect(() => parseStateComment(render([{ from: 'a', waitingOn: 'nobody' }]))).toThrow('invalid "blocked"');
+    expect(() => parseStateComment(render([{ from: 'a' }]))).toThrow('invalid "blocked"');
+    expect(() => parseStateComment(render([null]))).toThrow('invalid "blocked"');
+  });
+
+  it('round-trips blockedMs and refuses a negative, non-finite or non-numeric value', () => {
+    const counted: TaskState = { ...base(), blockedMs: 90_000 };
+    expect(parseStateComment(renderStateComment(counted))).toStrictEqual(counted);
+    const zero: TaskState = { ...base(), blockedMs: 0 };
+    expect(parseStateComment(renderStateComment(zero))).toStrictEqual(zero);
+    const render = (blockedMs: unknown): string => renderStateComment({ ...base(), blockedMs } as unknown as TaskState);
+    expect(() => parseStateComment(render(-1))).toThrow(StateCommentError);
+    expect(() => parseStateComment(render(-1))).toThrow('invalid "blockedMs"');
+    expect(() => parseStateComment(render('x'))).toThrow('invalid "blockedMs"');
+    // JSON has no Infinity: it is written as null, which is not a number either.
+    expect(() => parseStateComment(render(Infinity))).toThrow('invalid "blockedMs"');
+  });
+
   it('round-trips recorded gates, reads state written before they existed, and refuses a malformed list', () => {
     const gated: TaskState = {
       ...base(),
