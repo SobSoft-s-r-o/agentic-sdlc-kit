@@ -1,5 +1,5 @@
 import type { BoardFields } from '../core/projection.js';
-import type { TaskState } from '../core/types.js';
+import type { MergeMethod, MergeSettings, TaskState } from '../core/types.js';
 
 /** On the issue of a task that is in Backlog; the task state is the truth, the label lets a scan leave such issues out. */
 export const BACKLOG_LABEL = 'sdlc:backlog';
@@ -269,6 +269,23 @@ export interface Tracker {
   listTaskPrs(issue: number): Promise<PrInfo[]>;
   /** Reads one pull request directly (not through search); `undefined` when `pr` is not a pull request. */
   getPr(pr: number): Promise<PrInfo | undefined>;
+  /**
+   * Every path a pull request changes, plus the old path of a rename, each once, in GitHub's order. GitHub lists at most
+   * 3,000 files of a PR: a list shorter than the PR's own file count rejects, as a PR must not be judged on a part.
+   */
+  listPrFiles(pr: number): Promise<string[]>;
+  /**
+   * What the repository and its default branch allow (auto-merge, merge methods, protection, required checks). A part
+   * that cannot be read is `undefined` and named in `unreadable`; a failed call does not reject.
+   */
+  getMergeSettings(): Promise<MergeSettings>;
+  /**
+   * Turns auto-merge on for `pr` with GitHub's `enablePullRequestAutoMerge`, which merges only while the PR's head is
+   * still `expectedHeadOid` and only once the required checks pass; answers `'enabled'`. When GitHub refuses because the
+   * PR can merge now (clean status), merges it with `mergePullRequest`, for the same head, and answers `'merged'`. Any
+   * other refusal, a moved head included, rejects. Never an admin merge, never a bypass of the branch protection.
+   */
+  enableAutoMerge(pr: number, input: { expectedHeadOid: string; mergeMethod: MergeMethod }): Promise<'enabled' | 'merged'>;
   /** Successful deployments to `environment`, newest first, at most `limit`. */
   listSuccessfulDeployments(environment: string, limit: number): Promise<DeploymentInfo[]>;
   /**

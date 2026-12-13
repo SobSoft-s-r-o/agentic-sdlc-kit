@@ -10,7 +10,7 @@ import { loadConfig, typeRegistry, type Config } from '../../src/config/schema.j
 import { STATE_MARKER } from '../../src/core/stateComment.js';
 import { newTask } from '../../src/core/stateMachine.js';
 import type { TaskState } from '../../src/core/types.js';
-import { reconcile, type ReconcileAction } from '../../src/engine/reconcile.js';
+import { reconcile, runTracker, type ReconcileAction } from '../../src/engine/reconcile.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 
 const cfg = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
@@ -1636,5 +1636,33 @@ describe('sdlc reconcile', () => {
     await run(h, '--issue', '1');
     expect(h.out[0]).toContain('#1 error: no targets declared');
     expect(process.exitCode).toBe(1);
+  });
+});
+
+describe('runTracker in a dry run: the merge calls', () => {
+  it('refuses enableAutoMerge and leaves the PR alone, while the PR files and the merge settings pass through', async () => {
+    const h = setup();
+    h.tracker.prs.push({ issue: 1, number: 51, url: 'u', merged: false, baseRef: 'main', body: 'Related to #1', headSha: A });
+    h.tracker.prFiles.set(51, ['src/a.ts']);
+    const dry = runTracker(h.tracker, true);
+
+    await expect(dry.enableAutoMerge(51, { expectedHeadOid: A, mergeMethod: 'squash' })).rejects.toThrow(
+      'enableAutoMerge is not allowed in a dry run',
+    );
+
+    expect(h.tracker.writes).toBe(0);
+    expect(h.tracker.autoMerges).toEqual([]);
+    expect(await dry.listPrFiles(51)).toEqual(['src/a.ts']);
+    expect((await dry.getMergeSettings()).allowAutoMerge).toBe(true);
+  });
+
+  it('passes enableAutoMerge through outside a dry run', async () => {
+    const h = setup();
+    h.tracker.prs.push({ issue: 1, number: 51, url: 'u', merged: false, baseRef: 'main', body: 'Related to #1', headSha: A });
+    const live = runTracker(h.tracker, false);
+
+    expect(await live.enableAutoMerge(51, { expectedHeadOid: A, mergeMethod: 'squash' })).toBe('enabled');
+
+    expect(h.tracker.autoMerges).toEqual([{ pr: 51, expectedHeadOid: A, mergeMethod: 'squash' }]);
   });
 });

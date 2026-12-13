@@ -167,6 +167,8 @@ export function runTracker(inner: Tracker, dryRun: boolean): Tracker {
     listTaskPrs: issue => inner.listTaskPrs(issue),
     getPr: pr => inner.getPr(pr),
     isOnDefaultBranch: sha => inner.isOnDefaultBranch(sha),
+    listPrFiles: pr => inner.listPrFiles(pr),
+    getMergeSettings: () => inner.getMergeSettings(),
     createIssue: write('createIssue', (title, body, labels) => inner.createIssue(title, body, labels)),
     addToBoard: write('addToBoard', issue => inner.addToBoard(issue)),
     writeState: write('writeState', (issue, state, expected) => inner.writeState(issue, state, expected)),
@@ -181,6 +183,7 @@ export function runTracker(inner: Tracker, dryRun: boolean): Tracker {
     createPr: write('createPr', input => inner.createPr(input)),
     updatePr: write('updatePr', (number, patch) => inner.updatePr(number, patch)),
     syncFields: write('syncFields', (issue, fields) => inner.syncFields(issue, fields)),
+    enableAutoMerge: write('enableAutoMerge', (pr, input) => inner.enableAutoMerge(pr, input)),
     createDeployment: write('createDeployment', input => inner.createDeployment(input)),
   };
 }

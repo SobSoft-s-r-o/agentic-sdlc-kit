@@ -6,7 +6,7 @@ import {
 } from '../../src/core/stateComment.js';
 import type { BoardFields } from '../../src/core/projection.js';
 import { ACTIONS_BOT, trustedLogins } from '../../src/core/trust.js';
-import type { TaskState } from '../../src/core/types.js';
+import type { MergeMethod, MergeSettings, TaskState } from '../../src/core/types.js';
 import {
   backlogLabelIn,
   FOREIGN_PARENT,
@@ -141,6 +141,20 @@ export class FakeTracker implements Tracker {
   /** Ancestry facts as `"<ancestorSha>><descendantSha>"` pairs; a commit is its own ancestor. */
   ancestors = new Set<string>();
   defaultBranchShas = new Set<string>();
+  /** The changed paths of each PR, by PR number, for `listPrFiles`; a PR not in the map has none. */
+  prFiles = new Map<number, string[]>();
+  /** What `getMergeSettings` answers: a repository that allows auto-merge and every method, with a protected branch and one required check. */
+  mergeSettings: MergeSettings = {
+    allowAutoMerge: true,
+    mergeMethods: ['merge', 'squash', 'rebase'],
+    branchProtected: true,
+    requiredChecks: 1,
+    unreadable: [],
+  };
+  /** The calls of `enableAutoMerge` that GitHub would have accepted, in order. */
+  autoMerges: { pr: number; expectedHeadOid: string; mergeMethod: MergeMethod }[] = [];
+  /** PRs that can merge right now: `enableAutoMerge` merges them and answers `'merged'`, as GitHub does for a PR in clean status. */
+  mergeNow = new Set<number>();
   /** Mutating calls that were attempted and not failed by `failNext`; reads are not counted. */
   writes = 0;
   /**
@@ -517,6 +531,38 @@ export class FakeTracker implements Tracker {
       .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt))
       .slice(0, Math.max(0, limit))
       .map(({ tag, sha, url, publishedAt }) => ({ tag, sha, url, publishedAt }));
+  }
+
+  /** The paths in `prFiles`, as a copy; `[]` for a PR that has none there. */
+  async listPrFiles(pr: number): Promise<string[]> {
+    this.begin('listPrFiles');
+    return [...(this.prFiles.get(pr) ?? [])];
+  }
+
+  /** `mergeSettings`, as a copy. */
+  async getMergeSettings(): Promise<MergeSettings> {
+    this.begin('getMergeSettings');
+    return { ...this.mergeSettings, mergeMethods: [...this.mergeSettings.mergeMethods], unreadable: [...this.mergeSettings.unreadable] };
+  }
+
+  /**
+   * Refused, as GitHub refuses it, when the PR is not at `expectedHeadOid` (a PR with no `headSha` is at 40 zeros, as
+   * `getPr` reads it); nothing is recorded then. Otherwise recorded in `autoMerges`, and answers `'merged'` for a PR
+   * in `mergeNow`, `'enabled'` for any other. The PR itself is not changed.
+   */
+  async enableAutoMerge(
+    pr: number,
+    input: { expectedHeadOid: string; mergeMethod: MergeMethod },
+  ): Promise<'enabled' | 'merged'> {
+    this.begin('enableAutoMerge', true);
+    const found = this.prs.find(candidate => candidate.number === pr);
+    if (!found) throw new Error(`FakeTracker: PR #${pr} not found`);
+    const head = found.headSha ?? '0'.repeat(40);
+    if (head !== input.expectedHeadOid) {
+      throw new Error(`FakeTracker: expected head ${input.expectedHeadOid.slice(0, 12)} but PR #${pr} is at ${head.slice(0, 12)}`);
+    }
+    this.autoMerges.push({ pr, expectedHeadOid: input.expectedHeadOid, mergeMethod: input.mergeMethod });
+    return this.mergeNow.has(pr) ? 'merged' : 'enabled';
   }
 
   async isAncestor(ancestorSha: string, descendantSha: string): Promise<boolean> {

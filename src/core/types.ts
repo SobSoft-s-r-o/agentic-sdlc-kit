@@ -46,6 +46,27 @@ export interface EvidenceRecord {
   head?: string;
 }
 
+/** How GitHub merges a pull request. */
+export type MergeMethod = 'merge' | 'squash' | 'rebase';
+
+/**
+ * What the repository and its default branch allow, as far as the token could read it. A field that could not be
+ * read is `undefined` (and `unreadable` says which call failed), never a guess: a merge gate on a setting it could not
+ * read must refuse, not assume.
+ */
+export interface MergeSettings {
+  /** The repository allows auto-merge; `undefined`: could not be read. */
+  allowAutoMerge?: boolean;
+  /** The merge methods the repository allows, in the order merge, squash, rebase. */
+  mergeMethods: MergeMethod[];
+  /** The default branch is protected; `undefined`: could not be read. */
+  branchProtected?: boolean;
+  /** The larger count of required status checks among the readable sources (branch protection, rulesets); `undefined` when none was readable. */
+  requiredChecks?: number;
+  /** What could not be read, for the person, e.g. `branch protection (HTTP 403)`, `rulesets (HTTP 404)`. */
+  unreadable: string[];
+}
+
 export interface TaskTypeDef {
   id: string;
   label: string;
