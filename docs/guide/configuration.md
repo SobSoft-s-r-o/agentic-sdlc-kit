@@ -150,19 +150,44 @@ flow:
 - A task type has a commitment point when `flow` is set and the type has a `planning` phase. That is `feature`, `bugfix`, `tooling` and `production-data`, and a custom type with a `planning` phase. `analysis`, `spike` and `artifact` have no plan to approve and work as before.
 - `in_progress` limits the work past planning: tasks that were pulled (a task keeps its slot if its type is changed later), or that were already past planning when `flow` was turned on (tasks of a type with a commitment point), and that are In progress, Blocked or Paused until their final PR is merged. Design and plan do not count. `in_review` limits the tasks In review, and `awaiting_deployment` the tasks Awaiting deployment, of any type.
 - A pull is refused while any column that has a limit has reached it. The message names the column, its count, its limit and its tasks. There is no override: to pull anyway, raise the limit.
+- `flow` also turns on [feature groups](task-lifecycle.md#feature-groups): `sdlc group new | add | remove`, `sdlc task new --group <n>` and the optional `group` and `inert` keys of the Ready block. `sdlc group` and `sdlc task new --group` are refused without a `flow` block; without one no Ready block is checked either, so `group` and `inert` in a plan are ignored. There is nothing to configure for groups.
 
 `sdlc status` shows each limit with its count (see [The board](board.md#sdlc-status)).
 
 **Turning it on.** Every `sdlc` that reads the repository must be the release that adds `flow` or newer: the dev dependency, any global install, and the `kit_ref` that the reconcile workflow runs. An older kit refuses a config with a key it does not know, and then every `sdlc` command and hook fails. So move `kit_ref` and the dev dependency first, and add the block after that. Then:
 
 1. Run `sdlc config validate`, then `sdlc upgrade`, so the instructions and skills tell agents to file to the backlog, to put a Ready block in every plan and to pull. Commit the result through a task PR.
-2. Run `sdlc board ensure`. It adds the Backlog option to the Status field and the `sdlc:backlog` label. Until the board has the option, writes to the board fail and name `sdlc board ensure`, and `sdlc doctor` reports the missing option. The option is added after the existing ones, so the Backlog column comes last: drag it to the left once.
+2. Run `sdlc board ensure`. It adds the Backlog option to the Status field and the labels `sdlc:backlog` and `sdlc:group`. Until the board has the option, writes to the board fail and name `sdlc board ensure`, and `sdlc doctor` reports the missing option. The option is added after the existing ones, so the Backlog column comes last: drag it to the left once.
+
+**A repository that already has `flow`** gets feature groups with the release that adds them. After you move `kit_ref` and the dev dependency to that release, run `sdlc upgrade`, so the instructions and skills tell agents about groups, and `sdlc board ensure`, which creates the label `sdlc:group`. Until the label exists, `sdlc doctor` reports `missing labels: sdlc:group`. Nothing else changes for tasks that are not in a group.
 
 A task that was already past `planning` when you turned `flow` on is not held up by the pull, and counts as In progress work. A task still at `planning` or earlier whose plan was approved before `flow` was turned on is In progress, not Ready, and its plan has no Ready block, so it cannot be pulled: `sdlc task pull <issue>` refuses it. The agent publishes the plan again with a block, and you approve it again.
 
-**Turning it off.** Remove the block, then run `sdlc upgrade`. No type has a commitment point then, so nothing needs a pull: `stage start` moves a Ready task on like any task, and `task new --backlog` and `task pull` are refused. A task still in Backlog starts with `stage start` as before, and its card keeps syncing, because the kit maps the Backlog option while the board has it. The Backlog option and the `sdlc:backlog` label stay on GitHub until you remove them.
+**Turning it off.** Remove the block, then run `sdlc upgrade`. No type has a commitment point then, so nothing needs a pull: `stage start` moves a Ready task on like any task, and `task new --backlog` and `task pull` are refused. A task still in Backlog starts with `stage start` as before, and its card keeps syncing, because the kit maps the Backlog option while the board has it. `sdlc group` and `task new --group` are refused too, and `reconcile` no longer closes or reopens feature groups. The Backlog option, the `sdlc:backlog` and `sdlc:group` labels and any group issues stay on GitHub until you remove them.
 
 **What a backlog costs.** `sdlc reconcile` reads every open task, Backlog tasks included, at about three calls per task. A long backlog makes it slower. It runs in the background, from the `post-merge` hook and the workflow, so you see it only as a longer run. `reconcile` also keeps the `sdlc:backlog` label of an issue in line with the task: it adds it to a task in Backlog and removes it from any other (the action is `task_label`). The prompt hook leaves issues with that label out when it looks for decisions that wait for you, so a long backlog does not slow your prompts.
+
+### `release`
+
+Optional. It turns on [batched releases](releases.md): `sdlc release plan` and `sdlc release candidate`, which ship the tasks that wait on a `deploy.via: release` target in one release PR that you merge, and the `deployment-manager` role. Without the block both commands are refused (`release needs a release block in sdlc.config.yaml`), no role is added, and nothing the kit renders changes.
+
+```yaml
+release:
+  version_file: package.json
+  changelog: CHANGELOG.md
+  setup: ["npm ci"]
+```
+
+- `release` turns the feature on. `release: {}` turns it on with the defaults below.
+- `version_file` (default `package.json`): the file that holds the version. For `package.json` it is the `version` field; any other file must hold only the version, `x.y.z`. A release version is three whole numbers: a prerelease suffix is not one.
+- `changelog` (default `CHANGELOG.md`): the changelog in the Keep a Changelog form. It must have a `## [Unreleased]` section, which the candidate moves under the new version.
+- `setup` (default empty): shell commands run one after the other in the release worktree `.worktrees/release` before the release gate, for example `npm ci`, since a fresh worktree has no installed dependencies. A command that fails makes the gate failed. They run only with a `quality` block: without one there is no release gate and the setup is skipped.
+- Both paths must stay inside the repository: an absolute path, or one with a `..` segment, is refused before a file is read. A bare `release:` with nothing after it is a config error (write `release: {}`), and so is any other key.
+- The workflow that tags the merged release PR is not configured here. This repository has one, and [Releases](releases.md#after-the-merge-the-tag-and-the-release) gives the checks for yours.
+
+**Turning it on.** Every `sdlc` that reads the repository must be the release that adds `release` or newer: the dev dependency, any global install, and the `kit_ref` that the reconcile workflow runs. An older kit refuses a config with a key it does not know, and then every `sdlc` command and hook fails. So move `kit_ref` and the dev dependency first, and add the block after that. Then run `sdlc config validate` and `sdlc upgrade`, so the instructions and the delivery skill tell agents about releases and the `deployment-manager` role is installed. Commit the result through a task PR. The group check of a release needs a `flow` block, and works only for tasks whose plan has a stored Ready block.
+
+**Turning it off.** Remove the block, then run `sdlc upgrade`: the release text leaves the instructions and the skill, and the role file is removed unless you edited it. Release PRs, branches and milestones that exist stay on GitHub.
 
 ### Task types
 
@@ -228,6 +253,9 @@ A package or app that reaches users through a release gets a target with `deploy
 | types, targets, roles, models, stack, harnesses | `sdlc config validate`, then `sdlc upgrade` |
 | `flow` turned on | move `kit_ref` and the dev dependency to the release that adds `flow`, add the block, `sdlc config validate`, `sdlc upgrade`, then `sdlc board ensure` |
 | `flow` turned off | `sdlc config validate`, then `sdlc upgrade` |
+| `release` turned on | move `kit_ref` and the dev dependency to the release that adds `release`, add the block, `sdlc config validate`, then `sdlc upgrade` |
+| `release` turned off | `sdlc config validate`, then `sdlc upgrade` |
+| `release.version_file`, `changelog` or `setup` changed | `sdlc config validate`. Nothing is generated from them |
 | a `flow` limit or `flow.ready.max_touch` changed | `sdlc config validate`. Nothing is generated from a limit |
 | board fields, options, views or labels missing (for example after enabling a task type) | `sdlc board ensure` |
 | labels, branch protection | `sdlc init` (idempotent) |

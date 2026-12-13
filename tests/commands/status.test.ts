@@ -11,6 +11,7 @@ import { newTask } from '../../src/core/stateMachine.js';
 import type { Status, TaskState } from '../../src/core/types.js';
 import { statusReport, type StatusReport, type TaskSummary } from '../../src/engine/status.js';
 import { GAPS_FILE, OUTBOX_FILE } from '../../src/hooks/localLog.js';
+import { GROUP_LABEL } from '../../src/tracker/types.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 import { createTestRepo } from '../support/gitRepo.js';
 import { READY } from '../support/ready.js';
@@ -686,5 +687,102 @@ describe('orphan worktrees', () => {
         repo.cleanup();
       }
     });
+  });
+});
+
+describe('sdlc status: groups', () => {
+  const flow: Config = { ...cfg, flow: { wip: {}, ready: { maxTouch: 20 } } };
+  const group = (h: Harness, number: number, title: string): void => {
+    h.tracker.issues.push({ number, title, body: '', labels: [GROUP_LABEL], open: true, onBoard: true });
+  };
+  const member = (h: Harness, groupNumber: number, state: TaskState, title: string): void => {
+    h.tracker.seedTask(state, { title });
+    h.tracker.parents.set(state.issue, groupNumber);
+  };
+  const cancelled = (issue: number): TaskState =>
+    task(issue, { status: 'done', phase: 'delivery', outcome: 'cancelled', cancelReason: 'dropped', waitingOn: 'none' });
+
+  it('prints a Groups section with the progress and the count of merged members', async () => {
+    const h = setup(flow);
+    group(h, 7, 'Search overhaul');
+    member(h, 7, awaiting(11, ago(1)), 'Index');
+    member(h, 7, awaiting(12, ago(1)), 'Query');
+
+    await run(h);
+
+    expect(h.out[0]).toContain('Groups (1)\n  #7 Search overhaul: awaiting deployment (2/2)');
+  });
+
+  it('says in progress while a member is not merged, and counts the merged ones', async () => {
+    const h = setup(flow);
+    group(h, 7, 'Search overhaul');
+    member(h, 7, awaiting(11, ago(1)), 'Index');
+    member(h, 7, task(12, { status: 'in_progress', phase: 'implementation' }), 'Query');
+    member(h, 7, task(13, { status: 'in_review', phase: 'review' }), 'Ranking');
+
+    await run(h);
+
+    expect(h.out[0]).toContain('  #7 Search overhaul: in progress (1/3)');
+  });
+
+  it('names the cancelled members, which the count leaves out', async () => {
+    const h = setup(flow);
+    group(h, 7, 'Search overhaul');
+    member(h, 7, awaiting(11, ago(1)), 'Index');
+    member(h, 7, cancelled(12), 'Dropped');
+
+    await run(h);
+
+    expect(h.out[0]).toContain('  #7 Search overhaul: awaiting deployment (1/1, 1 cancelled)');
+  });
+
+  it('lists one line per open group under one heading, after the tasks', async () => {
+    const h = setup(flow);
+    group(h, 7, 'First');
+    member(h, 7, awaiting(11, ago(1)), 'Index');
+    group(h, 8, 'Second');
+    member(h, 8, task(12, { status: 'in_progress', phase: 'implementation' }), 'Query');
+
+    await run(h);
+    const text = h.out[0] as string;
+
+    expect(text).toContain('Groups (2)\n  #7 First: awaiting deployment (1/1)\n  #8 Second: in progress (0/1)');
+    expect(text.indexOf('In progress (1)')).toBeLessThan(text.indexOf('Groups (2)'));
+  });
+
+  it('prints no Groups section without a group, with or without the flow block', async () => {
+    for (const config of [cfg, flow]) {
+      const h = setup(config);
+      h.tracker.seedTask(task(23, { status: 'in_progress', phase: 'implementation' }), { title: 'Underway' });
+
+      await run(h);
+
+      expect(h.out[0]).toBe('In progress (1)\n  #23 Underway (feature, Implementation, 30d)');
+    }
+  });
+
+  it('prints no Groups section without the flow block, though the group exists', async () => {
+    const h = setup();
+    group(h, 7, 'Search overhaul');
+    member(h, 7, awaiting(11, ago(1)), 'Index');
+
+    await run(h);
+
+    expect(h.out[0]).not.toContain('Groups');
+  });
+
+  it('carries the groups in the JSON, and not without the flow block', async () => {
+    const h = setup(flow);
+    group(h, 7, 'Search overhaul');
+    member(h, 7, awaiting(11, ago(1)), 'Index');
+    await run(h, '--json');
+    const plain = setup();
+    await run(plain, '--json');
+
+    const report = JSON.parse(h.out[0] as string) as StatusReport;
+    expect(report.groups).toEqual([
+      expect.objectContaining({ issue: 7, title: 'Search overhaul', progress: 'awaiting_deployment', merged: 1, total: 1, cancelled: 0 }),
+    ]);
+    expect(JSON.parse(plain.out[0] as string)).not.toHaveProperty('groups');
   });
 });

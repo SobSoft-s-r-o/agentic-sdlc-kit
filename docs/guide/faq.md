@@ -42,6 +42,30 @@ GitHub sometimes answers a board write with a temporary conflict. The issue may 
 npx --no-install sdlc task new --issue <n> --type <type> --summary "<one line>"
 ```
 
+### `task new --group` created the task but not the link
+
+The task exists and is tracked. Only the link to the group failed, for example because the group is closed or is not a feature group, and the error says why. Fix the cause, then link the task by hand:
+
+```sh
+npx --no-install sdlc group add <group> <issue>
+```
+
+### A feature group I closed was reopened
+
+A group stays open until every member is done or cancelled and at least one is done. `sdlc reconcile` reopens a closed group that has a member that is not done, and posts a comment that names it. Finish or cancel the member, or take it out of the group with `sdlc group remove <group> <issue>`. Then `reconcile` closes the group itself.
+
+### `sdlc release plan` exits 1
+
+The release is held. A feature group that is not finished has a merged member that does not say `inert: true` in its stored Ready record, so its code could reach users before the group is complete. The output names the group and the members. The member that wires the group in (`inert: false`) holds the release until every other member is merged or cancelled, so finish the group, then run the plan again. Nothing was written while it was held.
+
+### The release PR was merged and no tag appeared
+
+The tag job refuses a PR it cannot trust, tags nothing and fails: open the failed run of the workflow, which names the reason (the kit's own job also comments on the PR; the snippet in [Releases](releases.md#after-the-merge-the-tag-and-the-release) does not). The usual cause is a stale candidate: the default branch moved after `sdlc release candidate` built the PR, so the first parent of the merge commit is not the `Base:` commit of the PR body. Nothing is tagged. Run `sdlc release candidate` again, which builds a new candidate on the current default branch, and merge that. Other causes it names: the version file at the merge commit does not say the version of the branch, or a branch named like the tag exists. A rebase merge of a release PR with several commits always fails the first-parent rule: use a merge commit or a squash.
+
+### `sdlc release candidate` says `.worktrees/release` is left from an earlier run
+
+A failed run could not remove its worktree. Check it with `git -C .worktrees/release status`, then remove it with `git worktree remove .worktrees/release` (the command names both), and run the candidate again. If git refuses because setup or the gate left files in it, removing it with `--force` is your decision; the command never forces. A local branch `release/v<version>` left by a failed push is reset when it holds only the command's own commits; one with any other commit is refused: push it or delete it yourself.
+
 ### `reconcile` says "state of #N changed since it was read"
 
 Two reconciles ran at once, for example yours and the one the `post-merge` hook started in the background after a pull. The state is protected against concurrent writes, so one of them gives up. Run `sdlc reconcile` again: it is idempotent and reports `0 action(s)` once everything is applied.

@@ -15,6 +15,8 @@ import {
   type ExpectedStateComment,
   type IssueComment,
   type IssueInfo,
+  type MilestoneInfo,
+  type OpenPrInfo,
   type PostedComment,
   type PrInfo,
   type ReleaseInfo,
@@ -24,6 +26,9 @@ import {
   type Tracker,
   type UntrackedIssue,
   backlogLabelIn,
+  GROUP_LABEL,
+  FOREIGN_PARENT,
+  type ParentRef,
 } from '../tracker/types.js';
 import { trustedLogins } from '../core/trust.js';
 import { BoardError, FIELD_NAMES, resolveFieldIds, type FieldMap } from './board.js';
@@ -33,6 +38,8 @@ import { GhError, ghJson, ghText, graphql, type GhRunner } from './gh.js';
 const EDIT_REFUSED = /\bHTTP (?:403|404)\b/;
 /** A 403 that is GitHub throttling, not refusing: posting a new comment instead would duplicate it. */
 const RATE_LIMITED = /rate limit|secondary rate|abuse/i;
+/** What `gh api` prints for a 404: for an issue's `/parent` it means the issue has no parent. */
+const HTTP_404 = /\bHTTP 404\b/;
 /** What `gh pr view` prints for a number that is not a pull request. */
 const PR_NOT_FOUND = /could not resolve to a pullrequest|no pull requests? found/i;
 /**
@@ -89,6 +96,39 @@ const ISSUE_FIELDS = 'number,title,state,stateReason,labels';
 const labelNames = (row: IssueRow): string[] => (row.labels ?? []).map(label => label.name);
 
 const CLOSE_REASONS: Record<string, 'completed' | 'not_planned'> = { COMPLETED: 'completed', NOT_PLANNED: 'not_planned' };
+
+/** The milestone of an issue payload, as far as the tracker reads it; `null` for an issue that is in none. */
+interface RestMilestoneRef {
+  number?: unknown;
+  title?: unknown;
+}
+
+/** An issue as `repos/{repo}/issues` lists it; that list also holds pull requests, marked by `pull_request`. */
+interface RestIssue {
+  number: number;
+  title: string;
+  state: string;
+  html_url: string;
+  pull_request?: unknown;
+  milestone?: RestMilestoneRef | null;
+}
+
+/** A milestone as `repos/{repo}/milestones` lists it. */
+interface RestMilestone {
+  number: number;
+  title: string;
+  state: string;
+  open_issues?: unknown;
+  closed_issues?: unknown;
+}
+
+/** An open pull request as `repos/{repo}/pulls` lists it. `head.repo` is `null` once the fork it came from is deleted. */
+interface RestPull {
+  number: number;
+  html_url: string;
+  body: string | null;
+  head?: { ref?: unknown; repo?: { full_name?: unknown } | null };
+}
 
 interface RestComment {
   id: number;
@@ -281,6 +321,16 @@ function readState(comment: RestComment): TaskState {
   return state;
 }
 
+/** `IssueInfo.milestone` from an issue payload: its number and title, or nothing for an issue in no milestone. */
+const milestoneOf = (milestone: RestMilestoneRef | null | undefined): Pick<IssueInfo, 'milestone'> =>
+  typeof milestone?.number === 'number' && typeof milestone.title === 'string'
+    ? { milestone: { number: milestone.number, title: milestone.title } }
+    : {};
+
+/** `patch` without the keys that are `undefined`, so the request carries only what is to change. */
+const definedOnly = <T extends object>(patch: T): Partial<T> =>
+  Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) as Partial<T>;
+
 const toIssueComment = (c: RestComment): IssueComment => ({
   id: String(c.id),
   url: c.html_url,
@@ -383,10 +433,202 @@ export class GitHubTracker implements Tracker {
   }
 
   async getIssue(issue: number): Promise<IssueInfo> {
-    const row = await ghJson<IssueRow & { url: string }>(this.run, [
-      'issue', 'view', String(issue), '--repo', this.repo, '--json', 'number,title,url,state',
+    const row = await ghJson<IssueRow & { url: string; milestone?: RestMilestoneRef | null }>(this.run, [
+      'issue', 'view', String(issue), '--repo', this.repo, '--json', 'number,title,url,state,milestone',
     ]);
-    return { number: row.number, title: row.title, url: row.url, open: row.state.toUpperCase() === 'OPEN' };
+    return {
+      number: row.number,
+      title: row.title,
+      url: row.url,
+      open: row.state.toUpperCase() === 'OPEN',
+      ...milestoneOf(row.milestone),
+    };
+  }
+
+  /**
+   * The sub-issues of `group` that are issues of this repository, paged, by issue number. GitHub allows a
+   * sub-issue from another repository of the owner: its number means nothing here, so such a row is
+   * left out. The endpoint is expected to list open and closed sub-issues, which is not verified, so
+   * the rows are checked against the count GitHub gives for the group (`sub_issues_summary.total` of
+   * `GET repos/{repo}/issues/{n}`, which counts every sub-issue): a shorter list rejects, as a group
+   * judged on a part could be closed with a member still open. A row that does not say which
+   * repository it is in rejects for the same reason.
+   */
+  async listSubIssues(group: number): Promise<number[]> {
+    const rows = await ghPaginated<{ number: number; repository_url?: unknown }>(
+      this.run,
+      `repos/${this.repo}/issues/${group}/sub_issues?per_page=${MAX_PER_PAGE}`,
+    );
+    const total = await this.subIssueTotal(group);
+    if (rows.length < total) {
+      throw new Error(`GitHub listed ${rows.length} of ${total} sub-issues of #${group}; refusing to judge the group on a part`);
+    }
+    const members: number[] = [];
+    for (const row of rows) {
+      if (typeof row.repository_url !== 'string') {
+        throw new Error(`GitHub did not say which repository sub-issue #${row.number} of #${group} is in; refusing to judge the group on a part`);
+      }
+      if (this.isThisRepo(row.repository_url)) members.push(row.number);
+    }
+    return members.sort((a, b) => a - b);
+  }
+
+  /**
+   * `issue`'s parent from `GET .../issues/{n}/parent`: its number, or `FOREIGN_PARENT` when it is an issue
+   * of another repository. GitHub answers 404 for an issue without a parent, and gives the same answer
+   * for an issue that does not exist, so the two cannot be told apart here.
+   */
+  async getParent(issue: number): Promise<ParentRef | undefined> {
+    let parent: { number?: unknown; repository_url?: unknown } | undefined;
+    try {
+      parent = await ghJson<typeof parent>(this.run, ['api', `repos/${this.repo}/issues/${issue}/parent`]);
+    } catch (error) {
+      if (error instanceof GhError && HTTP_404.test(error.stderr)) return undefined;
+      throw error;
+    }
+    if (typeof parent?.number !== 'number') throw new Error(`GitHub did not return the parent issue of #${issue}`);
+    if (typeof parent.repository_url !== 'string') {
+      throw new Error(`GitHub did not say which repository the parent issue of #${issue} is in`);
+    }
+    return this.isThisRepo(parent.repository_url) ? parent.number : FOREIGN_PARENT;
+  }
+
+  /**
+   * Links `issue` under `group`. The sub-issues API takes the issue's numeric id, not its number, so
+   * the issue is read first. A link that already exists is not posted again, and an issue that has
+   * another parent is refused here (GitHub would answer 422): the caller gets a message that names the
+   * group, or says the parent is in another repository, where a number would name the wrong issue.
+   */
+  async addSubIssue(group: number, issue: number): Promise<void> {
+    const id = await this.issueId(issue);
+    const parent = await this.getParent(issue);
+    if (parent === group) return;
+    if (parent === FOREIGN_PARENT) throw new Error(`#${issue} already has a parent in another repository`);
+    if (parent !== undefined) throw new Error(`#${issue} already belongs to group #${parent}`);
+    await this.send('POST', `repos/${this.repo}/issues/${group}/sub_issues`, { sub_issue_id: id });
+  }
+
+  /** Unlinks `issue` from `group`; an issue that is not a sub-issue of `group` is left alone. */
+  async removeSubIssue(group: number, issue: number): Promise<void> {
+    if ((await this.getParent(issue)) !== group) return;
+    const id = await this.issueId(issue);
+    await this.send('DELETE', `repos/${this.repo}/issues/${group}/sub_issue`, { sub_issue_id: id });
+  }
+
+  /**
+   * The issues labelled `sdlc:group`, open and closed, paged, by issue number. The REST issues list
+   * also returns pull requests, which are left out.
+   */
+  async listGroups(): Promise<IssueInfo[]> {
+    const rows = await ghPaginated<RestIssue>(
+      this.run,
+      `repos/${this.repo}/issues?labels=${encodeURIComponent(GROUP_LABEL)}&state=all&per_page=${MAX_PER_PAGE}`,
+    );
+    return rows
+      .filter(row => row.pull_request === undefined)
+      .sort((a, b) => a.number - b.number)
+      .map(row => ({
+        number: row.number,
+        title: row.title,
+        url: row.html_url,
+        open: row.state.toUpperCase() === 'OPEN',
+        ...milestoneOf(row.milestone),
+      }));
+  }
+
+  /**
+   * The milestones, paged, by number, with the counts GitHub keeps of their open and closed issues. A row
+   * whose state is neither `open` nor `closed` rejects: reading it as one of them could reuse a milestone
+   * that is not open for a release. So does a row whose `open_issues` or `closed_issues` is not a whole
+   * number of at least 0: a count read as 0 could close a milestone that still has an open issue.
+   */
+  async listMilestones(state: 'open' | 'all'): Promise<MilestoneInfo[]> {
+    const rows = await ghPaginated<RestMilestone>(
+      this.run,
+      `repos/${this.repo}/milestones?state=${state}&per_page=${MAX_PER_PAGE}`,
+    );
+    return rows
+      .map((row): MilestoneInfo => {
+        if (row.state !== 'open' && row.state !== 'closed') {
+          throw new Error(`GitHub returned milestone #${row.number} with state "${String(row.state)}", neither open nor closed`);
+        }
+        const { open_issues: openIssues, closed_issues: closedIssues } = row;
+        for (const [name, count] of [['open_issues', openIssues], ['closed_issues', closedIssues]] as const) {
+          if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) {
+            throw new Error(`GitHub returned milestone #${row.number} with ${name} "${String(count)}", not a whole number`);
+          }
+        }
+        return {
+          number: row.number,
+          title: row.title,
+          state: row.state,
+          openIssues: openIssues as number,
+          closedIssues: closedIssues as number,
+        };
+      })
+      .sort((a, b) => a.number - b.number);
+  }
+
+  /** GitHub refuses a title that another milestone has (422): the caller lists the milestones first. */
+  async createMilestone(title: string): Promise<number> {
+    const created = await this.send<{ number?: unknown }>('POST', `repos/${this.repo}/milestones`, { title });
+    if (typeof created?.number !== 'number') throw new Error('GitHub did not return the created milestone');
+    return created.number;
+  }
+
+  /** Sends only the keys the patch has; an empty patch makes no request. */
+  async updateMilestone(number: number, patch: { title?: string; state?: 'open' | 'closed' }): Promise<void> {
+    const change = definedOnly({ title: patch.title, state: patch.state });
+    if (Object.keys(change).length === 0) return;
+    await this.send('PATCH', `repos/${this.repo}/milestones/${number}`, change);
+  }
+
+  /** `milestone: null` is sent as it is: that clears the milestone, where a missing key would leave it. */
+  async setMilestone(issue: number, milestone: number | null): Promise<void> {
+    await this.send('PATCH', `repos/${this.repo}/issues/${issue}`, { milestone });
+  }
+
+  /**
+   * The open PRs, paged (`state=open` is all the endpoint filters on), kept when the head branch starts
+   * with `prefix` and the head repository is this one (letter case aside): a fork can use any branch
+   * name, and a PR whose fork is deleted has no head repository to compare.
+   */
+  async listOpenPrsByHeadPrefix(prefix: string): Promise<OpenPrInfo[]> {
+    const rows = await ghPaginated<RestPull>(this.run, `repos/${this.repo}/pulls?state=open&per_page=${MAX_PER_PAGE}`);
+    const mine: OpenPrInfo[] = [];
+    for (const row of rows) {
+      const head = row.head?.ref;
+      const fullName = row.head?.repo?.full_name;
+      if (typeof head !== 'string' || !head.startsWith(prefix)) continue;
+      if (typeof fullName !== 'string' || fullName.toLowerCase() !== this.repo.toLowerCase()) continue;
+      mine.push({ number: row.number, url: row.html_url, head, body: row.body ?? '' });
+    }
+    return mine.sort((a, b) => a.number - b.number);
+  }
+
+  async createPr(input: {
+    head: string;
+    base: string;
+    title: string;
+    body: string;
+  }): Promise<{ number: number; url: string }> {
+    const created = await this.send<{ number?: unknown; html_url?: unknown }>('POST', `repos/${this.repo}/pulls`, {
+      head: input.head,
+      base: input.base,
+      title: input.title,
+      body: input.body,
+    });
+    if (typeof created?.number !== 'number' || typeof created.html_url !== 'string') {
+      throw new Error('GitHub did not return the created pull request');
+    }
+    return { number: created.number, url: created.html_url };
+  }
+
+  /** Sends only the keys the patch has; an empty patch makes no request. */
+  async updatePr(number: number, patch: { title?: string; body?: string; state?: 'closed' }): Promise<void> {
+    const change = definedOnly({ title: patch.title, body: patch.body, state: patch.state });
+    if (Object.keys(change).length === 0) return;
+    await this.send('PATCH', `repos/${this.repo}/pulls/${number}`, change);
   }
 
   /**
@@ -695,6 +937,31 @@ export class GitHubTracker implements Tracker {
   }
 
   // --- internals -------------------------------------------------------------------------------
+
+  /** Whether `repositoryUrl` (an issue object's `repository_url`, `.../repos/<owner>/<repo>`) is this repository; letter case does not matter. */
+  private isThisRepo(repositoryUrl: string): boolean {
+    return repositoryUrl.toLowerCase().endsWith(`/repos/${this.repo.toLowerCase()}`);
+  }
+
+  /** GitHub's count of the sub-issues of `group`, in every repository, open and closed (`sub_issues_summary.total`). */
+  private async subIssueTotal(group: number): Promise<number> {
+    const row = await ghJson<{ sub_issues_summary?: { total?: unknown } } | undefined>(this.run, [
+      'api',
+      `repos/${this.repo}/issues/${group}`,
+    ]);
+    const total = row?.sub_issues_summary?.total;
+    if (typeof total !== 'number') {
+      throw new Error(`GitHub did not return sub_issues_summary.total of #${group}; refusing to judge the group on a part`);
+    }
+    return total;
+  }
+
+  /** The numeric id of an issue (not its number), which the sub-issues API takes. */
+  private async issueId(issue: number): Promise<number> {
+    const row = await ghJson<{ id?: unknown } | undefined>(this.run, ['api', `repos/${this.repo}/issues/${issue}`]);
+    if (typeof row?.id !== 'number') throw new Error(`GitHub did not return the id of #${issue}`);
+    return row.id;
+  }
 
   /** A REST write through `gh api`, with `body` as the JSON request body. */
   private send<T = unknown>(

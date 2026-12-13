@@ -88,7 +88,7 @@ size: S
 ```
 ````
 
-All six fields are required:
+All six fields are required. Two more keys, `group` and `inert`, are optional and go together: they say that the task is a member of a [feature group](#feature-groups).
 
 | Field | Rule |
 |---|---|
@@ -98,6 +98,8 @@ All six fields are required:
 | `targets` | names of targets in `sdlc.config.yaml`. Empty only for a task type that needs no target, such as `tooling` |
 | `risk` | `low`, `medium` or `high`, matched exactly, case included |
 | `size` | `S` or `M`, matched exactly, case included. `L` is refused |
+| `group` | Optional. The issue number of the task's feature group, a positive whole number, not a string |
+| `inert` | `true` or `false`. Required when `group` is set, refused without it |
 
 No string may contain a control character (line breaks and tabs included), a format character such as a zero-width space or a bidi mark, U+2028, U+2029 or a lone surrogate: `acceptance[1]: must not contain control or invisible characters`. A long item that spans lines is written with `>-`, which folds it into one line; `|` keeps the line feeds and is refused. The block may have at most 16,384 characters and 300 lines, and the checked record at most 16,000 characters as JSON. A longer one is refused with `the sdlc-ready block is too long (...)` or `the Ready block is too large to store (...)` and asks for a split.
 
@@ -169,9 +171,70 @@ You deploy, or confirm the deploy in the current turn. Then the deployment is re
 
 With `deploy.via: actions`, a successful deployment of your own workflow is picked up by the reconcile workflow instead.
 
+With `deploy.via: release`, the task waits for a published GitHub Release that contains its merge. With a `release` block, the tasks that wait on such a target are shipped together in one release PR that you merge: see [Releases](releases.md).
+
 ![The issue timeline: the card moved to In review, then Awaiting deployment, then the Delivered report; the issue is Done](../images/task-lifecycle-07-delivered-issue.png)
 
 Finally `worktree finish 3`, run from the main checkout, removes the task's worktree and branch. It never forces anything. It refuses while there are uncommitted changes, an ignored `.env` file, a task that is neither Awaiting deployment nor Done and has no merged PR (after a reopen, no final PR has merged since), or when you run it from inside the worktree. A cancelled or accepted task finishes too; when `git branch -d` keeps the branch because it has commits that are not merged, `finish` says how many and why.
+
+## Feature groups
+
+Some changes are too big for one task, and only make sense to users once all of their parts are in. You split such a change into a **feature group**: a GitHub issue labelled `sdlc:group`, whose sub-issues are its member tasks. The group is not a task. It has no phases, no state comment and nothing for you to approve; it is a way to see the parts together. A task belongs to at most one group.
+
+Groups are part of `flow`, so every group command needs a [`flow`](configuration.md#flow) block and is refused without one (`groups need a flow block in sdlc.config.yaml`). Ask your agent to split the work, or run the commands yourself:
+
+```sh
+sdlc group new --title "Search overhaul" --summary "Index, API and UI of the new search"
+sdlc task new --type feature --title "Search index" --summary "Build the index" --group 40
+sdlc group add 40 52
+sdlc group remove 40 52
+```
+
+- `group new` creates the issue with the label `sdlc:group`, puts it on the board and prints its number.
+- `task new ... --group 40` creates the task and makes it a member in one step. The group is checked first, so a number that is not an open group creates nothing. When the link fails after that, the task still exists and the error says to run `sdlc group add 40 <issue>`.
+- `group add` makes an existing task a member. It refuses an issue that is not a group, a closed group, an issue that is not a tracked task, a task that is done or cancelled, a task that already belongs to another group (the error names the group; take the task out of it with `group remove` first), and a task whose parent is in another repository.
+- `group remove` takes a task out of a group, open or closed. It refuses an issue that is not a group, and does nothing when the task is not a member.
+
+### The rule: every member but one stays inert
+
+Tasks merge to your default branch as soon as their own checks pass. A member that merges before its group is complete must therefore not change what your users see. So every member but the one that wires the group in leaves its code **inert** when it merges: not wired in, or behind a switch that is off. The member that wires it in, the one that turns the group on, does not. The keys record the promise, and you check it when you read the plan and the PR. With a `release` block, `sdlc release plan` checks it again before a release: a merged member of an unfinished group that does not say `inert: true` holds the release (see [Releases](releases.md#sdlc-release-plan)). Without one, nothing stops a member that is not inert from being released before its group is complete.
+
+The agent says so in each member's Ready block, with two keys:
+
+```yaml
+group: 40
+inert: true
+```
+
+`inert: true` is for every member but one. The member that wires the group in says `inert: false`. `stage publish <issue> planning` checks the keys with the other Ready rules, before anything is posted, and refuses a plan that breaks one:
+
+- `group` must be an open issue labelled `sdlc:group`, and the task must be its sub-issue.
+- A task that is a sub-issue of a group must name that group in its block, so a member cannot forget it.
+- `inert` is required with `group` and refused without it.
+- At most one member of a group may say `inert: false`. A second one is refused, and the error names the member that has it. A cancelled member does not count, and a member that has merged does.
+
+```text
+#52: the plan's sdlc-ready block is not valid; nothing was posted:
+  - group: #52 is not a sub-issue of group #40; run "sdlc group add 40 52" or name the group it belongs to
+  - inert: #51 already has "inert: false" in group #40; only one member wires the group in
+```
+
+The `#### Checked Ready block` section of the plan comment shows what was stored, and adds the two lines `group: #40` and `inert: yes` (or `no`) under the YAML, so you see them before you approve. When you read a member's plan, check that `inert: true` is a promise the change can keep.
+
+### The group on the board and in `status`
+
+`sdlc status` has a `Groups (<n>)` section with each open group, its progress and how many of its members have merged (awaiting deployment or done). A cancelled member is left out of the numbers:
+
+```text
+Groups (1)
+  #40 Search overhaul: in progress (2/3, 1 cancelled)
+```
+
+`sdlc reconcile` keeps the group in line with its members:
+
+- It closes the group when every member is done or cancelled and at least one is done.
+- It reopens a closed group that has a member that is not done, with a comment that names the member. Closing a group by hand does not stick while a member is open.
+- It sets the Status of the group's card: In progress, Awaiting deployment when every member is awaiting deployment or done, Done when every member is done. A group with no member, or only cancelled ones, is not done.
 
 ## What the agent keeps up to date along the way
 
@@ -215,4 +278,4 @@ Put the command on the first line of a plain comment, not in a review. A command
 - `sdlc task checkpoint <issue> --status blocked --waiting-on external` marks a task blocked.
 - A task split across several PRs uses `Scope: partial` on all but the last.
 
-Next: [The board](board.md)
+Next: [Releases](releases.md)

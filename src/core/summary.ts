@@ -9,12 +9,18 @@ export const CHECKED_READY_HEADING = '#### Checked Ready block';
  * The section that shows the stored Ready record, rendered by the kit: the owner sees exactly what was
  * checked and stored, whatever the author's markdown shows or hides. The fence is longer than any run
  * of backticks in the YAML, and long values are not folded, so the block reads as it was stored.
+ * A record with a group adds its two lines, `group: #7` and `inert: yes` or `no`, after the fence.
  */
 function checkedReadySection(ready: ReadyRecord): string {
   const yaml = stringify(ready, { lineWidth: 0 }).trimEnd();
   const longestRun = Math.max(0, ...(yaml.match(/`+/g) ?? []).map(run => run.length));
   const fence = '`'.repeat(Math.max(3, longestRun + 1));
-  return `${CHECKED_READY_HEADING}\n\n${fence}yaml\n${yaml}\n${fence}`;
+  // The group is told in plain lines under the YAML, where GitHub links `#7` to the group issue.
+  const group = [
+    ...(ready.group === undefined ? [] : [`group: #${ready.group}`]),
+    ...(ready.inert === undefined ? [] : [`inert: ${ready.inert ? 'yes' : 'no'}`]),
+  ];
+  return `${CHECKED_READY_HEADING}\n\n${fence}yaml\n${yaml}\n${fence}${group.length > 0 ? `\n\n${group.join('\n')}` : ''}`;
 }
 
 /**

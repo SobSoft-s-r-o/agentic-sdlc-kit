@@ -68,6 +68,25 @@ describe('renderStageSummary', () => {
       expect(parse(yaml!)).toEqual(ready);
       expect(yaml!.split('\n').filter(line => line.includes('long word'))).toHaveLength(1);
     });
+
+    it('lists the group and whether the task stays inert, under the YAML, when the record has them', () => {
+      for (const [inert, word] of [
+        [true, 'yes'],
+        [false, 'no'],
+      ] as const) {
+        const ready = { ...READY, group: 7, inert };
+        const body = renderStageSummary({ phase: 'planning', revision: 1, markdown: 'Plan.', needsApproval: false, ready });
+        expect(body).toBe(
+          `### Planning — revision 1\n\n#### Checked Ready block\n\n\`\`\`yaml\n${stringify(ready).trimEnd()}\n\`\`\`\n\ngroup: #7\ninert: ${word}\n\nPlan.`,
+        );
+      }
+    });
+
+    it('adds no group lines when the record has no group', () => {
+      const body = renderStageSummary({ phase: 'planning', revision: 1, markdown: 'Plan.', needsApproval: false, ready: READY });
+      expect(body).not.toContain('group:');
+      expect(body).not.toContain('inert:');
+    });
   });
 });
 

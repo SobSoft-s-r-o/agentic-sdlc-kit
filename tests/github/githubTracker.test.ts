@@ -446,7 +446,7 @@ describe('GitHubTracker tracked tasks', () => {
   });
 
   it('getIssue reads any issue, tracked or not', async () => {
-    const view = ['issue', 'view', '14', '--repo', 'acme/shop', '--json', 'number,title,url,state'];
+    const view = ['issue', 'view', '14', '--repo', 'acme/shop', '--json', 'number,title,url,state,milestone'];
     const row = { number: 14, title: 'Labelled by hand', url: 'https://github.com/acme/shop/issues/14', state: 'CLOSED' };
     const { tracker } = trackerFor([ok(view, JSON.stringify(row))]);
     expect(await tracker.getIssue(14)).toEqual({
