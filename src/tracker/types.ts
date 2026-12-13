@@ -289,10 +289,12 @@ export interface Tracker {
    */
   readDefaultBranchFile(path: string): Promise<string | undefined>;
   /**
-   * Turns auto-merge on for `pr` with GitHub's `enablePullRequestAutoMerge`, which merges only while the PR's head is
-   * still `expectedHeadOid` and only once the required checks pass; answers `'enabled'`. Only when GitHub reports that
-   * the PR can merge now (clean status) does it merge it with `mergePullRequest`, for the same head, and answer
-   * `'merged'`. Any other refusal, a moved head included, rejects. `expectedHeadOid` must be a full 40-digit sha and
+   * Turns auto-merge on for `pr` with GitHub's `enablePullRequestAutoMerge`; answers `'enabled'`, and GitHub merges the
+   * PR once the required checks pass. GitHub refuses the call when the PR's head is no longer `expectedHeadOid`, but a
+   * push after auto-merge is on is not stopped: the PR then merges at the new head once its checks pass (`reconcile`
+   * records that as the gap `merge-head-changed`). Only when GitHub reports that the PR can merge now (clean status)
+   * does it merge it with `mergePullRequest`, for the same head, and answer `'merged'`. Any other refusal, a moved
+   * head included, rejects. `expectedHeadOid` must be a full 40-digit sha and
    * `mergeMethod` a `MergeMethod`, or it rejects before any call. It asks for no admin merge and no bypass; GitHub
    * still applies the token's own rights.
    */

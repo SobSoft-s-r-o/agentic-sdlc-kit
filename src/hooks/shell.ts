@@ -687,7 +687,7 @@ function violationsIn(command: string, policy: MergePolicy, depth: number): Viol
  * distinct text, in the order found.
  *
  * `gh pr merge` is also `agent-merge` when the merge policy keeps merging away from the agent
- * (`owner_only`, `agent_when_green`; see `mergeCommandViolation`), and the policy goes to nested shells.
+ * (`owner_only`, `agent_when_green`; see `prMergeViolations`), and the policy goes to nested shells.
  *
  * Not handled: commands built at run time (`$CLI`, `$(which claude)`), `find -exec`, files written
  * and then run, and heredoc bodies fed to a shell (`cat <<EOF | sh`).

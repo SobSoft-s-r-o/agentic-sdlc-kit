@@ -399,11 +399,60 @@ describe('agentMerge', () => {
     const before = await h.body();
     h.tracker.failNext('writeState');
 
-    await expect(agentMerge(h.ctx, 7, { pr: 12 })).rejects.toThrow(
-      `auto-merge is on for PR #12 at ${H}, but the state of #7 was not saved: run "sdlc merge 7 --pr 12" again`,
-    );
+    const error = await refusal(agentMerge(h.ctx, 7, { pr: 12 }));
+
+    expect(error.message).toContain(`auto-merge is on for PR #12 at ${H}, but the state of #7 was not saved.`);
+    expect(error.message).toContain('If the gates no longer hold, run "gh pr merge --disable-auto 12" now;');
+    expect(error.message).toContain('otherwise run "sdlc merge 7 --pr 12" again');
     expect(h.tracker.autoMerges).toHaveLength(1);
     expect(await h.body()).toBe(before);
+  });
+
+  it('says auto-merge is on when a step after the state write fails', async () => {
+    const h = setup();
+    h.tracker.failNext('syncFields');
+
+    const error = await refusal(agentMerge(h.ctx, 7, { pr: 12 }));
+
+    expect(error.message).toContain(`auto-merge is on for PR #12 at ${H} and the state of #7 is saved, but a later step failed:`);
+    expect(error.message).toContain('syncFields failed for #7');
+    expect(error.message).toContain('If the gates no longer hold, run "gh pr merge --disable-auto 12".');
+    expect(h.tracker.autoMerges).toHaveLength(1);
+    expect((await h.state()).prs[0]?.autoMergeHead).toBe(H);
+  });
+
+  it('says the PR was merged when the state write fails after GitHub merged it at once', async () => {
+    const h = setup();
+    h.tracker.mergeNow.add(12);
+    h.tracker.failNext('writeState');
+
+    await expect(agentMerge(h.ctx, 7, { pr: 12 })).rejects.toThrow(
+      `PR #12 was merged at ${H}, but the state of #7 was not saved: run "sdlc reconcile --issue 7"`,
+    );
+  });
+
+  it('records the auto-merge on a task already in review with another PR', async () => {
+    const inReview = applyEvent(pulledTask(), { kind: 'review_handoff', pr: 11, scope: 'partial', targets: ['web'] }, feature, APPROVED);
+    const h = setup({ state: inReview });
+
+    const result = await agentMerge(h.ctx, 7, { pr: 12 });
+
+    expect(result.outcome).toBe('auto_merge');
+    const saved = await h.state();
+    expect(saved.status).toBe('in_review');
+    expect(saved.prs.map(record => record.number)).toEqual([11, 12]);
+    expect(saved.prs[1]).toMatchObject({ number: 12, scope: 'final', autoMergeHead: H });
+  });
+
+  it('refuses a PR whose Targets: line names an unknown target', async () => {
+    const h = setup();
+    h.tracker.prs[0]!.body = 'Related to #7\nScope: final\nTargets: web, moon';
+
+    const error = await refusal(agentMerge(h.ctx, 7, { pr: 12 }));
+
+    expect(error.message).toContain('  - Unknown target "moon" (configured targets: web, api)');
+    expect(h.tracker.writes).toBe(0);
+    expect(h.tracker.autoMerges).toEqual([]);
   });
 });
 

@@ -199,14 +199,25 @@ export async function agentMerge(ctx: CommandContext, issue: number, input: { pr
   try {
     await persist(ctx, loaded, next);
   } catch (error) {
-    // Only a failed state write leaves the state unsaved; a later step says reconcile finishes it.
-    if (!(error instanceof CommandError) || error.step !== 'writeState') throw error;
-    const what =
-      enabled === 'merged'
-        ? `PR #${pr.number} was merged at ${head}, but the state of #${issue} was not saved: run "sdlc reconcile --issue ${issue}"`
-        : `auto-merge is on for PR #${pr.number} at ${head}, but the state of #${issue} was not saved: ` +
-          `run "sdlc merge ${issue} --pr ${pr.number}" again (if GitHub says auto-merge is on already, ` +
-          `run "gh pr merge --disable-auto ${pr.number}" first)`;
+    // Only a failed state write leaves the state unsaved; after a later step the state is saved and reconcile
+    // finishes the rest. Either way auto-merge is on already, so the message says how to turn it off.
+    const unsaved = error instanceof CommandError && error.step === 'writeState';
+    const disable = `gh pr merge --disable-auto ${pr.number}`;
+    let what: string;
+    if (enabled === 'merged') {
+      if (!unsaved) throw error;
+      what = `PR #${pr.number} was merged at ${head}, but the state of #${issue} was not saved: run "sdlc reconcile --issue ${issue}"`;
+    } else if (unsaved) {
+      what =
+        `auto-merge is on for PR #${pr.number} at ${head}, but the state of #${issue} was not saved. ` +
+        `If the gates no longer hold, run "${disable}" now; otherwise run "sdlc merge ${issue} --pr ${pr.number}" again ` +
+        `(if GitHub says auto-merge is on already, run "${disable}" first)`;
+    } else {
+      what =
+        `auto-merge is on for PR #${pr.number} at ${head} and the state of #${issue} is saved, but a later step failed: ` +
+        `${reasonOf(error)}. If the gates no longer hold, run "${disable}".`;
+      throw new Error(what, { cause: error });
+    }
     throw new Error(`${what}\n  ${reasonOf(error)}`, { cause: error });
   }
   return { issue, pr: pr.number, head, outcome: enabled === 'merged' ? 'merged' : 'auto_merge', state: next };

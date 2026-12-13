@@ -194,7 +194,15 @@ export function mergeSettingProblems(settings: MergeSettings, branch: string): s
   if (settings.allowAutoMerge === undefined) problems.push('cannot read "Allow auto-merge" from the repository settings');
   else if (!settings.allowAutoMerge) problems.push('"Allow auto-merge" is off in the repository settings');
 
-  if (settings.mergeMethods.length === 0) problems.push('the repository allows no merge method');
+  // An empty list says "no method" only when the repository was read; otherwise it says nothing at all.
+  const repositoryUnreadable = settings.unreadable.some(entry => entry.startsWith('repository ('));
+  if (settings.mergeMethods.length === 0) {
+    if (!repositoryUnreadable) problems.push('the repository allows no merge method');
+    // "Allow auto-merge" read fine, so no other line names the repository: say what could not be read.
+    else if (settings.allowAutoMerge !== undefined) {
+      problems.push(`cannot read the merge methods from the repository settings (${reasons(settings, ['repository ('])})`);
+    }
+  }
 
   return problems;
 }

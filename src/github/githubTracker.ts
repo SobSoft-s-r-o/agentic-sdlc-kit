@@ -892,8 +892,9 @@ export class GitHubTracker implements Tracker {
   }
 
   /**
-   * Turns auto-merge on for the PR, for the head that was checked: GitHub then merges only while the head is still
-   * `expectedHeadOid`, and only once the branch protection's required checks pass. A PR that can merge right now is
+   * Turns auto-merge on for the PR, for the head that was checked: GitHub refuses the call when the head is no longer
+   * `expectedHeadOid`, and merges only once the branch protection's required checks pass. A push after auto-merge is on
+   * is not stopped (the PR merges at the new head; `reconcile` records `merge-head-changed`). A PR that can merge right now is
    * refused with "clean status", as there is nothing to wait for; only after that report is it merged with
    * `mergePullRequest`, again for `expectedHeadOid`. Every other refusal rejects. Both mutations go out with the
    * token's own rights, which GitHub still applies; nothing here asks for an admin merge or a bypass.

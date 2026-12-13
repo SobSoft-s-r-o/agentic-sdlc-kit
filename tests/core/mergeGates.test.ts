@@ -379,6 +379,33 @@ describe('mergeSettingProblems', () => {
     ]);
   });
 
+  it('does not say the repository allows no merge method when the repository could not be read', () => {
+    expect(
+      mergeSettingProblems(
+        { allowAutoMerge: undefined, mergeMethods: [], branchProtected: true, requiredChecks: 1, unreadable: ['repository (HTTP 403)'] },
+        'main',
+      ),
+    ).toEqual(['cannot read "Allow auto-merge" from the repository settings']);
+  });
+
+  it('says it cannot read the merge methods when only they were missing from the answer', () => {
+    expect(
+      mergeSettingProblems(
+        {
+          allowAutoMerge: true,
+          mergeMethods: [],
+          branchProtected: true,
+          requiredChecks: 1,
+          unreadable: ['repository (allow_merge_commit missing)', 'repository (allow_squash_merge missing)', 'repository (allow_rebase_merge missing)'],
+        },
+        'main',
+      ),
+    ).toEqual([
+      'cannot read the merge methods from the repository settings (repository (allow_merge_commit missing), ' +
+        'repository (allow_squash_merge missing), repository (allow_rebase_merge missing))',
+    ]);
+  });
+
   it('names an unprotected branch, no required check and auto-merge turned off', () => {
     expect(
       mergeSettingProblems({ ...settings, allowAutoMerge: false, branchProtected: false, requiredChecks: 0 }, 'main'),
