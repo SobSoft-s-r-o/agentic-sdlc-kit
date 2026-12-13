@@ -8,7 +8,8 @@
 - No new config blocks.
 
 ## Done
-- Task created, worktree, design written.
+- Task created, worktree, design approved by the owner ("schvaľujem #54").
+- Plan written: docs/superpowers/plans/2026-12-13-pin-0-6-0.md.
 
 ## Next
-- Owner approves the design, then the plan.
+- Owner approves the plan, then Task 1.
