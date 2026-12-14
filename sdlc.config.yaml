@@ -26,3 +26,4 @@ merge:
   security_paths: ["src/secrets/**", "src/hooks/**"]
 quality: {}
 flow: {}
+release: {setup: [npm ci]}
