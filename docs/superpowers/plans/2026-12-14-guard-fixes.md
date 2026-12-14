@@ -133,7 +133,9 @@ The work index of this task (kept here, so the touch list stays inside its limit
 - Final review and security review of 6474d20 (both by reviewers that wrote none of the code): G1 sound; findings on G2 and G0; G3 not converged after three review rounds (a line scan cannot match GitHub's Markdown renderer, and its fail-closed state changed what an owner command on a PR counts for).
 - The owner decided in the session (the question is on issue #62) that G3 leaves this task. `src/core/prBody.ts` and its test are back at the default branch's version, the docs no longer describe a scan, and backlog task #69 holds G3. Acceptance line 4 of the Ready block below and the G3 parts of this plan (the Architecture line, Task 2's `parsePrBody` interface and tests) are therefore not delivered here.
 - Final fix wave (49c3b96, 9cf673e, d89ee4d, b96892a, f033255): G3 taken out; owner-merge paths fold Unicode case and match a harness root replaced by a link; 16 more control files on this repository's risk paths; `evidence revoke` checks its reason (one line, at most 300 characters), adds no second entry for the same commit and names the commit it revoked.
-- Next: gate run, re-review of the fix wave by both reviewers, pull request, handoff to the owner (this pull request is the owner's merge).
+- Re-review of ce5bf96: final review `Verdict: ready`; security review one important finding left (risk and security paths are matched without Unicode folding, so `package.jſon` was nobody's path).
+- Second round (6a3c518): a path that a case-folding file system would open under another name, a path with a Windows short-name segment and `.github/workflows` as one path are the owner's merge; the revoke reason refuses every control and format character.
+- Next: gate run, re-review of the second round, pull request, handoff to the owner (this pull request is the owner's merge).
 
 ## Ready block
 
