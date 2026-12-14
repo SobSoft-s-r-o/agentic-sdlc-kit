@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Role, instruction and skill files are always the owner's merge, as `sdlc.config.yaml` is: anything under `.sdlc/agents/custom/` (no longer an exception), a `CLAUDE.md`, `AGENTS.md` or `GEMINI.md` in any directory, and the files under `.claude/agents/`, `.claude/skills/`, `.codex/agents/`, `.gemini/agents/`, `.gemini/commands/` and `.agents/skills/`. An agent may still edit them; `sdlc merge` leaves the merge to the owner (#62).
+
+### Fixed
+
+- `sdlc evidence revoke <issue> --kind review|security --pr <n> --reason "<text>"` takes back the evidence of the PR's head commit after a `Verdict: changes`. That commit can no longer get evidence of that kind, so `sdlc merge` cannot merge it, and a new commit is reviewed as usual. The instructions tell the agent to run it (#62).
+- A role, instruction or skill file could be changed and merged by an agent behind a green gate; now the owner merges such a PR (#62).
+- `Related to`, `Scope:` and `Targets:` in a fenced code block or an HTML comment of a PR body no longer count. A forged line there could set the scope or the targets of a PR, or link it to a task (#62).
+
 ## [0.6.0] - 2026-12-13
 
 Agents carry tasks to Awaiting deployment on their own: a scoped quality gate, Backlog, Ready and pull with WIP limits, a Definition of Ready, feature groups and batched releases, merges behind recorded gates, and flow numbers.

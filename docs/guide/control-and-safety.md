@@ -105,7 +105,7 @@ Before the gates it checks the PR as `review handoff` does (the body says `Relat
 
 **Where the policy and the paths come from.** `sdlc merge` reads `merge_policy` and the `merge` block (`merge.risk_paths`, `merge.security_paths`) from `sdlc.config.yaml` on the default branch, as GitHub holds it, not from the checkout: the agent edits the checkout, and a PR could otherwise widen its own permission or take a file off its own risk paths. Under `owner_only` or `agent_on_request` on the default branch it refuses, whatever the checkout says. When that file is missing, cannot be read or is not a valid config, it refuses (exit 1), and it refuses a run with `--config`. It also refuses when the default branch in the local config is not the one GitHub names as the repository's default, or GitHub's answer does not say. Everything else (the repository, the targets, the task types) still comes from the local config.
 
-**Files that are always your merge.** A PR that changes `sdlc.config.yaml`, anything under `.sdlc/` except `.sdlc/agents/custom/`, the harness settings (`.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json`, `.codex/config.toml`, `.gemini/settings.json`, `.mcp.json`) or a workflow under `.github/workflows/` is your merge, whatever `merge.risk_paths` says. These are the files that decide what the kit and CI do, the same list the harness hooks protect from edits, plus the workflows.
+**Files that are always your merge.** A PR that changes `sdlc.config.yaml`, anything under `.sdlc/` except `.sdlc/agents/custom/`, the harness settings (`.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json`, `.codex/config.toml`, `.gemini/settings.json`, `.mcp.json`) or a workflow under `.github/workflows/` is your merge, whatever `merge.risk_paths` says. So is a role, instruction or skill file (see [Role, instruction and skill files are your merge](#role-instruction-and-skill-files-are-your-merge)). These are the files that decide what the kit and CI do, and what a later session is told. The harness hooks protect most of the first list from edits. An agent may still edit the role, instruction and skill files: only their merge is yours.
 
 **Gaps still in the local log.** The harness hooks log a gap on the machine first, in `.sdlc/cache/gaps.jsonl` of the main checkout, and `sdlc sync` writes it to the task. `sdlc merge` reads that log (and `gaps.jsonl.syncing`, which a running or interrupted sync holds) and refuses while it has a gap for the task or for no task: `<N> gap(s) for #<issue> are only in the local log: run "sdlc sync", then "sdlc merge" again`. A log it cannot read refuses as well.
 
@@ -119,7 +119,35 @@ Before the gates it checks the PR as `review handoff` does (the body says `Relat
 
 `review` and `security` evidence belong to the head commit the PR had when `sdlc evidence add` read it from GitHub. `--pr` is required for these two kinds and refused for `backup` and `dry_run`, and `requires_before_review` of a custom task type still takes only `backup` and `dry_run`. A push after the evidence makes it stale: the new head needs a new gate run, a new review and a new entry. Evidence with `--pr` reads the head when it runs, so it is never queued for `sdlc sync`.
 
-A `review` entry means a `Verdict: ready`. With `agent_when_green` the `final-reviewer` role ends its report with a line of its own, `Verdict: ready` or `Verdict: changes`, and the agent's session records `review` evidence only for `ready`. A `security` entry is recorded when the report of `sdlc-security-reviewer` leaves no critical or important finding open; that report has no verdict line. `--ref` points at where the result can be read: a link to the review comment, or a short summary. For `Verdict: changes`, or a security report with a finding still open, nothing is recorded: the agent fixes the findings with new commits, runs the gate again and has the new head reviewed.
+A `review` entry means a `Verdict: ready`. With `agent_when_green` the `final-reviewer` role ends its report with a line of its own, `Verdict: ready` or `Verdict: changes`, and the agent's session records `review` evidence only for `ready`. A `security` entry is recorded when the report of `sdlc-security-reviewer` leaves no critical or important finding open; that report has no verdict line. `--ref` points at where the result can be read: a link to the review comment, or a short summary. For `Verdict: changes`, or a security report with a finding still open, nothing new is recorded and the agent revokes what is there (next section): it fixes the findings with new commits, runs the gate again and has the new head reviewed.
+
+### Revoking evidence after a changes verdict
+
+A push makes evidence stale. Evidence can also be wrong for the commit it was recorded for: a later review of that same commit may find a problem. When a review ends in `Verdict: changes`, or a security report leaves a critical or important finding open, the agent revokes the evidence of that commit:
+
+```text
+sdlc evidence revoke <issue> --kind review|security --pr <n> --reason "<one line>"
+```
+
+The command reads the PR's head commit from GitHub, as `evidence add` does, removes every record of that kind bound to it, and notes the commit and the reason on the task. After that `sdlc merge` does not pass the commit, and `sdlc evidence add` of that kind for the same commit is refused: `commit <short sha> got a "changes" verdict (<reason>); push a fix and have the new head reviewed`. So a later `Verdict: ready` for that commit cannot bring the evidence back. A new commit has no such note and is reviewed and merged as usual.
+
+The revocation is recorded even when no evidence was there. A reason is required, and the command is refused on a done or cancelled task. When `sdlc merge` already turned auto-merge on for the PR, GitHub can still merge that commit, so the output ends with `auto-merge is on: run "gh pr merge --disable-auto <n>"`. A task state written by 0.6.0 has no such notes and works as before.
+
+### Role, instruction and skill files are your merge
+
+The files that tell a later session what to do are always your merge, whatever `merge.risk_paths` says:
+
+- anything under `.sdlc/agents/custom/`;
+- a file named `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`, in any directory;
+- anything under `.claude/agents/`, `.claude/skills/`, `.codex/agents/`, `.gemini/agents/`, `.gemini/commands/` and `.agents/skills/`, at the root of the repository.
+
+They are compared without regard to case. Before, none of them was on the list and `.sdlc/agents/custom/` was named as an exception, so an agent could change a role, an instruction or a skill and merge it with a green gate. This changes who merges them and not who edits them: the hooks still let an agent edit these files. `sdlc merge` prints `PR #<n> of #<issue> is the owner's merge: ...` for such a PR, and the agent hands it over with `sdlc review handoff`.
+
+### Control lines in a PR body
+
+`Related to #<issue>`, `Scope:` and `Targets:` are read from the PR body only in the text outside fenced code blocks and outside HTML comments, which is the text a reader of the PR sees as lines. A fence is a line of three or more backticks or tildes, and it ends at a line of the same character that is at least as long. An HTML comment ends at `-->`. A fence or a comment that is never closed runs to the end of the body.
+
+So a `Scope: partial`, a `Targets: npm` or a `Related to #1` inside a code block or a comment does not count, however it is placed. A line in the body as plain text reads as before. A PR whose only `Related to #<issue>` is inside a code block is not linked to the task.
 
 ### Repository settings the merge reads
 
@@ -156,7 +184,7 @@ Push nothing after `sdlc merge`: the gates were checked at one commit. To change
 ### Your merge: risk paths, protected files, release PRs and unsafe gaps
 
 - **A risk path** is any changed file that matches `merge.risk_paths` on the default branch. A rename counts under its old and its new path.
-- **A file that is always your merge**: `sdlc.config.yaml`, `.sdlc/` except `.sdlc/agents/custom/`, the harness settings and `.github/workflows/` (above), compared without regard to case.
+- **A file that is always your merge**: `sdlc.config.yaml`, `.sdlc/` except `.sdlc/agents/custom/`, the harness settings, `.github/workflows/`, and the role, instruction and skill files (above), compared without regard to case.
 - **A release PR**: its body starts with `Release: v` or its head branch with `release/v`.
 - **An unsafe gap** is a gap of one of the rules below that was recorded on the task after the plan was approved (with no approval recorded, as for a task type with no planning phase, at any time) and was not blocked. A gap that a hook refused did not happen and does not count: that is every rule in `enforce`, and `hook-spoof` and `kit-removal` in both modes. Neither does a rule that only warns: `gate-not-passed` (gate 1 looks at it itself), `subagent-role`, `subagent-tier`, `protected-path`, `no-task`, `task-done`, `task-not-started` and `merge-head-changed`. A gap whose timestamp cannot be parsed counts, and so does every such gap when the time of the plan's approval cannot be parsed: a date that cannot be read must never clear a gate. A gap at the very moment of the approval is not after it.
 
