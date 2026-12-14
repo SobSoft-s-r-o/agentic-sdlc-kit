@@ -53,6 +53,9 @@ Use the Superpowers skills in this order: `brainstorming` (design, before any co
 - Targets, as named in `Targets:`:
   - `npm`: environment `npm`, a GitHub Release.
 
+### Releases
+Tasks that wait on a release target ship together in one release PR that the kit prepares. `sdlc release plan` shows what a release would hold, its version and what holds it. When the owner wants a release, `sdlc release candidate` builds the branch `release/v<version>`, runs the release gate and opens the PR (`--release-version <x.y.z>` sets the version when the bump of the task types is not the one wanted). Only the owner merges the release PR. Never merge it and never push or move a tag: the tag and the release follow from the merge, and `sdlc reconcile` closes every member task and the milestone, so record nothing for a release by hand. The role `deployment-manager` runs both commands; the skill `sdlc-delivery` has the steps.
+
 ### Production data
 A script that changes production data is a `production-data` task. Before review record `sdlc evidence add <issue> --kind backup --ref <link>` (a verified backup) and the same with `--kind dry_run` (the dry-run result, summarised). The PR names the script and how to run it. After the merge the owner runs it, never you, and confirms with `/ran`.
 
@@ -85,6 +88,7 @@ Delegate to the `sdlc-<role>` agent where the harness has them, otherwise take t
 - `security-reviewer` (standard): Reviews a change for security problems and secret handling, and never edits. Use for changes touching auth, input handling, secrets, permissions or dependencies.
 - `diagnostician` (deep): Finds the root cause of a bug from evidence, and never edits. Use for debugging before any fix is written.
 - `release-manager` (standard): Prepares delivery, checks readiness, writes the deploy checklist and records deployments. Use for the delivery phase; it never decides to deploy.
+- `deployment-manager` (deep): Plans batched releases, explains what a release contains and opens the release PR for the owner to merge. Use when the owner asks what would ship or wants a release; it never merges, tags or deploys.
 - `docs-writer` (standard): Writes and updates documentation from the code as it is now. Use for READMEs, guides, reference pages and changelogs.
 - `scout` (fast): Answers quick lookup questions about the repository, read-only. Use to find where something is, what calls it, or what a file or setting does.
 <!-- sdlc:end -->

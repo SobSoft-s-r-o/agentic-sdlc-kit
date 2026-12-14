@@ -21,3 +21,4 @@ task_types:
   custom: []
 targets:
   - { name: npm, environment: npm, deploy: { via: release } }
+release: {setup: [npm ci]}

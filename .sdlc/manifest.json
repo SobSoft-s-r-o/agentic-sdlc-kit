@@ -13,6 +13,11 @@
       "hash": "sha256:bdce476cafcb394b1e559f5c9056b7525a845fe04e1426c6554b005e8fab1943"
     },
     {
+      "path": ".claude/agents/sdlc-deployment-manager.md",
+      "kind": "file",
+      "hash": "sha256:40aff2f07fc05378ad0b7a2ac0ff2ac0b16a9991096dd193c2f9e418ca8f1177"
+    },
+    {
       "path": ".claude/agents/sdlc-developer.md",
       "kind": "file",
       "hash": "sha256:8f78aa479b81e0507ddedd1fbe7813cb30ac9dbd9ea29154a196f19ce2203179"
@@ -104,7 +109,7 @@
     {
       "path": ".claude/skills/sdlc-delivery/SKILL.md",
       "kind": "file",
-      "hash": "sha256:8d1148244c3e7c75141317e637d908d1435b7e9faca040934f43936bcfeeddcd"
+      "hash": "sha256:0cc69cfb0bbfb3c83971cf34a5c9a8683895e3ba67f748c325346e317645d27a"
     },
     {
       "path": ".claude/skills/sdlc-orientation/SKILL.md",
@@ -166,7 +171,7 @@
     {
       "path": "CLAUDE.md",
       "kind": "md-block",
-      "hash": "sha256:a77046d61d993582f069ebe1c81195335b50445ed04f34aa643edcfe990b06d7"
+      "hash": "sha256:20a3b8f14d140d0e8ec078067e3152f6b0398538e3c174663aa50a29136391e5"
     }
   ]
 }
