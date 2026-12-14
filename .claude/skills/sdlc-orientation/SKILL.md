@@ -27,7 +27,7 @@ description: "Use at the start of work in this repository to learn what the proj
 From the sdlc config:
 
 - Default branch: `main`
-- Quality gate, run before every review handoff:
+- Quality gate: `sdlc gate run --task <issue>` before every review handoff (scoped to the changed files). The full gate:
   - `npm run typecheck`
   - `npm test`
   - `npm run build`
