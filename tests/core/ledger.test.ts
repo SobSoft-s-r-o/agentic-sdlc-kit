@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   buildReview,
   finalReviewProblem,
+  FINDING_CATEGORIES,
   LEDGER_VERSION,
   LedgerError,
   LIMITS,
+  linkProblems,
   mergeRecords,
   oneLine,
+  pathProblem,
   readRecord,
   recordId,
   repeatedCategories,
@@ -186,7 +189,7 @@ describe('buildReview', () => {
       verdict: 'changes',
       reviewer: '  sdlc\treviewer\u0000 ',
       model: 'm'.repeat(250),
-      findings: [{ severity: 'important', title: `Two\r\nlines\u0007 ${'y'.repeat(200)}`, paths: ['src/a.ts'], category: ' \n ' }],
+      findings: [{ severity: 'important', title: `Two\r\nlines\u0007 ${'y'.repeat(200)}`, paths: ['src/a.ts'] }],
     });
     expect(review.step).toHaveLength(LIMITS.step);
     expect(review.step!.startsWith('3 xxx')).toBe(true);
@@ -199,9 +202,10 @@ describe('buildReview', () => {
     expect(findings[0]).not.toHaveProperty('category');
   });
 
-  it('flattens the category the same way', () => {
-    const { findings } = buildReview({ ...base, kind: 'final', verdict: 'pass', findings: [{ severity: 'minor', title: 'Typo', paths: [], category: ' test-\ngap ' }] });
-    expect(findings[0]!.category).toBe('test- gap');
+  it('does not flatten a category: it is an identifier, and one that is not is refused', () => {
+    const attempt = () => buildReview({ ...base, kind: 'final', verdict: 'pass', findings: [{ severity: 'minor', title: 'Typo', paths: [], category: ' test-\ngap ' }] });
+    expect(attempt).toThrow(LedgerError);
+    expect(attempt).toThrow('finding 1: category must be');
   });
 
   it('writes records that readRecord accepts as they are', () => {
@@ -553,5 +557,269 @@ describe('finalReviewProblem', () => {
     const laterPass = { ...pass, id: 'rev-cccccccccccc' };
     expect(finalReviewProblem([changes, laterPass], H)).toBeUndefined();
     expect(finalReviewProblem([laterPass, changes], H)).toBeUndefined();
+  });
+});
+
+// Fix round 1 of the task review (R1 to R5) and of the owner's code review (O1 to O4).
+
+describe('the time of a record (R1)', () => {
+  const { review } = buildReview({ ...base, kind: 'final', verdict: 'pass' });
+
+  it.each([
+    'yesterday 5', 'x 1', '1', '2026-12-14', '2026-12-14T10:00:00', '2026-12-14T10:00:00.000', '2026-02-31T00:00:00Z', '2026-02-29T00:00:00Z',
+    '2026-13-01T00:00:00Z', '2026-00-10T00:00:00Z', '2026-12-00T00:00:00Z', '2026-12-14T24:00:00Z', '2026-12-14T10:60:00Z', '2026-12-14T10:00:60Z',
+    '2026-12-14 10:00:00Z', '2026-12-14T10:00Z', '2026-12-14T10:00:00.Z', '2026-12-14T10:00:00.1234567890Z', '2026-12-14T10:00:00+0300',
+    '2026-12-14T10:00:00+03', '2026-12-14T10:00:00+24:00', '2026-12-14T10:00:00+03:60', '2026-12-14t10:00:00z', ' 2026-12-14T10:00:00Z',
+    '2026-12-14T10:00:00Z\n', '+002026-12-14T10:00:00Z', 'Mon, 14 Dec 2026 10:00:00 GMT',
+  ])('refuses %j in the reader and the writer', at => {
+    expect(readRecord({ ...review, at })).toEqual({ problem: aboutField('at') });
+    const attempt = () => buildReview({ ...base, at, kind: 'final', verdict: 'pass' });
+    expect(attempt).toThrow(LedgerError);
+    expect(attempt).toThrow('at must be');
+  });
+
+  it.each([
+    '2026-12-14T10:00:00Z', '2026-12-14T10:00:00.1Z', '2026-12-14T10:00:00.123456789Z', '2026-12-14T13:00:00+03:00', '2026-12-14T05:00:00-05:00',
+    '2028-02-29T00:00:00Z', '2000-02-29T00:00:00Z', '2026-12-14T23:59:59.999+23:59', '0001-01-01T00:00:00Z',
+  ])('accepts %j in the reader and the writer', at => {
+    expect(readRecord({ ...review, at })).toEqual({ record: { ...review, at } });
+    expect(buildReview({ ...base, at, kind: 'final', verdict: 'pass' }).review.at).toBe(at);
+  });
+
+  it('orders by the instant, also below a millisecond', () => {
+    const early = { ...review, id: 'rev-b', at: '2026-12-14T10:00:00.0001Z' };
+    const late = { ...review, id: 'rev-a', at: '2026-12-14T10:00:00.0002Z' };
+    expect(mergeRecords([late, early]).map(record => record.id)).toEqual(['rev-b', 'rev-a']);
+    const same = { ...review, id: 'rev-c', at: '2026-12-14T10:00:00.000100000Z' };
+    expect(mergeRecords([same, late, early]).map(record => record.id)).toEqual(['rev-b', 'rev-c', 'rev-a']);
+  });
+
+  it('takes the newest final review by the instant, whatever the offset it is written with', () => {
+    const H = base.head;
+    const changes = buildReview({ ...base, at: '2026-12-14T10:00:00Z', kind: 'final', verdict: 'changes', findings: [finding('critical')] }).review;
+    // 12:30 at +03:00 is 09:30 UTC: earlier than the changes, although its text sorts later.
+    const pass = buildReview({ ...base, at: '2026-12-14T12:30:00+03:00', kind: 'final', verdict: 'pass' }).review;
+    expect(finalReviewProblem([pass, changes], H)).toEqual({ reason: 'changes', record: changes.id });
+    expect(finalReviewProblem([changes, pass], H)).toEqual({ reason: 'changes', record: changes.id });
+  });
+
+  it('puts a record whose time cannot be read first, so it is never the newest', () => {
+    const odd = { ...review, id: 'rev-z', at: 'not a time' };
+    const good = { ...review, id: 'rev-a' };
+    expect(mergeRecords([good, odd]).map(record => record.id)).toEqual(['rev-z', 'rev-a']);
+    expect(mergeRecords([odd, good]).map(record => record.id)).toEqual(['rev-z', 'rev-a']);
+    expect(finalReviewProblem([{ ...odd, verdict: 'changes' }, good], base.head)).toBeUndefined();
+  });
+});
+
+describe('pathProblem (R2)', () => {
+  it.each([
+    '/Users/me/a.ts', '/', '~/b.ts', '~', '~user/a.ts', '\\server\\share\\a.ts', 'C:/x.ts', 'C:\\x.ts', 'c:x.ts', 'https://example.com/a.ts', 'file:a.ts',
+    '..', '../a.ts', 'src/../../a.ts', 'src/..',
+  ])('refuses %j as not relative to the repository root', path => {
+    expect(pathProblem(path)).toBe('must be relative to the repository root');
+  });
+
+  it.each([
+    ['', 'must not be empty'], ['x'.repeat(LIMITS.path + 1), `must be at most ${LIMITS.path} characters`], ['src\\a.ts', 'must not contain a backslash'],
+    ['src/a\u202eb.ts', 'must not contain control or invisible characters'], ['src/a\u200bb.ts', 'must not contain control or invisible characters'],
+    ['src/a\nb.ts', 'must not contain control or invisible characters'], ['src/a\u0000', 'must not contain control or invisible characters'],
+    ['src/\ud800.ts', 'must not contain control or invisible characters'], ['a\u2028b', 'must not contain control or invisible characters'],
+  ])('refuses %j: %s', (path, problem) => {
+    expect(pathProblem(path)).toBe(problem);
+  });
+
+  it.each(['src/a.ts', 'a', '.github/workflows/ci.yml', 'src/a:b.ts', 'docs/..x/a.md', '...', 'src/.../a', 'a b.ts', './a.ts', 'x'.repeat(LIMITS.path), 'docs/ré.md'])(
+    'accepts %j',
+    path => {
+      expect(pathProblem(path)).toBeUndefined();
+    },
+  );
+
+  it('is the rule of the reader', () => {
+    const record = buildReview({ ...base, kind: 'final', verdict: 'changes', findings: [finding('critical')] }).findings[0]!;
+    expect(readRecord({ ...record, paths: ['src/a.ts', '/Users/me/a.ts'] })).toEqual({ problem: 'paths[1] must be relative to the repository root' });
+    expect(readRecord({ ...record, paths: ['~/b.ts'] })).toEqual({ problem: 'paths[0] must be relative to the repository root' });
+    expect(readRecord({ ...record, paths: ['C:\\a.ts'] })).toEqual({ problem: 'paths[0] must be relative to the repository root' });
+    expect(readRecord({ ...record, paths: ['src/../../a.ts'] })).toEqual({ problem: 'paths[0] must be relative to the repository root' });
+    expect(readRecord({ ...record, paths: ['src\\a.ts'] })).toEqual({ problem: 'paths[0] must not contain a backslash' });
+  });
+
+  it('is the rule of the writer', () => {
+    const attempt = (path: string) => () => buildReview({ ...base, kind: 'final', verdict: 'pass', findings: [{ ...finding('minor'), paths: ['src/a.ts', path] }] });
+    expect(attempt('/Users/me/a.ts')).toThrow(new LedgerError('finding 1: paths[1] must be relative to the repository root'));
+    expect(attempt('~/b.ts')).toThrow(new LedgerError('finding 1: paths[1] must be relative to the repository root'));
+    expect(attempt('../a.ts')).toThrow(new LedgerError('finding 1: paths[1] must be relative to the repository root'));
+  });
+});
+
+describe('invisible characters (R3)', () => {
+  it('oneLine removes format characters and lone surrogates', () => {
+    expect(oneLine('a\u202eb\u200bc', 160)).toBe('abc');
+    expect(oneLine('a\u2066b\u2069\u200d\u00ad\ufeffc', 160)).toBe('abc');
+    expect(oneLine('a\ud800b\udc00c', 160)).toBe('abc');
+    expect(oneLine('😀 kept', 160)).toBe('😀 kept');
+  });
+
+  it('oneLine leaves no space at the ends or twice where an invisible character stood', () => {
+    expect(oneLine('\u200b a \u200b b \u202e', 160)).toBe('a b');
+  });
+
+  it('the writer writes titles without them', () => {
+    const { findings } = buildReview({ ...base, kind: 'final', verdict: 'changes', findings: [{ ...finding('critical'), title: 'Re\u202etry\u200b drops' }] });
+    expect(findings[0]!.title).toBe('Retry drops');
+  });
+
+  it.each(['a\u202eb', 'a\u200bb', '\ufeffa', 'a\u2066b', 'a\ud800b', 'a\udc00'])('the reader refuses text with %j, naming the field', text => {
+    const { review, findings } = buildReview({ ...base, kind: 'final', verdict: 'changes', reviewer: 'r', findings: [finding('critical')] });
+    expect(readRecord({ ...findings[0]!, title: text })).toEqual({ problem: aboutField('title') });
+    expect(readRecord({ ...review, reviewer: text })).toEqual({ problem: aboutField('reviewer') });
+    const ruling = { v: 1, id: 'rul-0123456789ab', type: 'ruling', issue: 7, at: base.at, source: 'live', text, costIfWrong: 'low', decidedBy: 'agent' };
+    expect(readRecord(ruling)).toEqual({ problem: aboutField('text') });
+  });
+});
+
+describe('severity in the writer (R4)', () => {
+  it.each(['unrated', 'huge', undefined])('refuses a finding with severity %j, naming the allowed values', severity => {
+    const attempt = () => buildReview({ ...base, kind: 'final', verdict: 'pass', findings: [finding('minor'), { ...finding('minor'), severity: severity as never }] });
+    expect(attempt).toThrow(new LedgerError('finding 2: severity must be one of critical, important, minor'));
+  });
+});
+
+describe('categories (R5)', () => {
+  it.each(['x'.repeat(41), 'Concurrency', 'test gap', 'test_gap', ' seam', 'seam ', '-seam', 'seam-', 'a--b', 'test-\ngap', '', ' \n ', 'é'])(
+    'refuses %j in the writer and the reader, without cutting it',
+    category => {
+      const attempt = () => buildReview({ ...base, kind: 'final', verdict: 'pass', findings: [{ ...finding('minor'), category }] });
+      expect(attempt).toThrow(LedgerError);
+      expect(attempt).toThrow('finding 1: category must be');
+      const record = buildReview({ ...base, kind: 'final', verdict: 'pass', findings: [finding('minor')] }).findings[0]!;
+      expect(readRecord({ ...record, category })).toEqual({ problem: aboutField('category') });
+    },
+  );
+
+  it.each([...FINDING_CATEGORIES, 'x'.repeat(40), 'a', 'abc-123', 'my-team-rule'])('accepts %j in the writer and the reader', category => {
+    const { findings } = buildReview({ ...base, kind: 'final', verdict: 'pass', findings: [{ ...finding('minor'), category }] });
+    expect(findings[0]!.category).toBe(category);
+    expect(readRecord(findings[0]!)).toEqual({ record: findings[0] });
+  });
+});
+
+describe('a reconstructed review is never a current one (O1)', () => {
+  const H = base.head;
+  const final = (verdict: Verdict, at: string) => buildReview({ ...base, at, kind: 'final', verdict, ...(verdict === 'changes' && { findings: [finding('critical')] }) }).review;
+
+  it('does not count a backfilled pass', () => {
+    const backfill = { ...final('pass', '2026-12-14T10:00:00.000Z'), source: 'backfill' as const };
+    expect(finalReviewProblem([backfill], H)).toEqual({ reason: 'none' });
+  });
+
+  it('does not count a backfilled pass that is newer than live changes', () => {
+    const changes = final('changes', '2026-12-14T10:00:00.000Z');
+    const backfill = { ...final('pass', '2026-12-14T12:00:00.000Z'), source: 'backfill' as const };
+    expect(finalReviewProblem([changes, backfill], H)).toEqual({ reason: 'changes', record: changes.id });
+  });
+
+  it('does not count backfilled changes that are newer than a live pass', () => {
+    const pass = final('pass', '2026-12-14T10:00:00.000Z');
+    const backfill = { ...final('changes', '2026-12-14T12:00:00.000Z'), source: 'backfill' as const };
+    expect(finalReviewProblem([pass, backfill], H)).toBeUndefined();
+  });
+});
+
+describe('verdict and counts (O2)', () => {
+  const review = (verdict: Verdict) => buildReview({ ...base, kind: 'external', verdict }).review;
+
+  it.each<[Verdict, object]>([
+    ['pass', { critical: 1 }], ['pass', { important: 2, minor: 0 }], ['pass', { critical: 0, important: 1, minor: 3, unrated: 1 }],
+    ['changes', { critical: 0, important: 0 }], ['changes', { critical: 0, important: 0, minor: 3 }], ['changes', { critical: 0, important: 0, unrated: 0 }],
+  ])('the reader refuses %s with counts %o, naming verdict', (verdict, counts) => {
+    expect(readRecord({ ...review(verdict), counts })).toEqual({ problem: aboutField('verdict') });
+  });
+
+  it.each<[Verdict, object]>([
+    ['pass', {}], ['pass', { critical: 0, important: 0, minor: 2 }], ['pass', { minor: 2, unrated: 4 }],
+    ['changes', {}], ['changes', { critical: 0 }], ['changes', { important: 0, minor: 1 }], ['changes', { critical: 0, important: 0, unrated: 1 }],
+    ['changes', { critical: 1, important: 0 }], ['changes', { unrated: 3 }],
+  ])('the reader accepts %s with counts %o: absent or partial counts are unknown', (verdict, counts) => {
+    expect(readRecord({ ...review(verdict), counts })).toEqual({ record: { ...review(verdict), counts } });
+  });
+
+  it('the writer refuses the same with the same rule', () => {
+    expect(() => buildReview({ ...base, kind: 'final', verdict: 'pass', findings: [finding('important')] })).toThrow(/^verdict /);
+    expect(() => buildReview({ ...base, kind: 'final', verdict: 'changes', findings: [] })).toThrow(/^verdict /);
+  });
+});
+
+describe('the review id (O3)', () => {
+  const input: ReviewInput = { ...base, kind: 'final', verdict: 'changes', reviewer: 'sdlc-final-reviewer', model: 'deep', findings: [finding('critical')] };
+
+  it('differs for another reviewer', () => {
+    const first = buildReview(input);
+    const second = buildReview({ ...input, reviewer: 'external-bot' });
+    expect(second.review.id).not.toBe(first.review.id);
+    expect(second.findings[0]!.id).not.toBe(first.findings[0]!.id);
+    expect(mergeRecords([first.review, ...first.findings], [second.review, ...second.findings])).toHaveLength(4);
+  });
+
+  it('differs for another model', () => {
+    expect(buildReview({ ...input, model: 'standard' }).review.id).not.toBe(buildReview(input).review.id);
+  });
+
+  it('differs between a review with a reviewer and one without', () => {
+    const { reviewer: _reviewer, model: _model, ...bare } = input;
+    expect(buildReview(bare).review.id).not.toBe(buildReview({ ...bare, reviewer: 'r' }).review.id);
+    expect(buildReview(bare).review.id).not.toBe(buildReview({ ...bare, model: 'm' }).review.id);
+  });
+});
+
+describe('forbidden values and data links (O4)', () => {
+  const origin = { v: 1, id: 'org-0123456789ab', type: 'origin', issue: 7, at: base.at, source: 'live' };
+
+  it('refuses an origin whose cause is the task itself', () => {
+    expect(readRecord({ ...origin, causedBy: 7 })).toEqual({ problem: 'causedBy cannot be the task itself' });
+    expect(readRecord({ ...origin, causedBy: 6 })).toEqual({ record: { ...origin, causedBy: 6 } });
+  });
+
+  describe('linkProblems', () => {
+    const built = buildReview({ ...base, kind: 'final', verdict: 'changes', findings: [finding('critical'), finding('minor', 'Typo')] });
+    const resolution = (id: string, finding: string, issue = 7): LedgerRecord => ({ v: 1, id, type: 'resolution', issue, at: base.at, source: 'live', finding, status: 'fixed' });
+
+    it('finds nothing in what buildReview builds', () => {
+      expect(linkProblems([built.review, ...built.findings])).toEqual([]);
+      expect(linkProblems(built.findings, [built.review])).toEqual([]);
+    });
+
+    it('accepts a resolution of a finding the ledger already has', () => {
+      expect(linkProblems([resolution('res-1', built.findings[1]!.id)], [built.review, ...built.findings])).toEqual([]);
+    });
+
+    it('names a finding whose review is missing, of another issue, or not a review', () => {
+      const [first, second] = built.findings as [LedgerRecord & { type: 'finding' }, LedgerRecord & { type: 'finding' }];
+      const orphan = { ...first, id: 'fnd-orphan', review: 'rev-missing' };
+      const elsewhere = { ...second, id: 'fnd-elsewhere', issue: 8 };
+      const onFinding = { ...first, id: 'fnd-on-finding', review: second.id };
+      expect(linkProblems([built.review, orphan, elsewhere, onFinding], built.findings)).toEqual([
+        { id: 'fnd-orphan', problem: 'review "rev-missing" is not a review of #7' },
+        { id: 'fnd-elsewhere', problem: `review "${built.review.id}" is not a review of #8` },
+        { id: 'fnd-on-finding', problem: `review "${second.id}" is not a review of #7` },
+      ]);
+    });
+
+    it('names a resolution whose finding is missing, of another issue, or not a finding', () => {
+      const records = [resolution('res-1', 'fnd-missing'), resolution('res-2', built.findings[0]!.id, 8), resolution('res-3', built.review.id), resolution('res-4', built.findings[0]!.id)];
+      expect(linkProblems(records, [built.review, ...built.findings])).toEqual([
+        { id: 'res-1', problem: 'finding "fnd-missing" is not a finding of #7' },
+        { id: 'res-2', problem: `finding "${built.findings[0]!.id}" is not a finding of #8` },
+        { id: 'res-3', problem: `finding "${built.review.id}" is not a finding of #7` },
+      ]);
+    });
+
+    it('takes the links among the new records themselves, in any order, and ignores other record types', () => {
+      const ruling: LedgerRecord = { v: 1, id: 'rul-1', type: 'ruling', issue: 7, at: base.at, source: 'live', text: 'T', costIfWrong: 'low', decidedBy: 'agent' };
+      const org: LedgerRecord = { v: 1, id: 'org-1', type: 'origin', issue: 7, at: base.at, source: 'live', causedBy: 'none' };
+      expect(linkProblems([resolution('res-1', built.findings[0]!.id), ...built.findings, built.review, ruling, org])).toEqual([]);
+      expect(linkProblems([])).toEqual([]);
+    });
   });
 });

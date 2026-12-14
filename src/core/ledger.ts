@@ -46,16 +46,25 @@ const ID_FORMAT = new RegExp(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,${LIMITS.id - 1}}$`)
 const SHA_FORMAT = /^[0-9a-f]{40}$/;
 /** A web address, with no white space in it. */
 const URL_FORMAT = /^https?:\/\/\S+$/;
-/** A control character, a line break or a paragraph break: what `oneLine` takes out of text and `readRecord` refuses. */
-const BREAKS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
-/** An ISO time is 24 to 29 characters; this only keeps a read value bounded. */
-const MAX_AT = 64;
-/** A finding's category is a short label, like a step. */
-const MAX_CATEGORY = LIMITS.step;
+/** A control or format character (zero-width, bidi), a line or paragraph separator, or a lone surrogate: what `readRecord` refuses in text, as `src/core/ready.ts` does. */
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
+/** What `oneLine` removes; the rest of `INVISIBLE` it turns into a space. */
+const FORMAT_CHARACTERS = /[\p{Cf}\p{Cs}]/gu;
+/**
+ * An ISO 8601 instant with an explicit zone: `YYYY-MM-DDTHH:MM:SS`, a fraction of 1 to 9 digits, then `Z` or `±HH:MM`.
+ * Nothing looser, because `at` orders the records and `Date.parse` takes local times and words.
+ */
+const AT_FORMAT = /^(?<date>\d{4}-\d{2}-\d{2})T(?<time>\d{2}:\d{2}:\d{2})(?:\.(?<fraction>\d{1,9}))?(?:Z|(?<sign>[+-])(?<offset>\d{2}:\d{2}))$/;
+/** A finding's category is an identifier, not free text: lower-case words joined by `-`. */
+const CATEGORY_FORMAT = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const MAX_CATEGORY = 40;
 
-/** One line: control characters and line breaks become one space, the ends are trimmed, and text over `max` ends in `…` at `max`. */
+/**
+ * One line: control characters and line breaks become one space, the ends are trimmed, and text over `max` ends in `…` at `max`.
+ * Format characters (zero-width, bidi) and lone surrogates are removed, before the flattening so that none leaves a space at an end or twice.
+ */
 export function oneLine(text: string, max: number): string {
-  const flat = flatten(text);
+  const flat = flatten(text.replace(FORMAT_CHARACTERS, ''));
   const chars = Array.from(flat);
   if (chars.length <= max) return flat;
   return max < 1 ? '' : `${chars.slice(0, max - 1).join('')}…`;
@@ -82,11 +91,11 @@ const isFields = (value: unknown): value is Fields => typeof value === 'object' 
 /** Whether `text` is over `max` characters, counted as code points; a short text is not copied to be counted. */
 const overLimit = (text: string, max: number): boolean => text.length > max * 2 || (text.length > max && Array.from(text).length > max);
 
-/** A string within `max` characters, with no control character or line break. It is returned as it is. */
+/** A string within `max` characters, with no control, invisible or line-break character. It is returned as it is. */
 function readText(label: string, value: unknown, max: number): string {
   if (typeof value !== 'string') return fail(`${label} must be a string`);
   if (overLimit(value, max)) return fail(`${label} must be at most ${max} characters`);
-  if (BREAKS.test(value)) return fail(`${label} must not contain control characters or line breaks`);
+  if (INVISIBLE.test(value)) return fail(`${label} must not contain control or invisible characters`);
   return value;
 }
 
@@ -122,9 +131,31 @@ function readId(fields: Fields, key: string): string {
   return value;
 }
 
+/** An instant as whole seconds since 1970 and the nanoseconds after them, so that a fraction below a millisecond still orders. */
+interface Instant { seconds: number; nanos: number }
+
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const isLeapYear = (year: number): boolean => (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+
+/** The instant `at` names, or `undefined` when it is no ISO 8601 instant with a zone or names a day or time that does not exist. */
+function parseAt(at: string): Instant | undefined {
+  const groups = AT_FORMAT.exec(at)?.groups;
+  if (groups === undefined) return undefined;
+  const [year, month, day] = groups.date!.split('-').map(Number) as [number, number, number];
+  const [hour, minute, second] = groups.time!.split(':').map(Number) as [number, number, number];
+  const [offsetHours, offsetMinutes] = (groups.offset ?? '00:00').split(':').map(Number) as [number, number];
+  const days = month === 2 && isLeapYear(year) ? 29 : DAYS_IN_MONTH[month - 1];
+  if (days === undefined || day < 1 || day > days || hour > 23 || minute > 59 || second > 59 || offsetHours > 23 || offsetMinutes > 59) return undefined;
+  // `setUTCFullYear` rather than `Date.UTC`, which reads a year below 100 as 19xx.
+  const midnight = new Date(0).setUTCFullYear(year, month - 1, day) / 1000;
+  const offset = (groups.sign === '-' ? -1 : 1) * (offsetHours * 3600 + offsetMinutes * 60);
+  return { seconds: midnight + hour * 3600 + minute * 60 + second - offset, nanos: Number((groups.fraction ?? '').padEnd(9, '0')) };
+}
+
 function readAt(fields: Fields): string {
-  const at = readText('at', fields.at, MAX_AT);
-  return Number.isNaN(Date.parse(at)) ? fail('at must be a date, such as 2026-12-14T10:00:00.000Z') : at;
+  const at = fields.at;
+  if (typeof at !== 'string') return fail('at must be a string');
+  return parseAt(at) === undefined ? fail('at must be an ISO 8601 time with a zone, such as 2026-12-14T10:00:00.000Z or 2026-12-14T13:00:00+03:00') : at;
 }
 
 function readHead(fields: Fields): string | undefined {
@@ -153,12 +184,52 @@ function readCounts(value: unknown): Partial<Record<FindingSeverity, number>> | 
   return counts;
 }
 
+/**
+ * Why `path` is no repository-relative path, or `undefined` when it is one. The reason is said to follow the name
+ * of the value, as in `paths[0] must be relative to the repository root`.
+ */
+export function pathProblem(path: string): string | undefined {
+  if (path === '') return 'must not be empty';
+  if (overLimit(path, LIMITS.path)) return `must be at most ${LIMITS.path} characters`;
+  if (INVISIBLE.test(path)) return 'must not contain control or invisible characters';
+  const segments = path.split('/');
+  // A `:` in the first segment is a drive letter (`C:`) or a scheme (`https:`).
+  if (/^[/\\~]/.test(path) || segments[0]!.includes(':') || segments.includes('..')) return 'must be relative to the repository root';
+  if (path.includes('\\')) return 'must not contain a backslash';
+  return undefined;
+}
+
 function readPaths(value: unknown): string[] {
   if (!Array.isArray(value) || value.length > LIMITS.paths) return fail(`paths must be a list of at most ${LIMITS.paths} paths`);
   return Array.from(value as unknown[], (path, index) => {
-    const text = readText(`paths[${index}]`, path, LIMITS.path);
-    return text === '' ? fail(`paths[${index}] must not be empty`) : text;
+    if (typeof path !== 'string') return fail(`paths[${index}] must be a string`);
+    const problem = pathProblem(path);
+    return problem === undefined ? path : fail(`paths[${index}] ${problem}`);
   });
+}
+
+function readCategory(fields: Fields): string | undefined {
+  const category = fields.category;
+  if (category === undefined) return undefined;
+  if (typeof category !== 'string' || category.length > MAX_CATEGORY || !CATEGORY_FORMAT.test(category)) {
+    return fail(`category must be lower-case letters and digits in words joined by -, at most ${MAX_CATEGORY} characters`);
+  }
+  return category;
+}
+
+/**
+ * Why `verdict` contradicts `counts`, or `undefined`. Counts that are absent or partial are unknown, not zero:
+ * `changes` is held to them only when `critical` and `important` are both given and `unrated` is not above 0.
+ * The one rule of the reader and of `buildReview`.
+ */
+function verdictProblem(verdict: Verdict, counts: Partial<Record<FindingSeverity, number>> | undefined): string | undefined {
+  if (counts === undefined) return undefined;
+  const { critical, important, unrated } = counts;
+  if (verdict === 'pass' && ((critical ?? 0) > 0 || (important ?? 0) > 0)) return 'verdict pass contradicts the counts: a pass has no critical or important finding';
+  if (verdict === 'changes' && critical === 0 && important === 0 && (unrated ?? 0) === 0) {
+    return 'verdict changes contradicts the counts: changes needs a critical or important finding';
+  }
+  return undefined;
 }
 
 /** `record` without the fields that are `undefined`, so that a record never holds a key it does not have. */
@@ -180,8 +251,8 @@ function parseRecord(value: unknown): LedgerRecord {
     source: readOneOf(value, 'source', SOURCES),
   };
   switch (known) {
-    case 'review':
-      return compact<ReviewRecord>({
+    case 'review': {
+      const review = compact<ReviewRecord>({
         ...base,
         type: known,
         kind: readOneOf(value, 'kind', REVIEW_KINDS),
@@ -193,6 +264,9 @@ function parseRecord(value: unknown): LedgerRecord {
         tokens: readOptionalWhole(value, 'tokens', 0),
         pr: readOptionalWhole(value, 'pr', 1),
       });
+      const problem = verdictProblem(review.verdict, review.counts);
+      return problem === undefined ? review : fail(problem);
+    }
     case 'finding':
       return compact<FindingRecord>({
         ...base,
@@ -201,7 +275,7 @@ function parseRecord(value: unknown): LedgerRecord {
         severity: readOneOf(value, 'severity', FINDING_SEVERITIES),
         title: readRequiredText(value, 'title', LIMITS.title),
         paths: readPaths(value.paths),
-        category: readOptionalText(value, 'category', MAX_CATEGORY),
+        category: readCategory(value),
         url: readUrl(value),
       });
     case 'resolution':
@@ -224,6 +298,7 @@ function parseRecord(value: unknown): LedgerRecord {
     case 'origin': {
       const caused = value.causedBy;
       const causedBy = caused === 'unknown' || caused === 'none' ? caused : readWhole('causedBy', caused, 1);
+      if (causedBy === base.issue) fail('causedBy cannot be the task itself');
       return compact<OriginRecord>({ ...base, type: known, causedBy });
     }
   }
@@ -239,9 +314,12 @@ export function readRecord(value: unknown): { record: LedgerRecord } | { problem
   }
 }
 
-/** Oldest first: by the instant of `at`, then by `id`. */
-const byTimeThenId = (a: LedgerRecord, b: LedgerRecord): number =>
-  Date.parse(a.at) - Date.parse(b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+/** Oldest first: by the instant of `at`, then by `id`. A time that cannot be read comes first, so it is never the newest. */
+function byTimeThenId(a: LedgerRecord, b: LedgerRecord): number {
+  const [x, y] = [parseAt(a.at), parseAt(b.at)];
+  const byTime = x === undefined || y === undefined ? Number(x !== undefined) - Number(y !== undefined) : x.seconds - y.seconds || x.nanos - y.nanos;
+  return byTime || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
 
 /** Every record once (the first of an id wins), ordered by `at`, then by `id`. */
 export function mergeRecords(...lists: readonly (readonly LedgerRecord[])[]): LedgerRecord[] {
@@ -276,21 +354,23 @@ export function buildReview(input: { issue: number; at: string; head?: string; k
   if (kind === 'task' && step === undefined) throw new LedgerError('--kind task needs --step');
   if (kind !== 'task' && step !== undefined) throw new LedgerError('--step is for --kind task');
 
-  const drafts = input.findings?.map(found => ({
-    severity: found.severity,
-    title: oneLine(found.title, LIMITS.title),
-    paths: [...found.paths],
-    category: line(found.category, MAX_CATEGORY),
-  }));
-  // The verdict is held to the findings only when there is a list of them: `changes` alone leaves the counts unknown.
-  if (drafts !== undefined) {
-    const blocking = drafts.some(found => found.severity === 'critical' || found.severity === 'important');
-    if (verdict === 'pass' && blocking) throw new LedgerError('a pass has no critical or important finding');
-    if (verdict === 'changes' && !blocking) throw new LedgerError('changes needs a critical or important finding');
-  }
+  const drafts = input.findings?.map((found, index) => {
+    // The type says `Severity`, but `unrated` is for imported threads only and would leave a finding out of the counts.
+    if (!SEVERITIES.includes(found.severity)) throw new LedgerError(`finding ${index + 1}: severity must be one of ${SEVERITIES.join(', ')}`);
+    // A category is an identifier: it is checked as given, never flattened or cut.
+    return { severity: found.severity, title: oneLine(found.title, LIMITS.title), paths: [...found.paths], category: found.category };
+  });
+  const reviewer = line(input.reviewer, LIMITS.by);
+  const model = line(input.model, LIMITS.by);
 
-  const id = recordId('review', [issue, at, kind, verdict, step, head, pr, drafts]);
   const count = (severity: Severity): number => (drafts ?? []).filter(found => found.severity === severity).length;
+  // Without a findings list the counts are unknown, so `changes` alone is not held to them.
+  const counts = drafts === undefined ? undefined : { critical: count('critical'), important: count('important'), minor: count('minor') };
+  const contradiction = verdictProblem(verdict, counts);
+  if (contradiction !== undefined) throw new LedgerError(contradiction);
+
+  // The reviewer and the model are in the id: two independent reviews of the same content at the same time stay two.
+  const id = recordId('review', [issue, at, kind, verdict, step, head, pr, reviewer, model, drafts]);
   const review = compact<ReviewRecord>({
     v: LEDGER_VERSION,
     id,
@@ -302,9 +382,9 @@ export function buildReview(input: { issue: number; at: string; head?: string; k
     kind,
     verdict,
     step,
-    reviewer: line(input.reviewer, LIMITS.by),
-    model: line(input.model, LIMITS.by),
-    counts: drafts === undefined ? undefined : { critical: count('critical'), important: count('important'), minor: count('minor') },
+    reviewer,
+    model,
+    counts,
     tokens,
     pr,
   });
@@ -340,12 +420,37 @@ export function repeatedCategories(earlier: readonly LedgerRecord[], added: read
   return repeated;
 }
 
-/** Why `head` has no passed final review: `none` (no final review of this head) or `changes` (its newest one asked for changes). `undefined` when the newest final review of `head` passed. */
+/**
+ * Why `head` has no passed final review: `none` (no final review of this head) or `changes` (its newest one asked for changes).
+ * `undefined` when the newest final review of `head` passed. Only `live` records count: a reconstructed review is history, never a current one.
+ */
 export function finalReviewProblem(records: readonly LedgerRecord[], head: string): { reason: 'none' | 'changes'; record?: string } | undefined {
   const newest = records
-    .filter((record): record is ReviewRecord => record.type === 'review' && record.kind === 'final' && record.head === head)
+    .filter((record): record is ReviewRecord => record.type === 'review' && record.source === 'live' && record.kind === 'final' && record.head === head)
     .sort(byTimeThenId)
     .at(-1);
   if (newest === undefined) return { reason: 'none' };
   return newest.verdict === 'changes' ? { reason: 'changes', record: newest.id } : undefined;
+}
+
+/**
+ * The broken links of `records` taken together with `known` (records the ledger already has):
+ * a finding whose `review` is no review record of the same issue, and a resolution whose
+ * `finding` is no finding record of the same issue. One entry per broken record, in input order.
+ */
+export function linkProblems(records: readonly LedgerRecord[], known: readonly LedgerRecord[] = []): { id: string; problem: string }[] {
+  const key = (type: 'review' | 'finding', issue: number, id: string): string => JSON.stringify([type, issue, id]);
+  const targets = new Set<string>();
+  for (const record of [...known, ...records]) {
+    if (record.type === 'review' || record.type === 'finding') targets.add(key(record.type, record.issue, record.id));
+  }
+  const problems: { id: string; problem: string }[] = [];
+  for (const record of records) {
+    const link =
+      record.type === 'finding' ? { type: 'review' as const, id: record.review } : record.type === 'resolution' ? { type: 'finding' as const, id: record.finding } : undefined;
+    if (link !== undefined && !targets.has(key(link.type, record.issue, link.id))) {
+      problems.push({ id: record.id, problem: `${link.type} ${JSON.stringify(link.id)} is not a ${link.type} of #${record.issue}` });
+    }
+  }
+  return problems;
 }
