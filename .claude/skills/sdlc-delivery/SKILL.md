@@ -45,6 +45,16 @@ sdlc deploy record --target <name> --sha <commit> [--verify "<command that exits
 - Recording is evidence, not authorization. Reconcile runs right after it: when every pending target has a successful deployment containing every merged PR, it posts the delivery comment, closes the issue and sets Done.
 - A later rollback does not reopen a Done task. Track it as a new bugfix task.
 
+## Releases
+
+Tasks that wait on a `release` target (a published GitHub Release) ship together in one release PR that the kit prepares. The owner's merge of that PR is the only confirmation. The role `deployment-manager` runs the first two steps.
+
+1. `sdlc release plan` shows the members, the version and why, the feature groups and what holds the release (exit code 1 means it is held). It writes only the milestone `v<version>`. `--release-version <x.y.z>` sets the version when the bump of the member types is not the one the owner wants; a major version only comes that way.
+2. When the owner wants a release, `sdlc release candidate` builds `release/v<version>` in the worktree `.worktrees/release`, runs the release gate, pushes without force and opens or updates the PR `Release v<version>`. A failed gate still opens the PR and exits 1: name the member task whose change broke it and propose a bugfix task or a revert; never fix it in the release branch. When `main` moved after the candidate was built, run it again before the merge.
+3. Only the owner merges the release PR. Never merge it, never push or move a tag, never start a release workflow. The tag and the GitHub Release follow from the merge, and `sdlc reconcile` closes every member task and the milestone: record nothing for the release by hand.
+
+The release PR's body says `Release:`, `Base:` and `Includes`, never `Related to`, so it is no task's PR.
+
 ## 4. Types that end on the owner
 
 - Acceptance (analysis, spike, artifact): publish the result with `sdlc stage publish <issue> <phase> --file <summary.md>` for the phase before `delivery`. The owner accepts with a `/accept` comment. An artifact may instead end on its merge.
