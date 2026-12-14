@@ -130,6 +130,16 @@ const OWNER_MERGE_DIRS: readonly string[] = [
 const INSTRUCTION_FILES: readonly string[] = ['claude.md', 'agents.md', 'gemini.md'];
 
 /**
+ * Whether `path` (normalized, lower case) is `dir` (one of `OWNER_MERGE_DIRS`, with its trailing slash) or something
+ * under it, at the root of the checkout or at any depth. The directory's own name counts too: a symbolic link put in
+ * its place is one path, `.gemini/commands`, with no slash after it.
+ */
+function inDirectory(path: string, dir: string): boolean {
+  const name = dir.slice(0, -1);
+  return path.startsWith(dir) || path.includes(`/${dir}`) || path === name || path.endsWith(`/${name}`);
+}
+
+/**
  * Whether a change to `relPath` is always the owner's merge, whatever the config says: a protected file
  * (`isProtectedPath`: `sdlc.config.yaml`, `.sdlc/` except `.sdlc/agents/custom/`, the harness settings), a
  * GitHub Actions workflow under `.github/workflows/`, which runs with the repository's tokens, or a file that
@@ -141,7 +151,7 @@ export function isOwnerMergePath(relPath: string): boolean {
   const path = normalizePath(relPath).toLowerCase();
   return (
     path.startsWith('.github/workflows/') ||
-    OWNER_MERGE_DIRS.some(dir => path.startsWith(dir) || path.includes(`/${dir}`)) ||
+    OWNER_MERGE_DIRS.some(dir => inDirectory(path, dir)) ||
     INSTRUCTION_FILES.some(file => path === file || path.endsWith(`/${file}`))
   );
 }

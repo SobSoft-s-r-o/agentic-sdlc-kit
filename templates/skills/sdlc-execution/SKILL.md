@@ -27,7 +27,7 @@ Push the branch `task/<issue>-<slug>` and open the PR against `{{defaultBranch}}
 
 1. Dispatch `sdlc-final-reviewer` on the whole branch. It must be a reviewer that wrote none of the code, and it ends its report with `Verdict: ready` or `Verdict: changes`.
 2. For `Verdict: ready` record it: `sdlc evidence add <issue> --kind review --pr <number> --ref <link>`, where the link shows the verdict (a PR comment or a short summary). Push nothing between the review and this record: the evidence binds to the PR's head when `sdlc evidence add` runs. For `Verdict: changes` run `sdlc evidence revoke <issue> --kind review --pr <number> --reason "<one line>"`, so no later pass can be recorded for that commit; then fix every finding with new commits, run the gate again and dispatch the reviewer again.
-3. When the PR touches a security path, dispatch `sdlc-security-reviewer` too. Record `sdlc evidence add <issue> --kind security --pr <number> --ref <link>` only when its report leaves no critical or important finding open; with any such finding, fix it, run the gate and have the new head reviewed again.
+3. When the PR touches a security path, dispatch `sdlc-security-reviewer` too. Record `sdlc evidence add <issue> --kind security --pr <number> --ref <link>` only when its report leaves no critical or important finding open; for a report that leaves one open, run `sdlc evidence revoke <issue> --kind security --pr <number> --reason "<one line>"` and, with any such finding, fix it, run the gate and have the new head reviewed again.
 {{#if merge.securityPaths}}
 
    Security paths:

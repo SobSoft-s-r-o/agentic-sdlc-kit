@@ -339,6 +339,32 @@ describe('isOwnerMergePath', () => {
     }
   });
 
+  const ROLE_DIRS = [
+    '.sdlc/agents/custom',
+    '.claude/agents',
+    '.claude/skills',
+    '.codex/agents',
+    '.gemini/agents',
+    '.gemini/commands',
+    '.agents/skills',
+    'apps/web/.claude/skills',
+    'packages/x/.gemini/commands',
+    'docs/.sdlc/agents/custom',
+  ];
+
+  it.each(ROLE_DIRS)('is true for the directory %s itself, which a symbolic link can replace', relPath => {
+    const mixed = relPath.replace(/[a-z]/g, (c, i) => (i % 2 === 0 ? c.toUpperCase() : c));
+    for (const variant of [relPath, relPath.toLowerCase(), mixed, `./${relPath}`, `${relPath}/`, relPath.replace('/', '//'), relPath.replace(/\//g, '\\')]) {
+      expect(isOwnerMergePath(variant), variant).toBe(true);
+    }
+  });
+
+  it('is false for a name that only starts like a role directory', () => {
+    for (const relPath of ['.claude/agents-notes', 'my.claude/agents', 'src/claude/agents', 'docs/.sdlc/agents/customer', 'apps/.gemini/commands-old', '.agents/skill']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(false);
+    }
+  });
+
   it('is still true for what it was before', () => {
     for (const relPath of ['sdlc.config.yaml', '.sdlc/manifest.json', '.claude/settings.json', '.mcp.json', '.github/workflows/ci.yml', '.git/config']) {
       expect(isOwnerMergePath(relPath), relPath).toBe(true);
@@ -352,7 +378,6 @@ describe('isOwnerMergePath', () => {
       'README.md',
       '.claude/other/file.md',
       '.claude/agents-notes.md',
-      '.claude/commands/x.md',
       '.claudeX/agents/x.md',
       '.codex/other/x.toml',
       '.gemini/other/x.toml',
