@@ -43,6 +43,14 @@ Fifteen expected outputs of the brainstorming (executive summary, comparison wit
 - Design published and approved by the owner (commit `9dd78b2`).
 - Planning started; the code that phase 1 touches was read; the plan of phase 1 is written and self-reviewed.
 
+## Program
+On 2026-12-14 the owner extended this task into the Learning Loop program (group #61). The program's index is `learning-loop-program-index.md`; the program plan is `docs/superpowers/specs/2026-12-14-learning-loop-program.md`. This task is phase 1, member 1a.
+
+## Implementation log
+- Plan (revision 1) approved by the owner on 2026-12-14; implementation started; `origin/main` merged into the branch (`b97f578`).
+- Task 1, ledger record shapes (`src/core/ledger.ts`, `tests/core/ledger.test.ts`): `687587e`; fix round 1 `2233f6d`, `7be89a5` (stricter time, paths, invisible characters, severity, category; a backfilled review is never the current final review; a `pass` cannot carry serious counts; the review id covers reviewer, model and tokens; link and own-task-origin checks). Reviewed, one fix round, re-reviewed on Opus: approved. Three minor findings deferred (listed in the SDD ledger).
+- The owner's seven code-review findings were verified: all hold. Four are fixed in Task 1. The others change the plan: see the program plan, section 5.
+
 ## Next
-- Publish the plan for the owner's approval and wait.
-- After approval: `subagent-driven-development`, Task 1 (ledger records) first. Tasks 1 to 4 are the base; 5 to 11 build on it; 12 to 14 close.
+- Tasks 2 to 14 wait for the owner's decision on the program plan (design revision 2), because it changes the transport (Tasks 3 and 4), the review commands and the handoff check (Tasks 6 and 7), the import and the metrics (Tasks 10 and 11) and the size check (Task 13), and splits this plan into members 1a to 1d with a Ready block each.
+- After the approval: revise this plan for member 1a, publish it with `--needs-approval`, and continue with subagent-driven development.
