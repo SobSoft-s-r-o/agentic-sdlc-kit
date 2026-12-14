@@ -23,6 +23,12 @@ The owner extended #59 on 2026-12-14 into a program, then rejected the plan of r
 4. After #62 and #59 recompute the real consumption; inside the approved budget, continue under the existing approval rules without a separate question.
 5. As little further analysis and documentation as possible; build and verify the practical benefit.
 
+## Calls made while planning (2026-12-14)
+- Lessons: an agent never edits `.sdlc/lessons/` with an edit tool (the edit guard protects `.sdlc/` and stays as it is); `sdlc lesson add` writes the checked file. `sdlc lesson for` makes no tracker call.
+- Role variants: besides the relaxing phrases, added lines with an exception phrase (`unless`, `except`, `does not apply`, ...) are refused. The lists are a net; the control is the owner's merge of the role file.
+- #62: the sentence about a `changes` verdict changes in the instruction block and the delivery skill only; the work index of #62 lives in its plan file, so the touch list stays at 20 entries without broad globs.
+- Plans: `task/62-…/docs/superpowers/plans/2026-12-14-guard-fixes.md`, `task/63-…/docs/superpowers/plans/2026-12-14-learning-loop-lessons.md`, `task/67-…/docs/superpowers/plans/2026-12-14-learning-loop-improve.md`.
+
 ## Documents
 - `docs/superpowers/specs/2026-12-14-learning-loop-design.md`: design, revision 1 (approved 2026-12-14).
 - `docs/superpowers/specs/2026-12-14-learning-loop-program.md`: program plan, design revision 3 (this is what waits for approval). Revision 2 is in the file's history at commit `c16c84c`; it was not approved and is the detail behind the roadmap.
@@ -34,10 +40,10 @@ The owner extended #59 on 2026-12-14 into a program, then rejected the plan of r
 |---|---|---|
 | Group "Learning Loop" | #61 | open |
 | Records and metrics | #59 | Implementation; Task 1 done and re-reviewed; new plan published, waits for approval |
-| Guard fixes G0 to G3 | #62 | bug fix, outside the group; diagnosis published, waits for approval |
-| Reflection, lesson library, serving | #63 | design published, waits for approval |
-| Wiring: templates, skills, configuration, docs | #64 | design published, waits for approval; built last, after the pilot |
-| Gate audit, scan, one experiment | #67 | design published, waits for approval |
+| Guard fixes G0 to G3 | #62 | bug fix, outside the group; diagnosis approved, plan published, waits for approval |
+| Reflection, lesson library, serving | #63 | design approved, plan published, waits for approval |
+| Wiring: templates, skills, configuration, docs | #64 | design approved; planned and built last, after the pilot |
+| Gate audit, scan, one experiment | #67 | design approved, plan published, waits for approval |
 | Pilot before the wiring | #68 | Backlog |
 | Roadmap: workflow experiments, continuous improvement | #65, #66 | Backlog, outside the group |
 
@@ -54,9 +60,9 @@ The owner extended #59 on 2026-12-14 into a program, then rejected the plan of r
 - Phase 1, Task 1 (ledger record shapes): commits `687587e`, `2233f6d`, `7be89a5`; task review, one fix round, independent re-review on Opus: approved. Full suite 7181 tests passed, typecheck and build clean (developer's run after the last commit).
 
 ## Next
-1. The owner approved revision 3 in the session ("Schvaľujem #59", then "Pokračuj podľa schváleného plánu"). The kit cannot take a prompt for an earlier phase of a task that is already in implementation; the record of that approval on #59 is open.
-2. Waiting for the owner, round 1: diagnosis of #62, designs of #63, #67 and #64, plan of #59 (all published on 2026-12-14).
-3. Then the plans of #62, #63 and #67 in one round (#64's plan after the pilot); implementation in the order #62 and #59, #63, #67, pilot #68, #64.
+1. Round 1 is approved (2026-12-14): design revision 3 on #59 (recorded as unverified, the kit takes no prompt for an earlier phase), diagnosis of #62, designs of #63, #64 and #67.
+2. Waiting for the owner, round 2: the plans of #59, #62, #63 and #67 (all published on 2026-12-14). The plan of #59 needs the owner's `/approve` comment on the issue; the others can be approved in the session. #64's plan comes after the pilot.
+3. Implementation in the order #62 and #59, #63, #67, pilot #68, #64. #63 needs #59 on `main`; #67 needs #59 and #63.
 4. After #62 and #59: recompute the real consumption and report it.
 5. Until the release, this repository merges with kit 0.6.0: run `sdlc merge` only after the last final review of the head commit; on a later `changes`, `gh pr merge --disable-auto <n>` and review the new head.
 
