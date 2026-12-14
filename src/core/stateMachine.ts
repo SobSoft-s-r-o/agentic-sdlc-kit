@@ -1,6 +1,18 @@
 import { STATUS_LABELS } from './projection.js';
 import { shortSha } from './text.js';
-import type { Approval, BlockedPeriod, EndsOn, Gap, Phase, PrRecord, TaskEvent, TaskState, TaskTypeDef } from './types.js';
+import type {
+  Approval,
+  BlockedPeriod,
+  EndsOn,
+  Gap,
+  HeadEvidenceKind,
+  Phase,
+  PrRecord,
+  RevokedEvidence,
+  TaskEvent,
+  TaskState,
+  TaskTypeDef,
+} from './types.js';
 import { UNSAFE_GAP_RULES } from './unsafeGaps.js';
 
 export class TransitionError extends Error {
@@ -322,6 +334,15 @@ function periodMs(period: BlockedPeriod): number | undefined {
 }
 
 /**
+ * The revocation of `kind` evidence for the commit `head` that `state` holds, if any. A commit is compared without
+ * regard to case, and the oldest entry is the one that counts.
+ */
+export function revokedEntry(state: TaskState, kind: HeadEvidenceKind, head: string): RevokedEvidence | undefined {
+  const wanted = head.toLowerCase();
+  return state.revoked?.find(entry => entry.kind === kind && entry.head.toLowerCase() === wanted);
+}
+
+/**
  * Applies one event and returns a new state; `state` is never mutated. Throws `TransitionError`
  * when the event is not valid for the current state or task type. The new state carries the flow
  * record of the move (`recordFlow`).
@@ -432,8 +453,7 @@ function transition(state: TaskState, event: TaskEvent, type: TaskTypeDef, now: 
     case 'evidence_added': {
       // A commit that got a "changes" verdict never gets that kind of evidence again, whichever route records it.
       if ((event.evidenceKind === 'review' || event.evidenceKind === 'security') && event.head !== undefined) {
-        const head = event.head.toLowerCase();
-        const verdict = state.revoked?.find(entry => entry.kind === event.evidenceKind && entry.head.toLowerCase() === head);
+        const verdict = revokedEntry(state, event.evidenceKind, event.head);
         if (verdict !== undefined) {
           throw new TransitionError(
             `commit ${shortSha(event.head)} got a "changes" verdict (${verdict.reason}); push a fix and have the new head reviewed`,
@@ -452,9 +472,16 @@ function transition(state: TaskState, event: TaskEvent, type: TaskTypeDef, now: 
     case 'evidence_revoked': {
       // Every record of that kind for that commit goes, so an old kit that does not read `revoked` still finds none.
       const head = event.head.toLowerCase();
+      const recorded = next.evidence.length;
       next.evidence = next.evidence.filter(
         record => record.kind !== event.evidenceKind || record.head?.toLowerCase() !== head,
       );
+      // A commit is revoked once for each kind: the first entry stays, with its time and its reason, so a repeated
+      // command cannot grow the state comment. When nothing else changed, the state stays as it is, `updatedAt` too.
+      if (revokedEntry(state, event.evidenceKind, event.head) !== undefined) {
+        if (next.evidence.length === recorded) return next;
+        break;
+      }
       next.revoked = [...(next.revoked ?? []), { kind: event.evidenceKind, head: event.head, at: now, reason: event.reason }];
       break;
     }

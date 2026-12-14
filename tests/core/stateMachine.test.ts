@@ -444,6 +444,62 @@ describe('evidence_revoked', () => {
     ]);
   });
 
+  it('adds no second entry when the same kind of the same commit is revoked again: the state stays as it is', () => {
+    const once = drive(feature, fresh('feature'), [added('security', HEAD_B, 's1'), 1], [revoked('review', HEAD_A, 'first'), 2]);
+
+    const again = applyEvent(deepFreeze(once), revoked('review', HEAD_A, 'second'), feature, ts(9));
+    const upper = applyEvent(once, revoked('review', HEAD_A.toUpperCase(), 'third'), feature, ts(10));
+
+    expect(again).toEqual(once);
+    expect(upper).toEqual(once);
+    expect(again.revoked).toEqual([{ kind: 'review', head: HEAD_A, at: ts(2), reason: 'first' }]);
+    expect(again.updatedAt).toBe(ts(2));
+  });
+
+  it('adds no second entry when the first one was written in the other case', () => {
+    const once = drive(feature, fresh('feature'), [revoked('security', HEAD_A.toUpperCase(), 'first'), 1]);
+
+    const again = applyEvent(once, revoked('security', HEAD_A, 'second'), feature, ts(2));
+
+    expect(again.revoked).toEqual([{ kind: 'security', head: HEAD_A.toUpperCase(), at: ts(1), reason: 'first' }]);
+  });
+
+  it('keeps one entry for each kind and each commit', () => {
+    const state = drive(
+      feature,
+      fresh('feature'),
+      [revoked('review', HEAD_A, 'a1'), 1],
+      [revoked('review', HEAD_A, 'a2'), 2],
+      [revoked('security', HEAD_A, 'a3'), 3],
+      [revoked('review', HEAD_B, 'a4'), 4],
+      [revoked('security', HEAD_A, 'a5'), 5],
+    );
+
+    expect(state.revoked?.map(entry => [entry.kind, entry.head, entry.reason])).toEqual([
+      ['review', HEAD_A, 'a1'],
+      ['security', HEAD_A, 'a3'],
+      ['review', HEAD_B, 'a4'],
+    ]);
+  });
+
+  it('still removes evidence of that kind and commit that an older kit recorded after the first revoke', () => {
+    const once = drive(feature, fresh('feature'), [revoked('review', HEAD_A, 'first'), 1]);
+    // Kit 0.6.0 keeps `revoked` when it rewrites the state but does not check it, so it can add this record.
+    const late: TaskState = {
+      ...once,
+      evidence: [
+        { kind: 'review', ref: 'late', at: ts(2), head: HEAD_A },
+        { kind: 'security', ref: 's1', at: ts(2), head: HEAD_A },
+      ],
+    };
+
+    const again = applyEvent(late, revoked('review', HEAD_A, 'second'), feature, ts(3));
+
+    expect(again.evidence.map(e => e.ref)).toEqual(['s1']);
+    expect(again.revoked).toEqual([{ kind: 'review', head: HEAD_A, at: ts(1), reason: 'first' }]);
+    expect(again.updatedAt).toBe(ts(3));
+  });
+
   it('stamps updatedAt and leaves the input state untouched', () => {
     const before = deepFreeze(drive(feature, fresh('feature'), [added('review', HEAD_A), 1]));
 

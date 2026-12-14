@@ -131,7 +131,9 @@ sdlc evidence revoke <issue> --kind review|security --pr <n> --reason "<one line
 
 The command reads the PR's head commit from GitHub, as `evidence add` does, removes every record of that kind bound to it (there may be none), and notes the commit and the reason on the task. After that `sdlc merge` does not pass the commit, and `sdlc evidence add` of that kind for the same commit is refused: `commit <short sha> got a "changes" verdict (<reason>); push a fix and have the new head reviewed`. So a later `Verdict: ready` for that commit cannot bring the evidence back. A new commit has no such note and is reviewed and merged as usual.
 
-A reason is required, and the command is refused on a done or cancelled task. When `sdlc merge` already turned auto-merge on for the PR, GitHub can still merge that commit, so the output ends with `auto-merge is on: run "gh pr merge --disable-auto <n>"`. A task state written by 0.6.0 has no such notes and works as before.
+A reason is required. It is one line of at most 300 characters with no control character, and the command refuses anything else before it reads or writes. The command is refused on a done or cancelled task. Its output starts with `revoked <kind> evidence for <short sha> (PR #<n>)`. Running it again for a commit that is already revoked for that kind adds no second note: it says that the commit is already revoked and writes nothing. When `sdlc merge` already turned auto-merge on for the PR, GitHub can still merge that commit, so the output ends with `auto-merge is on: run "gh pr merge --disable-auto <n>"`. A task state written by 0.6.0 has no such notes and works as before.
+
+Kit 0.6.0 keeps the `revoked` notes when it rewrites a task's state, but it does not check them. A 0.6.0 command line can therefore still record evidence for a revoked commit. Every command line that writes to the board has to be on a version that has `sdlc evidence revoke`. If an old command line did record evidence for a revoked commit, run `sdlc evidence revoke` again for that commit: it removes the record.
 
 ### Role, instruction and skill files are your merge
 

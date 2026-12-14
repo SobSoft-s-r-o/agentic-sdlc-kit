@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- `sdlc evidence revoke <issue> --kind review|security --pr <n> --reason "<text>"` takes back the evidence of the PR's head commit after a `Verdict: changes`. That commit can no longer get evidence of that kind, so `sdlc merge` cannot merge it, and a new commit is reviewed as usual. The instructions tell the agent to run it (#62).
+- `sdlc evidence revoke <issue> --kind review|security --pr <n> --reason "<text>"` takes back the evidence of the PR's head commit after a `Verdict: changes`. That commit can no longer get evidence of that kind, so `sdlc merge` cannot merge it, and a new commit is reviewed as usual. The reason is one line of at most 300 characters, and revoking the same commit again adds no second note. The instructions tell the agent to run it (#62).
 - A role, instruction or skill file could be changed and merged by an agent behind a green gate; now the owner merges such a PR (#62).
 
 ## [0.6.0] - 2026-12-13
