@@ -22,7 +22,48 @@ task_types:
 targets:
   - { name: npm, environment: npm, deploy: { via: release } }
 merge:
-  risk_paths: [package.json, package-lock.json, "scripts/**"]
+  risk_paths:
+    - package.json
+    - package-lock.json
+    - "scripts/**"
+    - "templates/**"
+    - CLAUDE.md
+    - AGENTS.md
+    - GEMINI.md
+    - ".claude/agents/**"
+    - ".claude/skills/**"
+    - "src/config/**"
+    - "src/render/**"
+    - "src/engine/**"
+    - src/core/mergeGates.ts
+    - src/core/stateMachine.ts
+    - src/core/approvals.ts
+    - src/core/promptProof.ts
+    - src/core/pendingDecision.ts
+    - src/core/ready.ts
+    - src/core/prBody.ts
+    - src/core/gate.ts
+    - src/commands/merge.ts
+    - src/commands/approve.ts
+    - src/commands/evidence.ts
+    - src/commands/review.ts
+    - src/commands/gate.ts
+    - src/core/glob.ts
+    - src/core/unsafeGaps.ts
+    - src/github/mergeSettings.ts
+    - src/github/githubTracker.ts
+    - src/commands/context.ts
+    - src/core/trust.ts
+    - src/core/ownerCommand.ts
+    - src/core/stateComment.ts
+    - src/commands/sync.ts
+    - "src/outbox/**"
+    - src/core/edits.ts
+    - src/commands/hook.ts
+    - "src/install/**"
+    - "src/hooks/**"
+    - vitest.config.ts
+    - "tsconfig*.json"
   security_paths: ["src/secrets/**", "src/hooks/**"]
 quality: {}
 flow: {}

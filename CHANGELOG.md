@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Role, instruction and skill files are always the owner's merge, as `sdlc.config.yaml` is: anything under `.sdlc/agents/custom/` (no longer an exception), a `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`, and the files under `.claude/agents/`, `.claude/skills/`, `.codex/agents/`, `.gemini/agents/`, `.gemini/commands/` and `.agents/skills/`, all in any directory, and the name of a harness or kit root (`.claude`, `.agents`, `.gemini`, `.codex`, `.sdlc`, `.github`) when a link or a file takes its place. Names are compared without regard to case and with look-alike letters folded, so `.claude/ſkills/x` counts too. So does `.github/workflows` itself, a path that a case-folding file system reads as another name (`package.jſon` is written onto `package.json` on macOS) and a path with a Windows short-name segment (`CLAUDE~1`, `SDLC~1.YAM`), because the risk and security paths are matched against the literal name. An agent may still edit them; `sdlc merge` leaves the merge to the owner (#62).
+
+### Fixed
+
+- `sdlc evidence revoke <issue> --kind review|security --pr <n> --reason "<text>"` takes back the evidence of the PR's head commit after a `Verdict: changes`. That commit can no longer get evidence of that kind, so `sdlc merge` cannot merge it, and a new commit is reviewed as usual. The reason is one line of at most 300 characters, and revoking the same commit again adds no second note. The instructions tell the agent to run it (#62).
+- A role, instruction or skill file could be changed and merged by an agent behind a green gate; now the owner merges such a PR (#62).
+- A changed path that differs from a risk or a security path only in case or Unicode form, for example `Package.json` for `package.json`, counted as neither, although a macOS or Windows checkout writes it onto the real file. It now matches `merge.risk_paths` and `merge.security_paths` without regard to case and Unicode form. The plan's `touch` list is still matched exactly (#62).
+
 ## [0.6.0] - 2026-12-13
 
 Agents carry tasks to Awaiting deployment on their own: a scoped quality gate, Backlog, Ready and pull with WIP limits, a Definition of Ready, feature groups and batched releases, merges behind recorded gates, and flow numbers.
