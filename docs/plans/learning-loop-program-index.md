@@ -94,3 +94,11 @@ Running total of subagent tokens reported by the harness: 1,378,284 before revis
 - Lesson for the next plans: before a touch list is final, run the docs and command tests against the idea (a new always-on command needs `README.md`; a changed rule needs every test and guide that pins it). The plans of #59, #63 and #67 are not affected by the README test, because their commands exist only with `SDLC_EXPERIENCE=1`.
 - Cost so far (subagent tokens as the harness reports them): #62 used 6 runs and between 0.93 M and 1.40 M (the resumed developer's numbers may be cumulative; decisions use 1.40 M), before the two opus reviews. The estimate for #62 was 0.8 to 1.0 M. A run costs about 0.2 M, not 0.125 M as estimated, so the program forecast must be redone before #59, #63 and #67 start, and put to the owner (stop-and-ask line: forecast 7 M).
 - The account's weekly limit for all models was at 67 % on 2026-12-14 in the evening (resets 2026-12-17).
+
+### Later the same evening
+
+- Final review (opus) and security review (opus) of #62 at 6474d20: G1 sound; G2 and G0 with fixable findings (Unicode case folding of owner-merge paths, more control files on the risk paths, validation of the revoke reason); G3 (control lines of a PR body) did not converge in three review rounds.
+- Owner's decision in the session: G3 leaves #62. Its code and docs are reverted on the branch, and backlog task #69 holds it (needs a design of its own: control lines only at the top of the body, and the "links only this task" checks of the approval code).
+- #62 now: one final fix wave (brief `final-fix-wave.md`, report `final-fix-wave-report.md` in the run's workspace), then gate, one re-review by both reviewers, push, PR, evidence, `sdlc review handoff 62 --pr <n>`. The PR body names: the files outside the touch list, that acceptance line 4 (G3) moved to #69, the wider risk-path list, and that the owner runs `sdlc upgrade` after the merge.
+- Cost of #62 after 8 runs: between 1.38 M and 1.85 M subagent tokens (sum of the reported numbers is the upper one). The wave and the re-reviews add about 0.5 to 0.7 M.
+- Before #59, #63 and #67 start: put the new forecast to the owner (about 0.2 M per run; proposal: one consolidated opus review per task instead of a sonnet review per step plus a final one; check docs and command tests before a touch list is final).
