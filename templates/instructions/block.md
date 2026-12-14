@@ -92,7 +92,7 @@ Use the Superpowers skills in this order: `brainstorming` (design, before any co
 - No security paths are configured.
 {{/if}}
 - A release PR is never yours to merge: `sdlc merge` leaves it to the owner, `sdlc review handoff` does not apply to it, and the owner merges it.
-- A PR that touches a risk path, a PR that changes `sdlc.config.yaml`, `.sdlc/` or `.github/workflows/`, and a task with an unsafe gap since the plan was approved, are the owner's merge too: `sdlc merge` says so and writes nothing. Hand the PR over with `sdlc review handoff <issue> --pr <number>` and wait.
+- A PR that touches a risk path, a PR that changes `sdlc.config.yaml`, anything under `.sdlc/` (`.sdlc/agents/custom/` too), the harness settings, `.github/workflows/` or a role, instruction or skill file (`CLAUDE.md`, `AGENTS.md` or `GEMINI.md` in any directory, and `.claude/agents/`, `.claude/skills/`, `.codex/agents/`, `.gemini/agents/`, `.gemini/commands/` and `.agents/skills/` at any depth), and a task with an unsafe gap since the plan was approved, are the owner's merge too: `sdlc merge` says so and writes nothing. Hand the PR over with `sdlc review handoff <issue> --pr <number>` and wait.
 {{#if merge.riskPaths}}
 - Risk paths:
 {{#each merge.riskPaths}}
