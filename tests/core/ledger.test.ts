@@ -766,6 +766,11 @@ describe('the review id (O3)', () => {
     expect(buildReview({ ...input, model: 'standard' }).review.id).not.toBe(buildReview(input).review.id);
   });
 
+  it('differs for another token count, and between a review with a token count and one without', () => {
+    expect(buildReview({ ...input, tokens: 1200 }).review.id).not.toBe(buildReview({ ...input, tokens: 1300 }).review.id);
+    expect(buildReview({ ...input, tokens: 0 }).review.id).not.toBe(buildReview(input).review.id);
+  });
+
   it('differs between a review with a reviewer and one without', () => {
     const { reviewer: _reviewer, model: _model, ...bare } = input;
     expect(buildReview(bare).review.id).not.toBe(buildReview({ ...bare, reviewer: 'r' }).review.id);

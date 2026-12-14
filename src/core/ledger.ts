@@ -369,8 +369,8 @@ export function buildReview(input: { issue: number; at: string; head?: string; k
   const contradiction = verdictProblem(verdict, counts);
   if (contradiction !== undefined) throw new LedgerError(contradiction);
 
-  // The reviewer and the model are in the id: two independent reviews of the same content at the same time stay two.
-  const id = recordId('review', [issue, at, kind, verdict, step, head, pr, reviewer, model, drafts]);
+  // The reviewer, the model and the tokens are in the id: two independent reviews of the same content at the same time stay two.
+  const id = recordId('review', [issue, at, kind, verdict, step, head, pr, reviewer, model, tokens, drafts]);
   const review = compact<ReviewRecord>({
     v: LEDGER_VERSION,
     id,
