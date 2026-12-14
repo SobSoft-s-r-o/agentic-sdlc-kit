@@ -1,6 +1,6 @@
-import { isOwnerMergePath } from '../hooks/policy.js';
+import { foldPath, isOwnerMergePath } from '../hooks/policy.js';
 import { taskGateProblem } from './gate.js';
-import { compileGlob } from './glob.js';
+import { compileGlob, GlobError } from './glob.js';
 import { isAfter } from './stateMachine.js';
 import { shortSha } from './text.js';
 import type { EvidenceRecord, Gap, HeadEvidenceKind, MergeMethod, MergeSettings, TaskState } from './types.js';
@@ -49,10 +49,35 @@ export function insideTouch(file: string, touch: readonly string[]): boolean {
   return touch.some(entry => compileGlob(entry)(file) || file.startsWith(`${entry}/`));
 }
 
-/** The files that match at least one of the globs, in the order given. */
+/**
+ * A glob as folded names are compared: Unicode form (NFKC), then upper and lower case, as `foldPath` does for a path. Path
+ * normalisation is left out: the glob matcher takes `.` and `..` segments as ordinary characters, and a glob is checked
+ * for slashes and backslashes when it is compiled.
+ */
+const foldGlob = (glob: string): string => glob.normalize('NFKC').toUpperCase().toLowerCase();
+
+/**
+ * The files that match at least one of the globs, as given and in the order given, each once. A file matches when a glob
+ * matches the path as it is, or when the folded glob matches the folded path (`foldPath`): the risk and security paths
+ * are about the files a pull request changes, and a macOS or Windows checkout writes `Package.json` or `src/Hooks/x.ts`
+ * onto `package.json` or `src/hooks/x.ts`. Folding only adds matches. A glob that cannot be compiled once folded (a
+ * look-alike of a brace, say) only keeps its literal matcher.
+ */
 export function matchingFiles(files: readonly string[], globs: readonly string[]): string[] {
   const matchers = globs.map(glob => compileGlob(glob));
-  return files.filter(file => matchers.some(matches => matches(file)));
+  const folded = globs.flatMap(glob => {
+    try {
+      return [compileGlob(foldGlob(glob))];
+    } catch (error) {
+      if (error instanceof GlobError) return [];
+      throw error;
+    }
+  });
+  return files.filter(file => {
+    if (matchers.some(matches => matches(file))) return true;
+    const key = foldPath(file);
+    return folded.some(matches => matches(key));
+  });
 }
 
 /** The newest evidence of `kind` that was recorded for the commit `head` (case-insensitive), or `undefined`. */
