@@ -14,7 +14,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - `sdlc evidence revoke <issue> --kind review|security --pr <n> --reason "<text>"` takes back the evidence of the PR's head commit after a `Verdict: changes`. That commit can no longer get evidence of that kind, so `sdlc merge` cannot merge it, and a new commit is reviewed as usual. The instructions tell the agent to run it (#62).
 - A role, instruction or skill file could be changed and merged by an agent behind a green gate; now the owner merges such a PR (#62).
-- `Related to`, `Scope:` and `Targets:` in a fenced code block or an HTML comment of a PR body no longer count. A forged line there could set the scope or the targets of a PR, or link it to a task. A control line must start its own line, so text after an HTML comment on the same line is not one either (#62).
 
 ## [0.6.0] - 2026-12-13
 
