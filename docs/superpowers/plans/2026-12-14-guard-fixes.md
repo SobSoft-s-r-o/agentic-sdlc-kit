@@ -124,6 +124,13 @@ git commit -m "fix: role files are the owner's merge; fenced text cannot forge P
 The work index of this task (kept here, so the touch list stays inside its limit).
 
 - 2026-12-14: diagnosis approved by the owner; this plan published for approval.
+- 2026-12-14: plan approved by the owner; task pulled.
+- Task 1 done (66144e9, 88e8e5f): `revoked` in the task state, the event `evidence_revoked`, `sdlc evidence revoke`, the two sentences of the instruction block and the delivery skill. Task review: approved.
+- Task 2 done (3c6480b, 3ea6c35, c236be0, 1ee6c19): owner-merge paths for role, instruction and skill files; PR body control lines outside fences and comments; this repository's risk paths; docs.
+- The plan missed files. The owner decided in the session (the question is on issue #62) that these join the pull request although they are outside the touch list: `README.md`, `templates/skills/sdlc-execution/SKILL.md`, `docs/guide/task-lifecycle.md`, `tests/commands/merge.test.ts`, `docs/guide/configuration.md`, `docs/threat-model.md`. Addendum (55dd0e8, 68465f5): one wording for a `Verdict: changes` and one owner-merge list on every surface; role directories at any depth; a control line starts its own line.
+- Task review of Task 2 found one important problem: four constructions where GitHub shows a forged control line as code and the scan still read it. Fix round 1 (463b9ec, e06031f): the scan hides the rest of the body when a fence or a comment is not plainly formed; a symlinked role directory is the owner's merge; the security revoke in the execution skill.
+- Known limits, in the docs: raw HTML that shows text as code or hides it and inline code spans over several lines are not recognised by the scan. The repository's own rendered files keep the old text until the owner runs `sdlc upgrade`.
+- Next: gate run, final review and security review of the head, pull request, handoff to the owner (this pull request is the owner's merge).
 
 ## Ready block
 
