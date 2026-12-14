@@ -11,7 +11,7 @@ github:
   project: {owner: SobSoft-s-r-o, owner_type: org, number: 2}
 owners: [lubo08]
 agents: []
-merge_policy: owner_only
+merge_policy: agent_when_green
 quality_gate: [npm run typecheck, npm test, npm run build]
 # actions: the reconcile workflow needs the SDLC_TOKEN secret; switch this to true after the owner adds it.
 stack:
@@ -21,3 +21,8 @@ task_types:
   custom: []
 targets:
   - { name: npm, environment: npm, deploy: { via: release } }
+merge:
+  risk_paths: [package.json, package-lock.json, "scripts/**"]
+  security_paths: ["src/secrets/**", "src/hooks/**"]
+quality: {}
+flow: {}
