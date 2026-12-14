@@ -279,6 +279,49 @@ describe('parseStateComment', () => {
     }
   });
 
+  it('round-trips revoked evidence, reads state written before it existed, and refuses a malformed list', () => {
+    const revoked: TaskState = {
+      ...base(),
+      revoked: [
+        { kind: 'review', head: 'a'.repeat(40), at: '2026-01-02T00:00:00.000Z', reason: 'second review found a lost update' },
+        { kind: 'security', head: 'B'.repeat(40), at: '2026-01-02T00:01:00.000Z', reason: 'an open injection' },
+      ],
+    };
+    expect(parseStateComment(renderStateComment(revoked))).toStrictEqual(revoked);
+    expect(parseStateComment(renderStateComment(base()))).not.toHaveProperty('revoked');
+    const empty: TaskState = { ...base(), revoked: [] };
+    expect(parseStateComment(renderStateComment(empty))).toStrictEqual(empty);
+    const render = (value: unknown): string => renderStateComment({ ...base(), revoked: value } as unknown as TaskState);
+    for (const bad of ['x', {}, 5, null]) {
+      expect(() => parseStateComment(render(bad)), JSON.stringify(bad)).toThrow(StateCommentError);
+      expect(() => parseStateComment(render(bad)), JSON.stringify(bad)).toThrow('invalid "revoked"');
+    }
+  });
+
+  it('refuses a revoked entry that is not an object with a kind of review or security and string head, at and reason', () => {
+    const entry = { kind: 'review', head: 'a'.repeat(40), at: '2026-01-02T00:00:00.000Z', reason: 'r' };
+    const bad: unknown[] = [
+      'x',
+      null,
+      [],
+      { ...entry, kind: 'backup' },
+      { ...entry, kind: 'dry_run' },
+      { ...entry, kind: undefined },
+      { ...entry, kind: 5 },
+      { ...entry, head: 5 },
+      { ...entry, head: undefined },
+      { ...entry, at: null },
+      { ...entry, at: undefined },
+      { ...entry, reason: 1 },
+      { ...entry, reason: undefined },
+    ];
+    for (const item of bad) {
+      const body = renderStateComment({ ...base(), revoked: [entry, item] } as unknown as TaskState);
+      expect(() => parseStateComment(body), JSON.stringify(item)).toThrow(StateCommentError);
+      expect(() => parseStateComment(body), JSON.stringify(item)).toThrow('"revoked"');
+    }
+  });
+
   it('round-trips text that contains code fences, markers and markdown', () => {
     const state = { ...base(), summary: 'Use ```json\n{}\n``` and <!-- sdlc:state --> in docs' };
     expect(parseStateComment(renderStateComment(state))).toStrictEqual(state);

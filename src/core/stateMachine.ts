@@ -1,4 +1,5 @@
 import { STATUS_LABELS } from './projection.js';
+import { shortSha } from './text.js';
 import type { Approval, BlockedPeriod, EndsOn, Gap, Phase, PrRecord, TaskEvent, TaskState, TaskTypeDef } from './types.js';
 import { UNSAFE_GAP_RULES } from './unsafeGaps.js';
 
@@ -429,12 +430,32 @@ function transition(state: TaskState, event: TaskEvent, type: TaskTypeDef, now: 
     }
 
     case 'evidence_added': {
+      // A commit that got a "changes" verdict never gets that kind of evidence again, whichever route records it.
+      if ((event.evidenceKind === 'review' || event.evidenceKind === 'security') && event.head !== undefined) {
+        const head = event.head.toLowerCase();
+        const verdict = state.revoked?.find(entry => entry.kind === event.evidenceKind && entry.head.toLowerCase() === head);
+        if (verdict !== undefined) {
+          throw new TransitionError(
+            `commit ${shortSha(event.head)} got a "changes" verdict (${verdict.reason}); push a fix and have the new head reviewed`,
+          );
+        }
+      }
       next.evidence.push({
         kind: event.evidenceKind,
         ref: event.ref,
         at: now,
         ...(event.head !== undefined && { head: event.head }),
       });
+      break;
+    }
+
+    case 'evidence_revoked': {
+      // Every record of that kind for that commit goes, so an old kit that does not read `revoked` still finds none.
+      const head = event.head.toLowerCase();
+      next.evidence = next.evidence.filter(
+        record => record.kind !== event.evidenceKind || record.head?.toLowerCase() !== head,
+      );
+      next.revoked = [...(next.revoked ?? []), { kind: event.evidenceKind, head: event.head, at: now, reason: event.reason }];
       break;
     }
 

@@ -195,6 +195,70 @@ describe('checkMergeGates', () => {
   });
 });
 
+describe('checkMergeGates: revoked evidence', () => {
+  const revoke = (state: TaskState, evidenceKind: 'review' | 'security', head: string): TaskState =>
+    applyEvent(state, { kind: 'evidence_revoked', evidenceKind, head, reason: 'a second review found a lost update' }, feature, ts(70));
+  const add = (state: TaskState, evidenceKind: 'review' | 'security', head: string): TaskState =>
+    applyEvent(state, { kind: 'evidence_added', evidenceKind, ref: 'https://example.test/evidence', head }, feature, ts(80));
+  /** The gate ran at both heads; no plan block, so no touch list gets in the way. */
+  const twoHeads = (state: TaskState): TaskState => ({ ...state, stages: {}, gates: [gateRecord(H), gateRecord(OTHER)] });
+
+  it('misses the review of a head whose pass was revoked', () => {
+    const state = revoke(green(), 'review', H);
+
+    expect(checkMergeGates(input(state)).missing).toEqual([
+      expect.stringContaining('no review evidence for dddddddddddd'),
+    ]);
+  });
+
+  it('is met again by a pass for a new head, and the revoked head stays unmet', () => {
+    const state = add(revoke(twoHeads(green()), 'review', H), 'review', OTHER);
+
+    expect(checkMergeGates(input(state, { head: OTHER }))).toEqual({ missing: [], owner: [] });
+    expect(checkMergeGates(input(state, { head: H })).missing).toEqual([
+      expect.stringContaining('no review evidence for dddddddddddd'),
+    ]);
+  });
+
+  it('refuses a new pass for the revoked head, so its gate stays unmet', () => {
+    const state = revoke(green(), 'review', H);
+
+    expect(() => add(state, 'review', H.toUpperCase())).toThrow(/got a "changes" verdict/);
+  });
+
+  describe('for a PR that touches a security path', () => {
+    const files = ['src/auth/login.ts'];
+    const secured = (): TaskState => ({ ...green(), stages: {}, evidence: [evidence('review', H), evidence('security', H)] });
+
+    it('misses the security evidence of a head whose pass was revoked, and keeps its review', () => {
+      const state = revoke(secured(), 'security', H);
+
+      expect(checkMergeGates(input(state, { files })).missing).toEqual([
+        expect.stringContaining('has no security evidence for dddddddddddd'),
+      ]);
+    });
+
+    it('is met again by a pass for a new head', () => {
+      const state = add(
+        add(revoke(twoHeads(secured()), 'security', H), 'security', OTHER),
+        'review',
+        OTHER,
+      );
+
+      expect(checkMergeGates(input(state, { files, head: OTHER }))).toEqual({ missing: [], owner: [] });
+      expect(checkMergeGates(input(state, { files, head: H })).missing).toEqual([
+        expect.stringContaining('has no security evidence for dddddddddddd'),
+      ]);
+    });
+
+    it('refuses a new security pass for the revoked head', () => {
+      const state = revoke(secured(), 'security', H);
+
+      expect(() => add(state, 'security', H)).toThrow(/got a "changes" verdict/);
+    });
+  });
+});
+
 describe('insideTouch', () => {
   it('matches a directory entry by prefix and only at a segment boundary', () => {
     expect(insideTouch('src/core/a.ts', ['src/core'])).toBe(true);

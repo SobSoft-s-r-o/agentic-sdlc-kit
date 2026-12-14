@@ -328,6 +328,191 @@ describe('evidence_added', () => {
   });
 });
 
+describe('evidence_revoked', () => {
+  const feature = typeDef('feature');
+  const HEAD_A = 'a'.repeat(40);
+  const HEAD_B = 'b'.repeat(40);
+  const REASON = 'second review found a lost update';
+
+  const added = (evidenceKind: 'review' | 'security', head: string, ref = `${evidenceKind}-${head.slice(0, 2)}`): TaskEvent => ({
+    kind: 'evidence_added',
+    evidenceKind,
+    ref,
+    head,
+  });
+  const revoked = (evidenceKind: 'review' | 'security', head: string, reason = REASON): TaskEvent => ({
+    kind: 'evidence_revoked',
+    evidenceKind,
+    head,
+    reason,
+  });
+
+  it('removes the review evidence of the revoked head and refuses it afterwards', () => {
+    let state = applyEvent(fresh('feature'), added('review', HEAD_A, 'r1'), feature, ts(1));
+    state = applyEvent(state, revoked('review', HEAD_A.toUpperCase()), feature, ts(2));
+
+    expect(state.evidence.filter(e => e.kind === 'review')).toEqual([]);
+    expect(state.revoked).toEqual([{ kind: 'review', head: HEAD_A.toUpperCase(), at: ts(2), reason: REASON }]);
+    expect(() => applyEvent(state, added('review', HEAD_A, 'r2'), feature, ts(3))).toThrow(/got a "changes" verdict/);
+    expect(applyEvent(state, added('review', HEAD_B, 'r3'), feature, ts(3)).evidence).toHaveLength(1);
+  });
+
+  it('names the commit and the reason when it refuses new evidence for a revoked head', () => {
+    const state = drive(feature, fresh('feature'), [revoked('security', HEAD_A, 'an open injection'), 1]);
+
+    expect(() => applyEvent(state, added('security', HEAD_A), feature, ts(2))).toThrow(
+      new TransitionError(
+        `commit ${HEAD_A.slice(0, 12)} got a "changes" verdict (an open injection); push a fix and have the new head reviewed`,
+      ),
+    );
+    expect(() => applyEvent(state, added('security', HEAD_A.toUpperCase()), feature, ts(2))).toThrow(TransitionError);
+  });
+
+  it('refuses new evidence for a head revoked with nothing recorded for it', () => {
+    const state = drive(feature, fresh('feature'), [revoked('review', HEAD_A), 1]);
+
+    expect(state.evidence).toEqual([]);
+    expect(state.revoked).toEqual([{ kind: 'review', head: HEAD_A, at: ts(1), reason: REASON }]);
+    expect(() => applyEvent(state, added('review', HEAD_A), feature, ts(2))).toThrow(/got a "changes" verdict/);
+  });
+
+  it('removes every record of that kind and head, and keeps the rest', () => {
+    const state = drive(
+      feature,
+      fresh('feature'),
+      [added('review', HEAD_A, 'r1'), 1],
+      [added('review', HEAD_B, 'r2'), 2],
+      [added('review', HEAD_A.toUpperCase(), 'r3'), 3],
+      [added('security', HEAD_A, 's1'), 4],
+      [{ kind: 'evidence_added', evidenceKind: 'backup', ref: 'b1' }, 5],
+      [revoked('review', HEAD_A), 6],
+    );
+
+    expect(state.evidence.map(e => e.ref)).toEqual(['r2', 's1', 'b1']);
+  });
+
+  it('keeps the security evidence of the same head when only review is revoked', () => {
+    const state = drive(
+      feature,
+      fresh('feature'),
+      [added('review', HEAD_A, 'r1'), 1],
+      [added('security', HEAD_A, 's1'), 2],
+      [revoked('review', HEAD_A), 3],
+    );
+
+    expect(state.evidence.map(e => e.ref)).toEqual(['s1']);
+    expect(applyEvent(state, added('security', HEAD_A, 's2'), feature, ts(4)).evidence.map(e => e.ref)).toEqual(['s1', 's2']);
+  });
+
+  it('keeps the review evidence of the same head when only security is revoked', () => {
+    const state = drive(
+      feature,
+      fresh('feature'),
+      [added('review', HEAD_A, 'r1'), 1],
+      [added('security', HEAD_A, 's1'), 2],
+      [revoked('security', HEAD_A), 3],
+    );
+
+    expect(state.evidence.map(e => e.ref)).toEqual(['r1']);
+    expect(() => applyEvent(state, added('security', HEAD_A, 's2'), feature, ts(4))).toThrow(/got a "changes" verdict/);
+    expect(applyEvent(state, added('review', HEAD_A, 'r2'), feature, ts(4)).evidence.map(e => e.ref)).toEqual(['r1', 'r2']);
+  });
+
+  it('keeps the evidence of another head', () => {
+    const state = drive(
+      feature,
+      fresh('feature'),
+      [added('review', HEAD_A, 'r1'), 1],
+      [added('review', HEAD_B, 'r2'), 2],
+      [revoked('review', HEAD_B), 3],
+    );
+
+    expect(state.evidence.map(e => e.ref)).toEqual(['r1']);
+  });
+
+  it('appends one entry per revocation, oldest first', () => {
+    const state = drive(
+      feature,
+      fresh('feature'),
+      [revoked('review', HEAD_A, 'first'), 1],
+      [revoked('security', HEAD_B, 'second'), 2],
+    );
+
+    expect(state.revoked).toEqual([
+      { kind: 'review', head: HEAD_A, at: ts(1), reason: 'first' },
+      { kind: 'security', head: HEAD_B, at: ts(2), reason: 'second' },
+    ]);
+  });
+
+  it('stamps updatedAt and leaves the input state untouched', () => {
+    const before = deepFreeze(drive(feature, fresh('feature'), [added('review', HEAD_A), 1]));
+
+    const next = applyEvent(before, revoked('review', HEAD_A), feature, ts(5));
+
+    expect(next.updatedAt).toBe(ts(5));
+    expect(before.evidence).toHaveLength(1);
+    expect(before.revoked).toBeUndefined();
+  });
+
+  it('leaves a state without revoked as it was: new evidence for any head is recorded', () => {
+    const state = fresh('feature');
+    expect(state.revoked).toBeUndefined();
+
+    const next = applyEvent(state, added('review', HEAD_A), feature, ts(1));
+
+    expect(next.evidence).toHaveLength(1);
+    expect(next).not.toHaveProperty('revoked');
+  });
+
+  it('is refused on a done task, completed or cancelled', () => {
+    const cancelled = applyEvent(
+      fresh('feature'),
+      { kind: 'cancelled', reason: 'dropped', approval: approval(ts(1)) },
+      feature,
+      ts(2),
+    );
+    const completed = drive(
+      typeDef('tooling'),
+      fresh('tooling'),
+      [{ kind: 'review_handoff', pr: 3, scope: 'final', targets: [] }, 1],
+      [{ kind: 'pr_merged', pr: 3, scope: 'final', mergeSha: 's' }, 2],
+    );
+    expect(completed.status).toBe('done');
+    expect(cancelled.status).toBe('done');
+
+    expect(() => applyEvent(cancelled, revoked('review', HEAD_A), feature, ts(10))).toThrow(
+      'cannot apply "evidence_revoked" to a done task',
+    );
+    expect(() => applyEvent(completed, revoked('review', HEAD_A), typeDef('tooling'), ts(10))).toThrow(
+      'cannot apply "evidence_revoked" to a done task',
+    );
+  });
+
+  it.each(['in_review', 'awaiting_deployment', 'paused'] as const)('is allowed on a task that is %s', status => {
+    const handoff = (): TaskState =>
+      drive(feature, fresh('feature'), [added('review', HEAD_A, 'r1'), 1], [
+        { kind: 'review_handoff', pr: 11, scope: 'final', targets: ['web'] },
+        2,
+      ]);
+    const state: TaskState =
+      status === 'in_review'
+        ? handoff()
+        : status === 'awaiting_deployment'
+          ? applyEvent(handoff(), { kind: 'pr_merged', pr: 11, scope: 'final', mergeSha: 's1' }, feature, ts(3))
+          : drive(feature, fresh('feature'), [added('review', HEAD_A, 'r1'), 1], [
+              { kind: 'stage_published', phase: 'planning', needsApproval: true },
+              2,
+            ]);
+    expect(state.status).toBe(status);
+
+    const next = applyEvent(state, revoked('review', HEAD_A), feature, ts(10));
+
+    expect(next.status).toBe(status);
+    expect(next.evidence).toEqual([]);
+    expect(next.revoked).toHaveLength(1);
+  });
+});
+
 describe('auto_merge_enabled', () => {
   const feature = typeDef('feature');
   const head = 'a'.repeat(40);
