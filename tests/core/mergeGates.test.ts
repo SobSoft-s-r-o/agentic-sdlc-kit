@@ -195,6 +195,64 @@ describe('checkMergeGates', () => {
   });
 });
 
+describe('checkMergeGates: risk and security paths without regard to case', () => {
+  /** Every gate met at `H`, no plan record, so the touch list does not come into it. */
+  const settled = (): TaskState => ({ ...green(), stages: {} });
+  const securityMessage = (file: string): string =>
+    `PR #12 touches security paths (${file}) and has no security evidence for ${H.slice(0, 12)}: "sdlc evidence add 7 --kind security --pr 12 --ref <link>"`;
+
+  it('leaves a PR that changes only Package.json to the owner when package.json is a risk path', () => {
+    const result = checkMergeGates(input(settled(), { files: ['Package.json'], riskPaths: ['package.json'] }));
+
+    expect(result).toEqual({ missing: [], owner: ['PR #12 touches risk paths: Package.json'] });
+  });
+
+  it('leaves a PR that changes a Windows or macOS spelling of a risk path to the owner', () => {
+    for (const file of ['PACKAGE.JSON', 'Scripts/x.sh', 'package.j\u017fon']) {
+      const result = checkMergeGates(input(settled(), { files: [file], riskPaths: ['package.json', 'scripts/**'] }));
+      // The long s is also the owner's merge as a path of its own (`isOwnerMergePath`), so the risk line is one of two.
+      expect(result.owner, file).toContain(`PR #12 touches risk paths: ${file}`);
+    }
+  });
+
+  it('needs security evidence for src/Hooks/x.ts exactly as for src/hooks/x.ts', () => {
+    const securityPaths = ['src/hooks/**'];
+
+    const plain = checkMergeGates(input(settled(), { files: ['src/hooks/x.ts'], securityPaths }));
+    const upper = checkMergeGates(input(settled(), { files: ['src/Hooks/x.ts'], securityPaths }));
+    const kelvin = checkMergeGates(input(settled(), { files: ['src/hoo\u212as/x.ts'], securityPaths }));
+
+    expect(plain.missing).toEqual([securityMessage('src/hooks/x.ts')]);
+    expect(upper.missing).toEqual([securityMessage('src/Hooks/x.ts')]);
+    expect(kelvin.missing).toEqual([securityMessage('src/hoo\u212as/x.ts')]);
+  });
+
+  it('is met by security evidence for the head, as for the plain spelling', () => {
+    const withSecurity: TaskState = { ...settled(), evidence: [evidence('review', H), evidence('security', H)] };
+
+    const result = checkMergeGates(input(withSecurity, { files: ['SRC/Hooks/x.ts'], securityPaths: ['src/hooks/**'] }));
+
+    expect(result).toEqual({ missing: [], owner: [] });
+  });
+
+  it('keeps the plan touch list literal: a case variant of a touch entry is outside it', () => {
+    const state: TaskState = {
+      ...green(),
+      stages: { ...green().stages, planning: { ...green().stages.planning!, ready: { ...READY, touch: ['package.json'] } } },
+    };
+
+    const result = checkMergeGates(input(state, { files: ['Package.json'], riskPaths: [], securityPaths: [] }));
+
+    expect(result.missing).toEqual([
+      `files outside the plan's touch list: Package.json; escalate with "sdlc task block 7 --question ..."`,
+    ]);
+    expect(checkMergeGates(input(state, { files: ['package.json'], riskPaths: [], securityPaths: [] }))).toEqual({
+      missing: [],
+      owner: [],
+    });
+  });
+});
+
 describe('checkMergeGates: revoked evidence', () => {
   const revoke = (state: TaskState, evidenceKind: 'review' | 'security', head: string): TaskState =>
     applyEvent(state, { kind: 'evidence_revoked', evidenceKind, head, reason: 'a second review found a lost update' }, feature, ts(70));
@@ -276,12 +334,88 @@ describe('insideTouch', () => {
     expect(insideTouch('src/search.tsx', ['src/search.ts'])).toBe(false);
     expect(insideTouch('src/search.ts', [])).toBe(false);
   });
+
+  it('stays literal: a case or Unicode variant of an entry is outside the list', () => {
+    expect(insideTouch('Package.json', ['package.json'])).toBe(false);
+    expect(insideTouch('package.j\u017fon', ['package.json'])).toBe(false);
+    expect(insideTouch('SRC/core/a.ts', ['src/core'])).toBe(false);
+    expect(insideTouch('src/Core/a.ts', ['src/**'])).toBe(true);
+    expect(insideTouch('Src/core/a.ts', ['src/**'])).toBe(false);
+  });
 });
 
 describe('matchingFiles', () => {
   it('keeps the files that match any glob, in order', () => {
     expect(matchingFiles(['a/x.ts', 'b/y.ts', 'a/z.ts'], ['a/**'])).toEqual(['a/x.ts', 'a/z.ts']);
     expect(matchingFiles(['a/x.ts'], [])).toEqual([]);
+  });
+
+  const GLOBS = ['package.json', 'scripts/**', 'src/hooks/**', 'tsconfig*.json'];
+
+  // A macOS or Windows checkout writes these onto the real files, so they are the same paths for the risk and the
+  // security paths. \u212a is the Kelvin sign, \u017f the long s.
+  it.each([
+    'Package.json',
+    'PACKAGE.JSON',
+    'SRC/hooks/policy.ts',
+    'src/Hooks/policy.ts',
+    'src/hoo\u212as/policy.ts',
+    'Scripts/x.sh',
+    'TSCONFIG.build.JSON',
+    'package.j\u017fon',
+  ])('matches %s without regard to case and Unicode form', file => {
+    expect(matchingFiles([file], GLOBS)).toEqual([file]);
+  });
+
+  it.each(['package.json', 'scripts/x.sh', 'src/hooks/policy.ts', 'tsconfig.json', 'src/hooks/a/b/c.ts'])(
+    'still matches %s as it did before',
+    file => {
+      expect(matchingFiles([file], GLOBS)).toEqual([file]);
+    },
+  );
+
+  it.each(['src/a.ts', 'docs/package.json.md', 'packages.json', 'src/hook/x.ts', 'Docs/hooks/x.ts', 'xpackage.json'])(
+    'does not match %s',
+    file => {
+      expect(matchingFiles([file], GLOBS)).toEqual([]);
+    },
+  );
+
+  it('matches a glob written with capitals the same way in either case', () => {
+    expect(matchingFiles(['Docs/a.md'], ['Docs/**'])).toEqual(['Docs/a.md']);
+    expect(matchingFiles(['docs/a.md'], ['Docs/**'])).toEqual(['docs/a.md']);
+    expect(matchingFiles(['DOCS/a.md'], ['Docs/**'])).toEqual(['DOCS/a.md']);
+  });
+
+  it('returns the files as given, in the order given, and a file that matches both ways once', () => {
+    const files = ['docs/x.md', 'Package.json', 'src/a.ts', 'package.json', 'SRC/Hooks/b.ts', 'src/hooks/c.ts'];
+
+    expect(matchingFiles(files, ['package.json', 'PACKAGE.JSON', 'src/hooks/**', 'SRC/**'])).toEqual([
+      'Package.json',
+      'src/a.ts',
+      'package.json',
+      'SRC/Hooks/b.ts',
+      'src/hooks/c.ts',
+    ]);
+    expect(matchingFiles(['package.json'], ['package.json', 'Package.json', 'package.*'])).toEqual(['package.json']);
+  });
+
+  it('takes the path that a rename or a link leaves in a different spelling: back slashes and ./', () => {
+    expect(matchingFiles(['.\\Package.json', './SRC/Hooks/x.ts'], ['package.json', 'src/hooks/**'])).toEqual([
+      '.\\Package.json',
+      './SRC/Hooks/x.ts',
+    ]);
+  });
+
+  it('does not throw for a glob that is fine as written but not once its look-alike letters are folded', () => {
+    // The full-width left brace folds to "{", which the glob matcher does not support.
+    expect(matchingFiles(['a/x'], ['a/\uff5bx'])).toEqual([]);
+    expect(matchingFiles(['a/\uff5bx'], ['a/\uff5bx'])).toEqual(['a/\uff5bx']);
+  });
+
+  it('still refuses a glob that the matcher does not support, as before', () => {
+    expect(() => matchingFiles(['a'], ['/a'])).toThrow('cannot start with "/"');
+    expect(() => matchingFiles(['a'], ['a/{b,c}'])).toThrow('is not supported');
   });
 });
 

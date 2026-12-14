@@ -151,7 +151,7 @@ const OWNER_MERGE_ROOTS: readonly string[] = ['.claude', '.agents', '.gemini', '
  * macOS checkout opens `.claude/\u017fkills/x` as `.claude/skills/x`, so a name that only looks different would
  * pass for another file. Full-width letters fold to the plain ones too.
  */
-const foldPath = (relPath: string): string => normalizePath(relPath).normalize('NFKC').toUpperCase().toLowerCase();
+export const foldPath = (relPath: string): string => normalizePath(relPath).normalize('NFKC').toUpperCase().toLowerCase();
 
 /**
  * Whether a file system that folds case and normalises names would open `relPath` under another name: the folded path

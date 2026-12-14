@@ -99,6 +99,8 @@ merge:
 
 - `merge.risk_paths` (default empty): globs. A PR that changes one of these files is your merge: `sdlc merge` names the files, writes nothing and leaves it to you. Put the files that decide what runs or what ships here: the dependency manifests, scripts that CI calls and anything else you want to read before it merges. `sdlc.config.yaml`, everything under `.sdlc/` (`.sdlc/agents/custom/` too), the harness settings, `.github/workflows/` and the role, instruction and skill files (`CLAUDE.md`, `AGENTS.md` and `GEMINI.md` in any directory, and the agent, skill and command directories of the harnesses, at any depth) are always your merge, listed here or not. An agent may still edit `.sdlc/agents/custom/` and those role, instruction and skill files: only their merge is yours.
 - `merge.security_paths` (default empty): globs. A PR that changes one of these files needs `security` evidence for its head commit, from a security review, before `sdlc merge` turns auto-merge on.
+
+A changed path matches `merge.risk_paths` and `merge.security_paths` without regard to case and Unicode form: `Package.json` counts as `package.json`, because a macOS or Windows checkout writes it onto that file. The plan's `touch` list is matched exactly.
 - Both lists take the globs of [`quality`](#quality), with the same rules, and a pattern that breaks one is a config error. A renamed file counts under its old and its new path.
 - `merge: {}` is the smallest block, with both lists empty. A bare `merge:` with nothing after it is a config error, and so is any other key.
 - Without `agent_when_green` the block is a config error: `the merge block is only allowed with merge_policy: agent_when_green`.
