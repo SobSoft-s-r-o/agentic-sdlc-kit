@@ -111,12 +111,38 @@ export function isProtectedPath(relPath: string): boolean {
 }
 
 /**
+ * Directories whose files steer the agents: custom roles and the rendered roles, instructions and skills of
+ * each harness. An agent may edit them (they are not protected), but a change to one is the owner's merge: they
+ * are what a later session is told to do. Lower case, relative to the checkout root.
+ */
+const OWNER_MERGE_DIRS: readonly string[] = [
+  '.sdlc/agents/custom/',
+  '.claude/agents/',
+  '.claude/skills/',
+  '.codex/agents/',
+  '.gemini/agents/',
+  '.gemini/commands/',
+  '.agents/skills/',
+];
+
+/** The instruction files the harnesses read, at any depth of a checkout. Lower case. */
+const INSTRUCTION_FILES: readonly string[] = ['claude.md', 'agents.md', 'gemini.md'];
+
+/**
  * Whether a change to `relPath` is always the owner's merge, whatever the config says: a protected file
- * (`isProtectedPath`: `sdlc.config.yaml`, `.sdlc/` except `.sdlc/agents/custom/`, the harness settings) or a
- * GitHub Actions workflow under `.github/workflows/`, which runs with the repository's tokens. Without regard to case.
+ * (`isProtectedPath`: `sdlc.config.yaml`, `.sdlc/` except `.sdlc/agents/custom/`, the harness settings), a
+ * GitHub Actions workflow under `.github/workflows/`, which runs with the repository's tokens, or a file that
+ * tells the agents what to do: `.sdlc/agents/custom/`, a `CLAUDE.md`, `AGENTS.md` or `GEMINI.md` anywhere, and the
+ * role, skill and command directories of the harnesses (`OWNER_MERGE_DIRS`). Without regard to case.
  */
 export function isOwnerMergePath(relPath: string): boolean {
-  return isProtectedPath(relPath) || normalizePath(relPath).toLowerCase().startsWith('.github/workflows/');
+  if (isProtectedPath(relPath)) return true;
+  const path = normalizePath(relPath).toLowerCase();
+  return (
+    path.startsWith('.github/workflows/') ||
+    OWNER_MERGE_DIRS.some(dir => path.startsWith(dir)) ||
+    INSTRUCTION_FILES.some(file => path === file || path.endsWith(`/${file}`))
+  );
 }
 
 const protectedText = (path: string): string =>

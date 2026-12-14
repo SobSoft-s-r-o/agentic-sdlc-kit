@@ -315,11 +315,38 @@ describe('checkMergeGates: files always the owner\'s merge', () => {
     ]);
   });
 
-  it('leaves .sdlc/agents/custom/ and .github/ outside the workflows to the other gates', () => {
-    const files = ['.sdlc/agents/custom/x.md', '.github/CODEOWNERS'];
+  it('leaves .github/ outside the workflows to the other gates', () => {
+    const files = ['.github/CODEOWNERS', 'docs/CLAUDE.md.bak'];
     const state = { ...green(), stages: { planning: { ...green().stages.planning!, ready: { ...READY, touch: files } } } };
 
     expect(checkMergeGates(input(state, { files, riskPaths: [] })).owner).toEqual([]);
+  });
+
+  it('names a custom role file and a rendered role, instruction or skill file, whatever the risk paths say', () => {
+    for (const file of [
+      '.sdlc/agents/custom/final-reviewer.md',
+      '.claude/agents/sdlc-reviewer.md',
+      '.claude/skills/sdlc-delivery/SKILL.md',
+      '.codex/agents/sdlc-reviewer.toml',
+      '.gemini/commands/x.toml',
+      '.agents/skills/sdlc-delivery/SKILL.md',
+      'CLAUDE.md',
+      'docs/AGENTS.md',
+      './Gemini.md',
+    ]) {
+      const files = [file, 'src/a.ts'];
+      const state = { ...green(), stages: { planning: { ...green().stages.planning!, ready: { ...READY, touch: files } } } };
+      const result = checkMergeGates(input(state, { files, riskPaths: [] }));
+
+      expect(result, file).toEqual({ missing: [], owner: [`PR #12 changes files only the owner merges: ${file}`] });
+    }
+  });
+
+  it('gives a PR without such a file the same result as before', () => {
+    const files = ['src/a.ts', 'docs/x.md', '.claude/other/file.md', 'README.md'];
+    const state = { ...green(), stages: { planning: { ...green().stages.planning!, ready: { ...READY, touch: files } } } };
+
+    expect(checkMergeGates(input(state, { files, riskPaths: [] }))).toEqual({ missing: [], owner: [] });
   });
 });
 

@@ -6,6 +6,8 @@ import type { Phase, TaskState, TaskTypeDef } from '../../src/core/types.js';
 import {
   decide,
   editViolations,
+  isOwnerMergePath,
+  isProtectedPath,
   isUserHarnessFile,
   needsTask,
   subagentViolation,
@@ -302,6 +304,69 @@ describe('editViolations: harness settings', () => {
     expect(violations.map(v => v.rule)).toEqual(['protected-path']);
     expect(violations[0]?.text).toContain('/home/u/.claude/settings.json');
     expect(editViolations([userFile], 'observe')).toEqual({ violations: [], warnings: [] });
+  });
+});
+
+describe('isOwnerMergePath', () => {
+  const ROLE_FILES = [
+    '.sdlc/agents/custom/final-reviewer.md',
+    '.sdlc/agents/custom/x.toml',
+    'CLAUDE.md',
+    'AGENTS.md',
+    'GEMINI.md',
+    'docs/CLAUDE.md',
+    'apps/web/AGENTS.md',
+    'a/b/c/GEMINI.md',
+    '.claude/agents/sdlc-reviewer.md',
+    '.claude/skills/sdlc-delivery/SKILL.md',
+    '.codex/agents/sdlc-reviewer.toml',
+    '.gemini/agents/sdlc-reviewer.md',
+    '.gemini/commands/x.toml',
+    '.agents/skills/sdlc-delivery/SKILL.md',
+  ];
+
+  it.each(ROLE_FILES)('is true for %s, in lower and mixed case and with ./ or // or \\ in the way', relPath => {
+    const mixed = relPath.replace(/[a-z]/g, (c, i) => (i % 2 === 0 ? c.toUpperCase() : c));
+    for (const variant of [relPath, relPath.toLowerCase(), mixed, `./${relPath}`, `./${mixed}`, relPath.replace('/', '//'), relPath.replace(/\//g, '\\')]) {
+      expect(isOwnerMergePath(variant), variant).toBe(true);
+    }
+  });
+
+  it('is still true for what it was before', () => {
+    for (const relPath of ['sdlc.config.yaml', '.sdlc/manifest.json', '.claude/settings.json', '.mcp.json', '.github/workflows/ci.yml', '.git/config']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(true);
+    }
+  });
+
+  it('is false for ordinary files and look-alikes', () => {
+    for (const relPath of [
+      'src/a.ts',
+      'docs/x.md',
+      'README.md',
+      '.claude/other/file.md',
+      '.claude/agents-notes.md',
+      '.claude/commands/x.md',
+      '.claudeX/agents/x.md',
+      '.codex/other/x.toml',
+      '.gemini/other/x.toml',
+      '.agents/other/x.md',
+      '.sdlc-notes/x.md',
+      'src/CLAUDE.ts',
+      'src/NOTCLAUDE.md',
+      'src/my-agents.md',
+      'docs/GEMINI.md.bak',
+      '.github/CODEOWNERS',
+      'docs/.sdlc/agents/custom/x.md',
+    ]) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(false);
+    }
+  });
+
+  it('does not change what an agent may edit: the role files are not protected paths', () => {
+    for (const relPath of ['.sdlc/agents/custom/final-reviewer.md', '.claude/agents/sdlc-reviewer.md', '.claude/skills/x/SKILL.md', 'CLAUDE.md', 'AGENTS.md', 'GEMINI.md']) {
+      expect(isProtectedPath(relPath), relPath).toBe(false);
+      expect(editViolations([noTaskCheck(relPath)], 'enforce').violations.map(v => v.rule), relPath).not.toContain('protected-path');
+    }
   });
 });
 
