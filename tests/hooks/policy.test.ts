@@ -402,8 +402,8 @@ describe('isOwnerMergePath', () => {
     }
   });
 
-  it('is false for non-ASCII names that do not fold to a listed one', () => {
-    for (const relPath of ['docs/p\u0159\u00edru\u010dka.md', 'docs/\u0161kola/x.md', 'src/\uff41.ts', 'docs/\u00dfx.md']) {
+  it('is false for names that are not on the list once folded', () => {
+    for (const relPath of ['src/a.ts', 'docs/claude.md.txt', 'docs/p\u0159\u00edru\u010dka.md', 'docs/\u0161kola/x.md', 'src/\uff41.ts', 'docs/\u00dfx.md']) {
       expect(isOwnerMergePath(relPath), relPath).toBe(false);
     }
   });
