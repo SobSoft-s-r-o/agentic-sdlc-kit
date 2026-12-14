@@ -16,22 +16,30 @@ The owner extended #59 on 2026-12-14 into a program, then rejected the plan of r
 - Details of the private reference project never enter this public repository, its issues or its pull requests.
 - The owner's briefs, word for word, are kept outside the repository (the owner has the path).
 
+## Owner's remarks for the implementation (2026-12-14, after approving revision 3; no plan revision)
+1. Experiment: a category match alone never counts as catching a known problem; the concrete defect must match (in the design of #67: same file and lines, confirmed by a blind judge).
+2. Test concurrent writes to the local ledger from several worktrees and subagents, an interrupted write and a repeated recording of the same event (in the plan of #59).
+3. A changed role keeps the original permissions, security rules and mandatory checks in its text (in the design of #67: a variant may only add lines).
+4. After #62 and #59 recompute the real consumption; inside the approved budget, continue under the existing approval rules without a separate question.
+5. As little further analysis and documentation as possible; build and verify the practical benefit.
+
 ## Documents
 - `docs/superpowers/specs/2026-12-14-learning-loop-design.md`: design, revision 1 (approved 2026-12-14).
 - `docs/superpowers/specs/2026-12-14-learning-loop-program.md`: program plan, design revision 3 (this is what waits for approval). Revision 2 is in the file's history at commit `c16c84c`; it was not approved and is the detail behind the roadmap.
-- `docs/superpowers/plans/2026-12-14-learning-loop-phase-1.md`: plan of phase 1, revision 1 (approved; replaced by a smaller plan of #59 once revision 3 is approved).
+- `docs/superpowers/plans/2026-12-14-learning-loop-phase-1.md`: plan of phase 1, revision 1; only its Task 1 was built.
+- `docs/superpowers/plans/2026-12-14-learning-loop-records.md`: the plan of #59 under revision 3 (two tasks, with the Ready block).
 
 ## Tasks
 | Task | Issue | State |
 |---|---|---|
 | Group "Learning Loop" | #61 | open |
-| Records and metrics | #59 | Implementation; Task 1 done and re-reviewed; waits for the approval of revision 3 |
-| Guard fixes G0 to G3 | #62 | Backlog; becomes a bug fix and leaves the group after approval |
-| Reflection, lesson library, serving | #63 | Backlog |
-| Wiring: templates, skills, configuration, docs | #64 | Backlog; last, after the pilot |
-| Gate audit, scan, one experiment | #67 | Backlog |
+| Records and metrics | #59 | Implementation; Task 1 done and re-reviewed; new plan published, waits for approval |
+| Guard fixes G0 to G3 | #62 | bug fix, outside the group; diagnosis published, waits for approval |
+| Reflection, lesson library, serving | #63 | design published, waits for approval |
+| Wiring: templates, skills, configuration, docs | #64 | design published, waits for approval; built last, after the pilot |
+| Gate audit, scan, one experiment | #67 | design published, waits for approval |
 | Pilot before the wiring | #68 | Backlog |
-| Roadmap: workflow experiments, continuous improvement | #65, #66 | Backlog; leave the group after approval |
+| Roadmap: workflow experiments, continuous improvement | #65, #66 | Backlog, outside the group |
 
 ## Decisions so far
 - 2026-12-14: #59's plan (revision 1) approved by the owner; implementation started.
@@ -46,10 +54,11 @@ The owner extended #59 on 2026-12-14 into a program, then rejected the plan of r
 - Phase 1, Task 1 (ledger record shapes): commits `687587e`, `2233f6d`, `7be89a5`; task review, one fix round, independent re-review on Opus: approved. Full suite 7181 tests passed, typecheck and build clean (developer's run after the last commit).
 
 ## Next
-1. Revision 3 of the program plan is published on #59 (`brainstorming`) and waits for the owner's approval. Nothing else starts before it.
-2. After approval: `sdlc task set-type 62 bugfix`, `sdlc group remove 61 62`, `sdlc group remove 61 65`, `sdlc group remove 61 66`; then one approval round: diagnosis of #62, designs of #63, #67 and #64, plan of #59 with a Ready block.
-3. Then the plans of #62, #63, #67 and #64 in one round; implementation in the order #62 and #59, #63, #67, pilot #68, #64.
-4. Until the release, this repository merges with kit 0.6.0: run `sdlc merge` only after the last final review of the head commit; on a later `changes`, `gh pr merge --disable-auto <n>` and review the new head.
+1. The owner approved revision 3 in the session ("Schvaľujem #59", then "Pokračuj podľa schváleného plánu"). The kit cannot take a prompt for an earlier phase of a task that is already in implementation; the record of that approval on #59 is open.
+2. Waiting for the owner, round 1: diagnosis of #62, designs of #63, #67 and #64, plan of #59 (all published on 2026-12-14).
+3. Then the plans of #62, #63 and #67 in one round (#64's plan after the pilot); implementation in the order #62 and #59, #63, #67, pilot #68, #64.
+4. After #62 and #59: recompute the real consumption and report it.
+5. Until the release, this repository merges with kit 0.6.0: run `sdlc merge` only after the last final review of the head commit; on a later `changes`, `gh pr merge --disable-auto <n>` and review the new head.
 
 ## Cost log (reported by the harness; "not recorded" where it printed nothing)
 | Date | Dispatch | Agent, model | Tokens | Seconds |
