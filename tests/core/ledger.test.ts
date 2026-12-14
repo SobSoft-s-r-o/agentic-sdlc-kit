@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildOrigin,
+  buildResolution,
   buildReview,
+  buildRuling,
+  dropRepeats,
+  eventKey,
   finalReviewProblem,
   FINDING_CATEGORIES,
   LEDGER_VERSION,
   LedgerError,
   LIMITS,
+  ledgerEvents,
   linkProblems,
   mergeRecords,
   oneLine,
@@ -13,6 +19,7 @@ import {
   readRecord,
   recordId,
   repeatedCategories,
+  type FindingRecord,
   type LedgerRecord,
   type NewFinding,
   type Severity,
@@ -825,6 +832,424 @@ describe('forbidden values and data links (O4)', () => {
       const org: LedgerRecord = { v: 1, id: 'org-1', type: 'origin', issue: 7, at: base.at, source: 'live', causedBy: 'none' };
       expect(linkProblems([resolution('res-1', built.findings[0]!.id), ...built.findings, built.review, ruling, org])).toEqual([]);
       expect(linkProblems([])).toEqual([]);
+    });
+  });
+});
+
+describe('repeats, sources and the builders (#59)', () => {
+  const f1: NewFinding = { severity: 'important', title: 'Lost update when two writers flush', paths: ['src/a.ts'], category: 'concurrency' };
+  const f2: NewFinding = { severity: 'important', title: 'Empty input is not refused', paths: ['src/a.ts'], category: 'boundary' };
+  const at = (time: string) => `2026-12-14T${time}.000Z`;
+  const head = 'a'.repeat(40);
+  const reviewInput: ReviewInput = { issue: 7, at: at('10:00:00'), head, kind: 'task', verdict: 'changes', step: 's1', findings: [f1] };
+  const a = buildReview(reviewInput);
+  const b = buildReview({ ...reviewInput, at: at('10:05:00') });
+  const c = buildReview({ ...reviewInput, at: at('10:05:00'), findings: [f2] });
+  const keyOf = (built: { review: LedgerRecord; findings: FindingRecord[] }) => eventKey(built.review, built.findings);
+
+  describe('eventKey', () => {
+    it('gives the same key to one review recorded at two times, and another key when a finding differs', () => {
+      expect(a.review.id).not.toBe(b.review.id);
+      expect(eventKey(a.review, a.findings)).toBe(eventKey(b.review, b.findings));
+      expect(eventKey(a.review, a.findings)).not.toBe(eventKey(c.review, c.findings));
+    });
+
+    it('is a digest: one line of hex digits', () => {
+      expect(keyOf(a)).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    it('does not cover the ids of the findings', () => {
+      expect(a.findings[0]!.id).not.toBe(b.findings[0]!.id);
+      expect(eventKey(a.review, a.findings)).toBe(eventKey(a.review, [{ ...a.findings[0]!, id: 'fnd-other' }]));
+    });
+
+    it('does not depend on the order of the findings', () => {
+      const one = buildReview({ ...reviewInput, findings: [f1, f2] });
+      const other = buildReview({ ...reviewInput, findings: [f2, f1] });
+      expect(one.findings.map(found => found.title)).not.toEqual(other.findings.map(found => found.title));
+      expect(keyOf(one)).toBe(keyOf(other));
+      expect(eventKey(one.review, [...one.findings].reverse())).toBe(keyOf(one));
+    });
+
+    it('does not depend on the order of findings that share a title', () => {
+      const x: NewFinding = { ...f1, severity: 'critical' };
+      const y: NewFinding = { ...f1, severity: 'minor' };
+      expect(keyOf(buildReview({ ...reviewInput, findings: [x, y] }))).toBe(keyOf(buildReview({ ...reviewInput, findings: [y, x] })));
+    });
+
+    it('covers a finding that is there twice', () => {
+      expect(keyOf(buildReview({ ...reviewInput, findings: [f1, f1] }))).not.toBe(keyOf(a));
+    });
+
+    it.each<[string, Partial<NewFinding>]>([
+      ['severity', { severity: 'critical' }],
+      ['title', { title: 'Another title' }],
+      ['paths', { paths: ['src/b.ts'] }],
+      ['more paths', { paths: ['src/a.ts', 'src/b.ts'] }],
+      ['category', { category: 'seam' }],
+      ['no category', { category: undefined }],
+    ])('covers the %s of a finding', (_what, change) => {
+      expect(keyOf(buildReview({ ...reviewInput, findings: [{ ...f1, ...change }] }))).not.toBe(keyOf(a));
+    });
+
+    it.each<[string, Partial<ReviewInput>]>([
+      ['issue', { issue: 8 }],
+      ['head', { head: 'b'.repeat(40) }],
+      ['no head', { head: undefined }],
+      ['step', { step: 's2' }],
+      ['kind', { kind: 'final', step: undefined }],
+      ['verdict', { verdict: 'pass', findings: [{ ...f1, severity: 'minor' }] }],
+      ['pr', { pr: 3 }],
+      ['reviewer', { reviewer: 'sdlc-reviewer' }],
+      ['model', { model: 'standard' }],
+      ['tokens', { tokens: 100 }],
+      ['source', { source: 'backfill' }],
+    ])('covers the %s of a review', (_what, change) => {
+      expect(keyOf(buildReview({ ...reviewInput, ...change }))).not.toBe(keyOf(a));
+    });
+
+    it('does not cover the time or the id of any record', () => {
+      const ruling = buildRuling({ issue: 7, at: at('10:00:00'), text: 'Keep the queue.', costIfWrong: 'low', decidedBy: 'agent' });
+      expect(eventKey({ ...ruling, id: 'rul-other', at: at('23:59:59') })).toBe(eventKey(ruling));
+      expect(eventKey({ ...a.review, id: 'rev-other', at: at('23:59:59') }, a.findings)).toBe(keyOf(a));
+    });
+
+    it('does not depend on the order of the keys of a record', () => {
+      const reordered = Object.fromEntries(Object.entries(a.review).reverse()) as LedgerRecord;
+      expect(Object.keys(reordered)).not.toEqual(Object.keys(a.review));
+      expect(eventKey(reordered, a.findings)).toBe(keyOf(a));
+    });
+
+    it('ignores the findings it is given for a record that is no review', () => {
+      const origin = buildOrigin({ issue: 7, at: at('10:00:00'), causedBy: 5 });
+      expect(eventKey(origin, a.findings)).toBe(eventKey(origin));
+    });
+
+    it('differs between a review without findings and a record of another type', () => {
+      const bare = buildReview({ ...reviewInput, findings: undefined, verdict: 'pass' });
+      expect(eventKey(bare.review)).toBe(eventKey(bare.review, []));
+      expect(eventKey(bare.review)).not.toBe(eventKey(buildOrigin({ issue: 7, at: at('10:00:00'), causedBy: 5 })));
+    });
+  });
+
+  describe('dropRepeats', () => {
+    it('drops the later copy of a review with its findings and keeps a resolution', () => {
+      const resolution = buildResolution({ issue: 7, at: at('11:00:00'), finding: b.findings[0]!.id, status: 'fixed' });
+      const { records, repeats } = dropRepeats([a.review, ...a.findings, b.review, ...b.findings, resolution]);
+      expect(repeats).toBe(1);
+      expect(records.filter(r => r.type === 'review')).toHaveLength(1);
+      expect(records.filter(r => r.type === 'finding')).toHaveLength(a.findings.length);
+      expect(records.find(r => r.type === 'resolution')).toMatchObject({ finding: a.findings[0]!.id });
+    });
+
+    it('keeps the earliest copy, whatever the order of the input', () => {
+      const all = [b.review, ...b.findings, a.review, ...a.findings];
+      expect(dropRepeats(all).records).toEqual([a.review, ...a.findings]);
+      const reversed = dropRepeats([...all].reverse()).records;
+      expect(reversed).toHaveLength(2);
+      expect(reversed).toEqual(expect.arrayContaining([a.review, ...a.findings]));
+    });
+
+    it('keeps the copy with the smaller id when two have the same time', () => {
+      const twin = { ...a.review, id: 'rev-000000000000' };
+      expect(dropRepeats([a.review, twin])).toEqual({ records: [twin], repeats: 1 });
+      expect(dropRepeats([twin, a.review])).toEqual({ records: [twin], repeats: 1 });
+    });
+
+    it('keeps the input order of what it keeps', () => {
+      const ruling = buildRuling({ issue: 7, at: at('09:00:00'), text: 'Keep the queue.', costIfWrong: 'low', decidedBy: 'agent' });
+      const input = [ruling, a.review, ...a.findings, b.review, ...b.findings];
+      expect(dropRepeats(input).records).toEqual([ruling, a.review, ...a.findings]);
+    });
+
+    it('does not change its input', () => {
+      const resolution = buildResolution({ issue: 7, at: at('11:00:00'), finding: b.findings[0]!.id, status: 'fixed' });
+      const input = [a.review, ...a.findings, b.review, ...b.findings, resolution];
+      const before = structuredClone(input);
+      dropRepeats(input);
+      expect(input).toEqual(before);
+    });
+
+    it('collapses a ruling and an origin recorded twice, and counts each', () => {
+      const ruling = (time: string) => buildRuling({ issue: 7, at: at(time), text: 'Keep the queue.', costIfWrong: 'low', decidedBy: 'agent', step: '3' });
+      const origin = (time: string) => buildOrigin({ issue: 7, at: at(time), causedBy: 5, reason: 'The retry came in with #5.' });
+      const { records, repeats } = dropRepeats([ruling('10:00:00'), origin('10:00:00'), ruling('10:30:00'), origin('10:30:00')]);
+      expect(records).toEqual([ruling('10:00:00'), origin('10:00:00')]);
+      expect(repeats).toBe(2);
+    });
+
+    it('collapses a review without findings recorded twice', () => {
+      const bare = (time: string) => buildReview({ issue: 7, at: at(time), head, kind: 'final', verdict: 'pass' });
+      expect(dropRepeats([bare('10:00:00').review, bare('10:01:00').review])).toEqual({ records: [bare('10:00:00').review], repeats: 1 });
+    });
+
+    it('does not collapse reviews of different head commits, nor a live review and a backfilled one', () => {
+      const other = buildReview({ ...reviewInput, at: at('10:05:00'), head: 'b'.repeat(40) });
+      const backfilled = buildReview({ ...reviewInput, at: at('10:05:00'), source: 'backfill' });
+      const input = [a.review, ...a.findings, other.review, ...other.findings, backfilled.review, ...backfilled.findings];
+      expect(dropRepeats(input)).toEqual({ records: input, repeats: 0 });
+    });
+
+    it('does not collapse two origins or two rulings that differ', () => {
+      const origins = [buildOrigin({ issue: 7, at: at('10:00:00'), causedBy: 5 }), buildOrigin({ issue: 7, at: at('10:00:00'), causedBy: 6 }), buildOrigin({ issue: 7, at: at('10:00:00'), causedBy: 'none' }), buildOrigin({ issue: 8, at: at('10:00:00'), causedBy: 5 })];
+      expect(dropRepeats(origins)).toEqual({ records: origins, repeats: 0 });
+    });
+
+    it('re-points a resolution to the kept finding with the same content, also among findings that share a title', () => {
+      const twin: NewFinding = { ...f1 };
+      const first = buildReview({ ...reviewInput, findings: [f1, twin, f2] });
+      const second = buildReview({ ...reviewInput, at: at('10:05:00'), findings: [f1, twin, f2] });
+      const resolutions = second.findings.map((found, index) => buildResolution({ issue: 7, at: at(`11:0${index}:00`), finding: found.id, status: 'fixed' }));
+      const { records, repeats } = dropRepeats([first.review, ...first.findings, second.review, ...second.findings, ...resolutions]);
+      expect(repeats).toBe(1);
+      const pointed = records.filter((r): r is Extract<LedgerRecord, { type: 'resolution' }> => r.type === 'resolution').map(r => r.finding);
+      // Each of the three resolutions points at a different finding of the kept review ...
+      expect([...pointed].sort()).toEqual(first.findings.map(found => found.id).sort());
+      // ... and the one finding with its own content is found again by that content.
+      const [secondF2Index, firstF2] = [second.findings.findIndex(found => found.title === f2.title), first.findings.find(found => found.title === f2.title)!];
+      expect(pointed[secondF2Index]).toBe(firstF2.id);
+    });
+
+    it('collapses two resolutions that are the same once they point at the same finding', () => {
+      const one = buildResolution({ issue: 7, at: at('11:00:00'), finding: a.findings[0]!.id, status: 'fixed', by: 'sdlc-developer' });
+      const two = buildResolution({ issue: 7, at: at('12:00:00'), finding: b.findings[0]!.id, status: 'fixed', by: 'sdlc-developer' });
+      const { records, repeats } = dropRepeats([a.review, ...a.findings, b.review, ...b.findings, one, two]);
+      expect(repeats).toBe(2);
+      expect(records.filter(r => r.type === 'resolution')).toEqual([one]);
+    });
+
+    it('keeps resolutions with another status, another author or another finding', () => {
+      const resolutions = [
+        buildResolution({ issue: 7, at: at('11:00:00'), finding: a.findings[0]!.id, status: 'rejected' }),
+        buildResolution({ issue: 7, at: at('11:01:00'), finding: a.findings[0]!.id, status: 'fixed' }),
+        buildResolution({ issue: 7, at: at('11:02:00'), finding: a.findings[0]!.id, status: 'fixed', by: 'someone' }),
+      ];
+      expect(dropRepeats([a.review, ...a.findings, ...resolutions])).toEqual({ records: [a.review, ...a.findings, ...resolutions], repeats: 0 });
+    });
+
+    it('leaves a resolution of a finding that is not a copy as it is, also when its finding is not in the list', () => {
+      const resolution = buildResolution({ issue: 7, at: at('11:00:00'), finding: 'fnd-elsewhere', status: 'accepted' });
+      expect(dropRepeats([a.review, ...a.findings, b.review, ...b.findings, resolution]).records.at(-1)).toBe(resolution);
+    });
+
+    it('keeps a finding whose review is not in the list, once', () => {
+      const orphan = a.findings[0]!;
+      const sameLater = { ...orphan, id: 'fnd-later', at: at('10:09:00') };
+      expect(dropRepeats([orphan, sameLater])).toEqual({ records: [orphan], repeats: 1 });
+      expect(dropRepeats([orphan, b.findings[0]!])).toEqual({ records: [orphan, b.findings[0]!], repeats: 0 });
+    });
+
+    it('is empty for nothing', () => {
+      expect(dropRepeats([])).toEqual({ records: [], repeats: 0 });
+    });
+
+    it('works on what mergeRecords gives', () => {
+      const merged = mergeRecords([b.review, ...b.findings], [a.review, ...a.findings, a.review]);
+      expect(merged).toHaveLength(4);
+      const result = dropRepeats(merged);
+      expect(result.repeats).toBe(1);
+      expect(result.records).toEqual(merged.filter(record => record.id === a.review.id || record.id === a.findings[0]!.id));
+    });
+  });
+
+  describe('ledgerEvents', () => {
+    it('groups a review with its findings, and gives every other record its own event', () => {
+      const ruling = buildRuling({ issue: 7, at: at('09:00:00'), text: 'Keep the queue.', costIfWrong: 'low', decidedBy: 'agent' });
+      const events = ledgerEvents([a.findings[0]!, ruling, a.review, b.review]);
+      expect(events.map(event => event.records)).toEqual([[ruling], [a.review, a.findings[0]!], [b.review]]);
+      expect(events.map(event => event.key)).toEqual([eventKey(ruling), keyOf(a), eventKey(b.review)]);
+    });
+
+    it('gives a finding without its review an event of its own', () => {
+      expect(ledgerEvents([c.findings[0]!])).toEqual([{ key: eventKey(c.findings[0]!), records: [c.findings[0]!] }]);
+    });
+
+    it('gives the same key to the same event recorded at two times', () => {
+      expect(ledgerEvents([a.review, ...a.findings])[0]!.key).toBe(ledgerEvents([b.review, ...b.findings])[0]!.key);
+    });
+
+    it('is empty for nothing', () => {
+      expect(ledgerEvents([])).toEqual([]);
+    });
+  });
+
+  describe('the source of a record', () => {
+    it('is live unless it is given, on the review and on its findings', () => {
+      const built = buildReview({ ...reviewInput, findings: [f1, f2] });
+      expect([built.review, ...built.findings].map(record => record.source)).toEqual(['live', 'live', 'live']);
+      expect(buildReview({ ...reviewInput, findings: [f1, f2], source: 'live' })).toEqual(built);
+    });
+
+    it('is backfill on the review and on its findings when it is given', () => {
+      const built = buildReview({ ...reviewInput, findings: [f1, f2], source: 'backfill' });
+      expect([built.review, ...built.findings].map(record => record.source)).toEqual(['backfill', 'backfill', 'backfill']);
+      expect(built.findings.map(found => found.review)).toEqual([built.review.id, built.review.id]);
+    });
+
+    it('gives a backfilled review and a live one with the same content different ids and different keys', () => {
+      const live = buildReview(reviewInput);
+      const backfilled = buildReview({ ...reviewInput, source: 'backfill' });
+      expect(backfilled.review.id).not.toBe(live.review.id);
+      expect(backfilled.findings[0]!.id).not.toBe(live.findings[0]!.id);
+      expect(keyOf(backfilled)).not.toBe(keyOf(live));
+      expect(mergeRecords([live.review, ...live.findings], [backfilled.review, ...backfilled.findings])).toHaveLength(4);
+    });
+
+    it('is refused when it is neither live nor backfill', () => {
+      expect(() => buildReview({ ...reviewInput, source: 'guess' } as unknown as ReviewInput)).toThrow(LedgerError);
+      expect(() => buildReview({ ...reviewInput, source: 'guess' } as unknown as ReviewInput)).toThrow(/source/);
+    });
+  });
+
+  describe('the reason of an origin', () => {
+    const origin = { v: 1, id: 'org-0123456789ab', type: 'origin', issue: 7, at: at('10:00:00'), source: 'live', causedBy: 5 };
+
+    it('is read back as it is', () => {
+      const withReason = { ...origin, reason: 'The retry came in with #5.' };
+      expect(readRecord(withReason)).toEqual({ record: withReason });
+      expect(readRecord({ ...origin, reason: 'x'.repeat(LIMITS.reason) })).toHaveProperty('record.reason', 'x'.repeat(LIMITS.reason));
+    });
+
+    it('is not added to an origin that has none', () => {
+      expect(Object.keys((readRecord(origin) as { record: object }).record)).not.toContain('reason');
+    });
+
+    it.each([
+      ['one that is too long', 'x'.repeat(LIMITS.reason + 1)],
+      ['one with a line break', 'two\nlines'],
+      ['one with a control character', 'bell\u0007'],
+      ['one with an invisible character', 'zero​width'],
+      ['one that is no string', 5],
+    ])('refuses %s, like other text', (_what, reason) => {
+      expect(readRecord({ ...origin, reason })).toEqual({ problem: aboutField('reason') });
+    });
+  });
+
+  describe('buildResolution', () => {
+    const input = { issue: 7, at: at('11:00:00'), finding: 'fnd-0123456789ab', status: 'fixed' } as const;
+
+    it('builds a resolution that readRecord accepts as it is', () => {
+      const resolution = buildResolution({ ...input, by: 'sdlc-developer' });
+      expect(resolution).toEqual({ v: 1, id: expect.stringMatching(/^res-[0-9a-f]{12}$/), type: 'resolution', issue: 7, at: input.at, source: 'live', finding: input.finding, status: 'fixed', by: 'sdlc-developer' });
+      expect(readRecord(resolution)).toEqual({ record: resolution });
+    });
+
+    it('leaves out the author when it was not given or nothing is left of it', () => {
+      expect(Object.keys(buildResolution(input))).not.toContain('by');
+      expect(Object.keys(buildResolution({ ...input, by: ' \n ' }))).not.toContain('by');
+    });
+
+    it('puts the author on one line within its limit', () => {
+      expect(buildResolution({ ...input, by: 'two\nlines' }).by).toBe('two lines');
+      expect(buildResolution({ ...input, by: 'x'.repeat(LIMITS.by + 50) }).by).toHaveLength(LIMITS.by);
+    });
+
+    it('is deterministic, and has another id for another status, finding, time, author or source', () => {
+      const ids = [
+        buildResolution(input), buildResolution({ ...input, status: 'rejected' }), buildResolution({ ...input, finding: 'fnd-ba9876543210' }), buildResolution({ ...input, at: at('11:00:01') }),
+        buildResolution({ ...input, by: 'someone' }), buildResolution({ ...input, source: 'backfill' }), buildResolution({ ...input, issue: 8 }),
+      ].map(resolution => resolution.id);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(buildResolution(input)).toEqual(buildResolution({ ...input }));
+    });
+
+    it('takes the source', () => {
+      expect(buildResolution({ ...input, source: 'backfill' }).source).toBe('backfill');
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['a finding that is no id', { finding: 'not an id' }],
+      ['no finding', { finding: undefined }],
+      ['a status that is none', { status: 'ignored' }],
+      ['a time that is none', { at: 'yesterday' }],
+      ['no task', { issue: 0 }],
+      ['a source that is none', { source: 'guess' }],
+    ])('refuses %s with a LedgerError', (_what, change) => {
+      const attempt = () => buildResolution({ ...input, ...change } as unknown as Parameters<typeof buildResolution>[0]);
+      expect(attempt).toThrow(LedgerError);
+    });
+  });
+
+  describe('buildRuling', () => {
+    const input = { issue: 7, at: at('11:00:00'), text: 'Keep the queue as it is.', costIfWrong: 'medium', decidedBy: 'owner' } as const;
+
+    it('builds a ruling that readRecord accepts as it is', () => {
+      const ruling = buildRuling({ ...input, step: '4' });
+      expect(ruling).toEqual({ v: 1, id: expect.stringMatching(/^rul-[0-9a-f]{12}$/), type: 'ruling', issue: 7, at: input.at, source: 'live', text: input.text, costIfWrong: 'medium', decidedBy: 'owner', step: '4' });
+      expect(readRecord(ruling)).toEqual({ record: ruling });
+    });
+
+    it('leaves out the step when it was not given or nothing is left of it', () => {
+      expect(Object.keys(buildRuling(input))).not.toContain('step');
+      expect(Object.keys(buildRuling({ ...input, step: '  ' }))).not.toContain('step');
+    });
+
+    it('puts the text and the step on one line within their limits', () => {
+      expect(buildRuling({ ...input, text: 'two\nlines​ here' }).text).toBe('two lines here');
+      const long = buildRuling({ ...input, text: 'x'.repeat(LIMITS.text + 50), step: 'y'.repeat(LIMITS.step + 5) });
+      expect(Array.from(long.text)).toHaveLength(LIMITS.text);
+      expect(long.text.endsWith('…')).toBe(true);
+      expect(Array.from(long.step!)).toHaveLength(LIMITS.step);
+    });
+
+    it('is deterministic, and has another id for another text, cost, decider, step, time or source', () => {
+      const ids = [
+        buildRuling(input), buildRuling({ ...input, text: 'Another.' }), buildRuling({ ...input, costIfWrong: 'high' }), buildRuling({ ...input, decidedBy: 'agent' }),
+        buildRuling({ ...input, step: '1' }), buildRuling({ ...input, at: at('11:00:01') }), buildRuling({ ...input, source: 'backfill' }),
+      ].map(ruling => ruling.id);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(buildRuling(input)).toEqual(buildRuling({ ...input }));
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['an empty text', { text: '' }],
+      ['a text of white space', { text: ' \n\t ' }],
+      ['no text', { text: undefined }],
+      ['a cost that is none', { costIfWrong: 'huge' }],
+      ['a decider that is none', { decidedBy: 'committee' }],
+      ['a time that is none', { at: '2026-12-14' }],
+      ['a source that is none', { source: 'guess' }],
+    ])('refuses %s with a LedgerError', (_what, change) => {
+      expect(() => buildRuling({ ...input, ...change } as unknown as Parameters<typeof buildRuling>[0])).toThrow(LedgerError);
+    });
+  });
+
+  describe('buildOrigin', () => {
+    const input = { issue: 7, at: at('11:00:00'), causedBy: 5 } as const;
+
+    it.each([[5], ['unknown'], ['none']] as const)('builds an origin with causedBy %j that readRecord accepts as it is', causedBy => {
+      const origin = buildOrigin({ ...input, causedBy });
+      expect(origin).toEqual({ v: 1, id: expect.stringMatching(/^org-[0-9a-f]{12}$/), type: 'origin', issue: 7, at: input.at, source: 'live', causedBy });
+      expect(readRecord(origin)).toEqual({ record: origin });
+    });
+
+    it('writes the reason on one line within its limit, and leaves it out when there is none', () => {
+      expect(buildOrigin({ ...input, reason: 'It came\nwith #5.' }).reason).toBe('It came with #5.');
+      expect(Array.from(buildOrigin({ ...input, reason: 'x'.repeat(LIMITS.reason + 10) }).reason!)).toHaveLength(LIMITS.reason);
+      expect(Object.keys(buildOrigin(input))).not.toContain('reason');
+      expect(Object.keys(buildOrigin({ ...input, reason: '  ' }))).not.toContain('reason');
+      const withReason = buildOrigin({ ...input, reason: 'It came with #5.' });
+      expect(readRecord(withReason)).toEqual({ record: withReason });
+    });
+
+    it('is deterministic, and has another id for another cause, reason, time, task or source', () => {
+      const ids = [
+        buildOrigin(input), buildOrigin({ ...input, causedBy: 6 }), buildOrigin({ ...input, causedBy: 'none' }), buildOrigin({ ...input, reason: 'Because.' }),
+        buildOrigin({ ...input, at: at('11:00:01') }), buildOrigin({ ...input, issue: 8 }), buildOrigin({ ...input, source: 'backfill' }),
+      ].map(origin => origin.id);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(buildOrigin(input)).toEqual(buildOrigin({ ...input }));
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['a cause that is the task itself', { causedBy: 7 }],
+      ['a cause that is none', { causedBy: 'maybe' }],
+      ['a cause below 1', { causedBy: 0 }],
+      ['no cause', { causedBy: undefined }],
+      ['a time that is none', { at: 'yesterday' }],
+      ['a source that is none', { source: 'guess' }],
+    ])('refuses %s with a LedgerError', (_what, change) => {
+      expect(() => buildOrigin({ ...input, ...change } as unknown as Parameters<typeof buildOrigin>[0])).toThrow(LedgerError);
     });
   });
 });

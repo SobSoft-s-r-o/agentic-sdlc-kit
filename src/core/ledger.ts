@@ -9,7 +9,7 @@ export const SEVERITIES = ['critical', 'important', 'minor'] as const;
 export const FINDING_CATEGORIES = ['invariant-states', 'identity', 'concurrency', 'seam', 'spec-drift', 'data-shape', 'boundary', 'error-mapping', 'test-gap', 'security', 'ui-regression', 'other'] as const;
 export const RESOLUTION_STATUSES = ['fixed', 'rejected', 'accepted'] as const;
 export const COSTS = ['low', 'medium', 'high'] as const;
-/** The longest values, in characters (`paths` and `findings` count entries). `reason` is for the commands, no record has one. */
+/** The longest values, in characters (`paths` and `findings` count entries). `reason` is the reason of an origin. */
 export const LIMITS = { title: 160, text: 500, by: 200, reason: 300, step: 40, path: 300, paths: 20, findings: 50, id: 64 } as const;
 export type ReviewKind = (typeof REVIEW_KINDS)[number];
 export type Verdict = (typeof VERDICTS)[number];
@@ -22,7 +22,7 @@ export interface ReviewRecord extends RecordBase { type: 'review'; kind: ReviewK
 export interface FindingRecord extends RecordBase { type: 'finding'; review: string; severity: FindingSeverity; title: string; paths: string[]; category?: string; url?: string }
 export interface ResolutionRecord extends RecordBase { type: 'resolution'; finding: string; status: (typeof RESOLUTION_STATUSES)[number]; by?: string }
 export interface RulingRecord extends RecordBase { type: 'ruling'; text: string; costIfWrong: (typeof COSTS)[number]; decidedBy: 'agent' | 'owner'; step?: string }
-export interface OriginRecord extends RecordBase { type: 'origin'; causedBy: number | 'unknown' | 'none' }
+export interface OriginRecord extends RecordBase { type: 'origin'; causedBy: number | 'unknown' | 'none'; reason?: string }
 export type LedgerRecord = ReviewRecord | FindingRecord | ResolutionRecord | RulingRecord | OriginRecord;
 export interface NewFinding { severity: Severity; title: string; paths: string[]; category?: string }
 
@@ -299,7 +299,7 @@ function parseRecord(value: unknown): LedgerRecord {
       const caused = value.causedBy;
       const causedBy = caused === 'unknown' || caused === 'none' ? caused : readWhole('causedBy', caused, 1);
       if (causedBy === base.issue) fail('causedBy cannot be the task itself');
-      return compact<OriginRecord>({ ...base, type: known, causedBy });
+      return compact<OriginRecord>({ ...base, type: known, causedBy, reason: readOptionalText(value, 'reason', LIMITS.reason) });
     }
   }
 }
@@ -330,6 +330,15 @@ export function mergeRecords(...lists: readonly (readonly LedgerRecord[])[]): Le
   return [...byId.values()].sort(byTimeThenId);
 }
 
+/** Where a record comes from: recorded when it happened, or rebuilt later from what was left of it. */
+export type RecordSource = RecordBase['source'];
+
+/**
+ * What a record hashes into its id for its source: nothing for `live`, so that the ids of live records are what they were
+ * before there was a source, and the source for `backfill`, so that a rebuilt record never has the id of a live one of the same content.
+ */
+const backfillMark = (source: RecordSource): RecordSource[] => (source === 'live' ? [] : [source]);
+
 /** `text` on one line within `max` characters, or `undefined` when it was not given or nothing is left of it. */
 const line = (text: string | undefined, max: number): string | undefined => (text === undefined ? undefined : oneLine(text, max) || undefined);
 
@@ -344,9 +353,11 @@ function checkReadable(record: LedgerRecord, what: string): void {
  * Free text goes on one line within its limit. Throws a `LedgerError` that says why when the input breaks a rule:
  * a step needs `task` and `task` needs a step, at most 50 findings, a pass has no critical or important finding and
  * changes needs one (both only when a findings list is given), or a field is one the reader would refuse.
+ * `source` is `live` unless it is given; it is set on the review and on its findings.
  */
-export function buildReview(input: { issue: number; at: string; head?: string; kind: ReviewKind; verdict: Verdict; step?: string; reviewer?: string; model?: string; tokens?: number; pr?: number; findings?: readonly NewFinding[] }): { review: ReviewRecord; findings: FindingRecord[] } {
+export function buildReview(input: { issue: number; at: string; head?: string; kind: ReviewKind; verdict: Verdict; step?: string; reviewer?: string; model?: string; tokens?: number; pr?: number; findings?: readonly NewFinding[]; source?: RecordSource }): { review: ReviewRecord; findings: FindingRecord[] } {
   const { issue, at, head, kind, verdict, tokens, pr } = input;
+  const source = input.source ?? 'live';
   if (input.findings !== undefined && input.findings.length > LIMITS.findings) {
     throw new LedgerError(`a review has at most ${LIMITS.findings} findings`);
   }
@@ -370,7 +381,7 @@ export function buildReview(input: { issue: number; at: string; head?: string; k
   if (contradiction !== undefined) throw new LedgerError(contradiction);
 
   // The reviewer, the model and the tokens are in the id: two independent reviews of the same content at the same time stay two.
-  const id = recordId('review', [issue, at, kind, verdict, step, head, pr, reviewer, model, tokens, drafts]);
+  const id = recordId('review', [issue, at, kind, verdict, step, head, pr, reviewer, model, tokens, drafts, ...backfillMark(source)]);
   const review = compact<ReviewRecord>({
     v: LEDGER_VERSION,
     id,
@@ -378,7 +389,7 @@ export function buildReview(input: { issue: number; at: string; head?: string; k
     issue,
     at,
     head,
-    source: 'live',
+    source,
     kind,
     verdict,
     step,
@@ -396,7 +407,7 @@ export function buildReview(input: { issue: number; at: string; head?: string; k
       issue,
       at,
       head,
-      source: 'live',
+      source,
       review: id,
       severity: found.severity,
       title: found.title,
@@ -410,6 +421,68 @@ export function buildReview(input: { issue: number; at: string; head?: string; k
   return { review, findings };
 }
 
+/** A resolution of a finding. The author goes on one line within its limit; a finding that is no id, a status or a time the reader would refuse throws a `LedgerError`. */
+export function buildResolution(input: { issue: number; at: string; finding: string; status: ResolutionRecord['status']; by?: string; source?: RecordSource }): ResolutionRecord {
+  const { issue, at, finding, status } = input;
+  const source = input.source ?? 'live';
+  const by = line(input.by, LIMITS.by);
+  const resolution = compact<ResolutionRecord>({
+    v: LEDGER_VERSION,
+    id: recordId('resolution', [issue, at, finding, status, by, ...backfillMark(source)]),
+    type: 'resolution',
+    issue,
+    at,
+    source,
+    finding,
+    status,
+    by,
+  });
+  checkReadable(resolution, 'resolution');
+  return resolution;
+}
+
+/** A ruling: a decision taken for the task. The text and the step go on one line within their limits; an empty text or a value the reader would refuse throws a `LedgerError`. */
+export function buildRuling(input: { issue: number; at: string; text: string; costIfWrong: RulingRecord['costIfWrong']; decidedBy: RulingRecord['decidedBy']; step?: string; source?: RecordSource }): RulingRecord {
+  const { issue, at, costIfWrong, decidedBy } = input;
+  const source = input.source ?? 'live';
+  // The text is `oneLine`d as it is, so that one with nothing left is an empty text the reader refuses.
+  const text = typeof input.text === 'string' ? oneLine(input.text, LIMITS.text) : input.text;
+  const step = line(input.step, LIMITS.step);
+  const ruling = compact<RulingRecord>({
+    v: LEDGER_VERSION,
+    id: recordId('ruling', [issue, at, text, costIfWrong, decidedBy, step, ...backfillMark(source)]),
+    type: 'ruling',
+    issue,
+    at,
+    source,
+    text,
+    costIfWrong,
+    decidedBy,
+    step,
+  });
+  checkReadable(ruling, 'ruling');
+  return ruling;
+}
+
+/** The origin of a task that is a regression: the task that caused it, or `unknown` or `none`. The reason goes on one line within its limit; a cause the reader would refuse (the task itself, for one) throws a `LedgerError`. */
+export function buildOrigin(input: { issue: number; at: string; causedBy: OriginRecord['causedBy']; reason?: string; source?: RecordSource }): OriginRecord {
+  const { issue, at, causedBy } = input;
+  const source = input.source ?? 'live';
+  const reason = line(input.reason, LIMITS.reason);
+  const origin = compact<OriginRecord>({
+    v: LEDGER_VERSION,
+    id: recordId('origin', [issue, at, causedBy, reason, ...backfillMark(source)]),
+    type: 'origin',
+    issue,
+    at,
+    source,
+    causedBy,
+    reason,
+  });
+  checkReadable(origin, 'origin');
+  return origin;
+}
+
 /** The categories of `added`, without `other`, that an earlier review of the same task already had. */
 export function repeatedCategories(earlier: readonly LedgerRecord[], added: readonly FindingRecord[]): string[] {
   const repeated: string[] = [];
@@ -418,6 +491,116 @@ export function repeatedCategories(earlier: readonly LedgerRecord[], added: read
     if (earlier.some(record => record.type === 'finding' && record.issue === issue && record.category === category)) repeated.push(category);
   }
   return repeated;
+}
+
+/** JSON with the keys of every object in order, so that the same content gives the same text whatever order its keys were written in. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(item => canonical(item)).join(',')}]`;
+  if (isFields(value)) {
+    const keys = Object.keys(value).filter(key => value[key] !== undefined).sort();
+    return `{${keys.map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/** What a finding says, without its id and its time: the part of it that an event is made of. */
+const findingContent = (found: FindingRecord): string => canonical({ severity: found.severity, title: found.title, paths: found.paths, category: found.category });
+
+const compareText = (x: string, y: string): number => (x < y ? -1 : x > y ? 1 : 0);
+
+/** Oldest finding content first: by title, then by the rest of what it says. */
+const byContent = (a: FindingRecord, b: FindingRecord): number => compareText(a.title, b.title) || compareText(findingContent(a), findingContent(b));
+
+/**
+ * The key of an event: a SHA-256 digest (hex) of what a record says, without its `id` and its `at`, so that the same thing
+ * recorded at two times has one key. A review is covered together with its `findings` (severity, title, paths, category; not their ids),
+ * in the order of their titles, so that the order they were listed in makes no difference. `findings` is ignored for any other record.
+ */
+export function eventKey(record: LedgerRecord, findings: readonly FindingRecord[] = []): string {
+  const { id: _id, at: _at, ...content } = record;
+  const covered = record.type === 'review' ? [...findings].sort(byContent).map(findingContent) : [];
+  return createHash('sha256').update(canonical([content, covered])).digest('hex');
+}
+
+/** A record of an event, as its place in a list: the record that heads the event, and the findings that belong to it. */
+interface EventSlot { key: string; head: number; findings: number[] }
+
+/** The events of `records`: a review with the findings that name it is one event, every other record (a finding without its review too) is one alone. */
+function eventSlots(records: readonly LedgerRecord[]): EventSlot[] {
+  const reviews = new Set<string>();
+  for (const record of records) if (record.type === 'review') reviews.add(record.id);
+  const findingsOf = new Map<string, number[]>();
+  records.forEach((record, index) => {
+    if (record.type !== 'finding' || !reviews.has(record.review)) return;
+    findingsOf.set(record.review, [...(findingsOf.get(record.review) ?? []), index]);
+  });
+  const slots: EventSlot[] = [];
+  records.forEach((record, index) => {
+    if (record.type === 'finding' && reviews.has(record.review)) return;
+    const findings = record.type === 'review' ? findingsOf.get(record.id) ?? [] : [];
+    slots.push({ key: eventKey(record, findings.map(at => records[at] as FindingRecord)), head: index, findings });
+  });
+  return slots;
+}
+
+/** One thing that happened, with the records that say so: the head first (a review, or any other record), then its findings. */
+export interface LedgerEvent { key: string; records: LedgerRecord[] }
+
+/**
+ * The events of `records`, in the order of their heads, each with its `eventKey`: a review and the findings that name it are one event,
+ * every other record is one alone. Every id is expected once, as `mergeRecords` gives.
+ */
+export function ledgerEvents(records: readonly LedgerRecord[]): LedgerEvent[] {
+  return eventSlots(records).map(slot => ({ key: slot.key, records: [records[slot.head]!, ...slot.findings.map(index => records[index]!)] }));
+}
+
+/**
+ * `records` without the later copies of an event: of the records with the same `eventKey` the earliest stays (by `at`, then by `id`).
+ * A review that goes takes its findings with it, and a resolution of one of those findings is kept and re-pointed to the finding of the
+ * kept review that says the same. A resolution that is the same as another once it is re-pointed is a copy too. `repeats` counts the
+ * events that went. The records that stay keep the order they came in; the input is not changed, and every id in it is expected once
+ * (`mergeRecords` gives that).
+ */
+export function dropRepeats(records: readonly LedgerRecord[]): { records: LedgerRecord[]; repeats: number } {
+  const oldestFirst = eventSlots(records).sort((x, y) => byTimeThenId(records[x.head]!, records[y.head]!));
+  const kept = new Map<string, EventSlot>();
+  const gone = new Set<number>();
+  const rewritten = new Map<number, LedgerRecord>();
+  const keptFinding = new Map<string, string>();
+  const standing = (slot: EventSlot): boolean => records[slot.head]!.type === 'review' || records[slot.head]!.type === 'finding';
+  const sameContent = (indexes: readonly number[]): FindingRecord[] => indexes.map(index => records[index] as FindingRecord).sort((x, y) => byContent(x, y) || compareText(x.id, y.id));
+  let repeats = 0;
+
+  // The reviews first, so that every finding that went is known before a resolution is read.
+  for (const slot of oldestFirst.filter(standing)) {
+    const first = kept.get(slot.key);
+    if (first === undefined) {
+      kept.set(slot.key, slot);
+      continue;
+    }
+    repeats += 1;
+    gone.add(slot.head);
+    slot.findings.forEach(index => gone.add(index));
+    // The same key means the same findings: the n-th of the one that went is the n-th of the one that stayed.
+    const [went, stayed] = [sameContent(slot.findings), sameContent(first.findings)];
+    went.forEach((found, n) => keptFinding.set(found.id, stayed[n]!.id));
+  }
+  for (const slot of oldestFirst.filter(other => !standing(other))) {
+    let record = records[slot.head]!;
+    let key = slot.key;
+    if (record.type === 'resolution' && keptFinding.has(record.finding)) {
+      record = { ...record, finding: keptFinding.get(record.finding)! };
+      key = eventKey(record);
+      rewritten.set(slot.head, record);
+    }
+    if (kept.has(key)) {
+      repeats += 1;
+      gone.add(slot.head);
+    } else {
+      kept.set(key, slot);
+    }
+  }
+  return { records: records.flatMap((record, index) => (gone.has(index) ? [] : [rewritten.get(index) ?? record])), repeats };
 }
 
 /**
