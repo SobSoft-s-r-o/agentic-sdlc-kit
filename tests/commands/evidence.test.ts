@@ -1,24 +1,28 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
-import { describe, expect, it } from 'vitest';
-import { evidenceAdd, registerEvidenceCommand } from '../../src/commands/evidence.js';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { evidenceAdd, evidenceRevoke, registerEvidenceCommand } from '../../src/commands/evidence.js';
 import type { CommandContext } from '../../src/commands/context.js';
 import { loadConfig, typeRegistry } from '../../src/config/schema.js';
 import { newTask } from '../../src/core/stateMachine.js';
+import type { TaskState } from '../../src/core/types.js';
+import { isQueueableCommandPath } from '../../src/outbox/outbox.js';
 import { FakeTracker } from '../support/fakeTracker.js';
 
 const NOW = '2026-06-01T00:00:00.000Z';
 const HEAD = 'c'.repeat(40);
+const NEXT_HEAD = 'd'.repeat(40);
 const cfg = loadConfig(join(dirname(fileURLToPath(import.meta.url)), '../fixtures/config/valid.yaml'));
 
 /** Task #7, a feature in implementation, and PR #12 linked to it with a head commit. */
-function setup() {
+function setup(overrides: Partial<TaskState> = {}) {
   const tracker = new FakeTracker();
   tracker.owners = [...cfg.owners];
   tracker.seedTask({
     ...newTask({ issue: 7, type: typeRegistry(cfg).get('feature')!, summary: 'Evidence', now: NOW }),
     phase: 'implementation',
+    ...overrides,
   });
   tracker.prs.push({
     number: 12,
@@ -29,9 +33,17 @@ function setup() {
     body: 'Related to #7\nScope: final',
     headSha: HEAD,
   });
-  const ctx: CommandContext = { tracker, cfg, now: () => NOW, out: () => {}, err: () => {} };
+  const out: string[] = [];
+  const errors: string[] = [];
+  const ctx: CommandContext = {
+    tracker,
+    cfg,
+    now: () => NOW,
+    out: data => void out.push(String(data)),
+    err: text => void errors.push(text),
+  };
   const evidence = async () => (await tracker.getTask(7)).state.evidence;
-  return { tracker, ctx, evidence };
+  return { tracker, ctx, evidence, out, errors };
 }
 
 describe('evidenceAdd bound to a PR head', () => {
@@ -112,5 +124,235 @@ describe('sdlc evidence add', () => {
     expect(add.options.find(o => o.long === '--pr')?.description).toBe(
       'pull request whose head commit the review or security evidence covers (needed for those kinds); its body must say "Related to #<issue>"',
     );
+  });
+});
+
+describe('evidenceRevoke', () => {
+  const REASON = 'second review found a lost update';
+
+  it.each(['review', 'security'] as const)(
+    'removes the %s evidence of the head the PR has now and records the revocation',
+    async kind => {
+      const h = setup();
+      await evidenceAdd(h.ctx, 7, { kind, ref: 'https://x/r', pr: 12 });
+
+      const state = await evidenceRevoke(h.ctx, 7, { kind, pr: 12, reason: REASON });
+
+      expect(state.evidence).toEqual([]);
+      expect(state.revoked).toEqual([{ kind, head: HEAD, at: NOW, reason: REASON }]);
+      expect((await h.tracker.getTask(7)).state).toEqual(state);
+    },
+  );
+
+  it('revokes only the kind it was asked for and only the head the PR has now', async () => {
+    const h = setup();
+    await evidenceAdd(h.ctx, 7, { kind: 'review', ref: 'r1', pr: 12 });
+    await evidenceAdd(h.ctx, 7, { kind: 'security', ref: 's1', pr: 12 });
+    h.tracker.prs[0]!.headSha = NEXT_HEAD;
+    await evidenceAdd(h.ctx, 7, { kind: 'review', ref: 'r2', pr: 12 });
+
+    const state = await evidenceRevoke(h.ctx, 7, { kind: 'review', pr: 12, reason: REASON });
+
+    expect(state.evidence.map(e => [e.kind, e.ref, e.head])).toEqual([
+      ['review', 'r1', HEAD],
+      ['security', 's1', HEAD],
+    ]);
+    expect(state.revoked).toEqual([{ kind: 'review', head: NEXT_HEAD, at: NOW, reason: REASON }]);
+  });
+
+  it('trims the reason', async () => {
+    const h = setup();
+
+    const state = await evidenceRevoke(h.ctx, 7, { kind: 'review', pr: 12, reason: `  ${REASON}\n` });
+
+    expect(state.revoked?.[0]?.reason).toBe(REASON);
+  });
+
+  it.each(['', '   ', '\n'])('refuses the empty reason %j and writes nothing', async reason => {
+    const h = setup();
+
+    await expect(evidenceRevoke(h.ctx, 7, { kind: 'review', pr: 12, reason })).rejects.toThrow(
+      'A revocation needs a reason: one line that says what the review found',
+    );
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('refuses a PR whose body does not link the task and writes nothing', async () => {
+    const h = setup();
+    h.tracker.prs[0]!.body = 'Related to #9';
+
+    await expect(evidenceRevoke(h.ctx, 7, { kind: 'review', pr: 12, reason: REASON })).rejects.toThrow(
+      'PR #12 is not linked to #7 (add "Related to #7" to its body)',
+    );
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('refuses a PR that does not exist and writes nothing', async () => {
+    const h = setup();
+
+    await expect(evidenceRevoke(h.ctx, 7, { kind: 'review', pr: 99, reason: REASON })).rejects.toThrow(
+      'PR #99 was not found',
+    );
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('records the revocation when nothing was recorded for the head, and a later add for it is refused', async () => {
+    const h = setup();
+
+    const state = await evidenceRevoke(h.ctx, 7, { kind: 'review', pr: 12, reason: REASON });
+    expect(state.evidence).toEqual([]);
+    expect(state.revoked).toEqual([{ kind: 'review', head: HEAD, at: NOW, reason: REASON }]);
+
+    const writes = h.tracker.writes;
+    await expect(evidenceAdd(h.ctx, 7, { kind: 'review', ref: 'r2', pr: 12 })).rejects.toThrow(
+      `commit ${HEAD.slice(0, 12)} got a "changes" verdict (${REASON}); push a fix and have the new head reviewed`,
+    );
+    expect(h.tracker.writes).toBe(writes);
+    expect(await h.evidence()).toEqual([]);
+  });
+
+  it('refuses evidence add for the revoked head and writes nothing, while a new head can be reviewed', async () => {
+    const h = setup();
+    await evidenceAdd(h.ctx, 7, { kind: 'security', ref: 's1', pr: 12 });
+    await evidenceRevoke(h.ctx, 7, { kind: 'security', pr: 12, reason: REASON });
+    const writes = h.tracker.writes;
+
+    await expect(evidenceAdd(h.ctx, 7, { kind: 'security', ref: 's2', pr: 12 })).rejects.toThrow(
+      /got a "changes" verdict/,
+    );
+    expect(h.tracker.writes).toBe(writes);
+
+    // The other kind of the same head is not revoked.
+    await evidenceAdd(h.ctx, 7, { kind: 'review', ref: 'r1', pr: 12 });
+    h.tracker.prs[0]!.headSha = NEXT_HEAD;
+    await evidenceAdd(h.ctx, 7, { kind: 'security', ref: 's3', pr: 12 });
+
+    expect((await h.evidence()).map(e => [e.kind, e.ref, e.head])).toEqual([
+      ['review', 'r1', HEAD],
+      ['security', 's3', NEXT_HEAD],
+    ]);
+  });
+
+  it('is refused on a done task and writes nothing', async () => {
+    const h = setup({ status: 'done', outcome: 'cancelled' });
+
+    await expect(evidenceRevoke(h.ctx, 7, { kind: 'review', pr: 12, reason: REASON })).rejects.toThrow(
+      'cannot apply "evidence_revoked" to a done task',
+    );
+    expect(h.tracker.writes).toBe(0);
+  });
+});
+
+describe('sdlc evidence revoke', () => {
+  const REASON = 'second review found a lost update';
+  let exitCode: typeof process.exitCode;
+  beforeEach(() => {
+    exitCode = process.exitCode;
+  });
+  afterEach(() => {
+    process.exitCode = exitCode;
+  });
+
+  const run = async (h: ReturnType<typeof setup>, ...args: string[]): Promise<void> => {
+    const program = new Command();
+    registerEvidenceCommand(program, () => h.ctx);
+    await program.parseAsync(['evidence', 'revoke', '7', ...args], { from: 'user' });
+  };
+
+  it('describes --kind, --pr and --reason', () => {
+    const program = new Command();
+    registerEvidenceCommand(program, () => setup().ctx);
+    const revoke = program.commands.find(c => c.name() === 'evidence')!.commands.find(c => c.name() === 'revoke')!;
+
+    expect(revoke.options.find(o => o.long === '--kind')?.mandatory).toBe(true);
+    expect(revoke.options.find(o => o.long === '--pr')?.mandatory).toBe(true);
+    expect(revoke.options.find(o => o.long === '--reason')?.mandatory).toBe(true);
+    expect(revoke.options.find(o => o.long === '--kind')?.description).toBe('review or security');
+  });
+
+  it('is not a queueable command: it binds to the head the PR has when it runs', () => {
+    expect(isQueueableCommandPath('evidence revoke')).toBe(false);
+  });
+
+  it('revokes and prints the state line', async () => {
+    const h = setup();
+    await evidenceAdd(h.ctx, 7, { kind: 'review', ref: 'r1', pr: 12 });
+
+    await run(h, '--kind', 'review', '--pr', '12', '--reason', REASON);
+
+    expect(h.errors).toEqual([]);
+    expect(h.out).toEqual(['#7: In progress, Implementation, waiting on Agent']);
+    const state = (await h.tracker.getTask(7)).state;
+    expect(state.evidence).toEqual([]);
+    expect(state.revoked).toEqual([{ kind: 'review', head: HEAD, at: NOW, reason: REASON }]);
+  });
+
+  it('accepts the kind in any case', async () => {
+    const h = setup();
+
+    await run(h, '--kind', 'Security', '--pr', '12', '--reason', REASON);
+
+    expect((await h.tracker.getTask(7)).state.revoked).toEqual([{ kind: 'security', head: HEAD, at: NOW, reason: REASON }]);
+  });
+
+  it.each(['backup', 'dry_run', 'nonsense'])('refuses --kind %s and writes nothing', async kind => {
+    const h = setup();
+
+    await run(h, '--kind', kind, '--pr', '12', '--reason', REASON);
+
+    expect(process.exitCode).toBe(1);
+    expect(h.errors.join('\n')).toContain(`Invalid evidence kind "${kind}" (expected one of: review, security)`);
+    expect(h.out).toEqual([]);
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('prints the refusal of an empty reason, exits 1 and writes nothing', async () => {
+    const h = setup();
+
+    await run(h, '--kind', 'review', '--pr', '12', '--reason', '  ');
+
+    expect(process.exitCode).toBe(1);
+    expect(h.errors.join('\n')).toContain('A revocation needs a reason');
+    expect(h.tracker.writes).toBe(0);
+  });
+
+  it('ends with how to turn auto-merge off when auto-merge is on for the PR', async () => {
+    const h = setup({
+      prs: [{ number: 12, scope: 'final', autoMergeHead: HEAD, autoMergeAt: NOW }],
+      phase: 'review',
+      status: 'in_review',
+      waitingOn: 'external',
+    });
+
+    await run(h, '--kind', 'review', '--pr', '12', '--reason', REASON);
+
+    expect(h.out).toHaveLength(1);
+    expect(h.out[0]!.split('\n').at(-1)).toBe('auto-merge is on: run "gh pr merge --disable-auto 12"');
+    expect(h.out[0]!.split('\n')[0]).toBe('#7: In review, Review, waiting on External');
+  });
+
+  it('says nothing about auto-merge when it was not turned on for that PR', async () => {
+    const h = setup({ prs: [{ number: 99, scope: 'final', autoMergeHead: HEAD, autoMergeAt: NOW }] });
+
+    await run(h, '--kind', 'review', '--pr', '12', '--reason', REASON);
+
+    expect(h.out).toEqual(['#7: In progress, Implementation, waiting on Agent']);
+  });
+
+  it('says nothing about auto-merge once the PR has merged', async () => {
+    const h = setup({ prs: [{ number: 12, scope: 'partial', autoMergeHead: HEAD, mergeSha: 'f'.repeat(40) }] });
+
+    await run(h, '--kind', 'review', '--pr', '12', '--reason', REASON);
+
+    expect(h.out).toEqual(['#7: In progress, Implementation, waiting on Agent']);
+  });
+
+  it('prints the state as JSON with --json, whether or not auto-merge is on', async () => {
+    const h = setup({ prs: [{ number: 12, scope: 'final', autoMergeHead: HEAD, autoMergeAt: NOW }] });
+
+    await run(h, '--kind', 'review', '--pr', '12', '--reason', REASON, '--json');
+
+    const printed = JSON.parse(h.out.join('\n')) as TaskState;
+    expect(printed.revoked).toEqual([{ kind: 'review', head: HEAD, at: NOW, reason: REASON }]);
   });
 });

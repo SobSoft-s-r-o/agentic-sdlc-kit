@@ -5,6 +5,7 @@ import {
   commitLoaded,
   describeState,
   loadTask,
+  parseChoice,
   parseEvidenceKind,
   parseIssueNumber,
   readLinkedPr,
@@ -44,7 +45,38 @@ export async function evidenceAdd(
   return commitLoaded(ctx, loaded, { kind: 'evidence_added', evidenceKind: input.kind, ref, head: pr.headSha });
 }
 
-/** Registers `sdlc evidence add`. */
+/**
+ * Revokes the review or security evidence of the head commit the PR has now: a later review of that commit said
+ * `Verdict: changes`. The evidence recorded for the commit is removed, and the commit can never get that kind of
+ * evidence again (`evidenceAdd` for it is refused), so `sdlc merge` cannot merge it. When nothing was recorded for
+ * the commit the revocation is still recorded. The PR is read and linked as `evidenceAdd` does; a reason is
+ * required. Nothing is written when a check fails.
+ */
+export async function evidenceRevoke(
+  ctx: CommandContext,
+  issue: number,
+  input: { kind: HeadEvidenceKind; pr: number; reason: string },
+): Promise<TaskState> {
+  const reason = input.reason.trim();
+  if (!reason) throw new Error('A revocation needs a reason: one line that says what the review found');
+
+  const loaded = await loadTask(ctx, issue);
+  const pr = await readLinkedPr(ctx, issue, input.pr);
+  return commitLoaded(ctx, loaded, { kind: 'evidence_revoked', evidenceKind: input.kind, head: pr.headSha, reason });
+}
+
+/**
+ * One line for human output, and when `sdlc merge` turned auto-merge on for the PR and it has not merged, how to
+ * turn it off: auto-merge may still merge the commit whose evidence was just revoked.
+ */
+function describeRevoked(state: TaskState, pr: number): string {
+  const record = state.prs.find(entry => entry.number === pr);
+  const autoMergeOn = record?.autoMergeHead !== undefined && record.mergeSha === undefined;
+  const line = describeState(state);
+  return autoMergeOn ? `${line}\nauto-merge is on: run "gh pr merge --disable-auto ${pr}"` : line;
+}
+
+/** Registers `sdlc evidence add` and `sdlc evidence revoke`. */
 export function registerEvidenceCommand(program: Command, makeContext: ContextFactory): void {
   const evidence = program.command('evidence').description('Record evidence required before review or merge');
 
@@ -70,6 +102,28 @@ export function registerEvidenceCommand(program: Command, makeContext: ContextFa
             ...(options.pr !== undefined && { pr: parseIssueNumber(options.pr, 'pull request number') }),
           }),
         describeState,
+      );
+    });
+
+  evidence
+    .command('revoke')
+    .description('Revoke the review or security evidence of the PR head commit after a "changes" verdict')
+    .argument('<issue>', 'issue number')
+    .requiredOption('--kind <kind>', 'review or security')
+    .requiredOption('--pr <number>', 'pull request whose current head commit is revoked; its body must say "Related to #<issue>"')
+    .requiredOption('--reason <text>', 'one line that says what the review found')
+    .option('--json', 'print machine-readable JSON')
+    .action(async (issue: string, options: { kind: string; pr: string; reason: string; json?: boolean }) => {
+      await runCommand(
+        makeContext,
+        options,
+        ctx =>
+          evidenceRevoke(ctx, parseIssueNumber(issue), {
+            kind: parseChoice<HeadEvidenceKind>(options.kind, ['review', 'security'], 'evidence kind'),
+            pr: parseIssueNumber(options.pr, 'pull request number'),
+            reason: options.reason,
+          }),
+        state => describeRevoked(state, parseIssueNumber(options.pr, 'pull request number')),
       );
     });
 }
