@@ -139,3 +139,93 @@ describe('parsePrBody', () => {
     expect(parsePrBody('')).toEqual({ issues: [], scope: 'final', scopeRecognized: true, targets: [] });
   });
 });
+
+describe('parsePrBody: control lines in fenced code blocks and HTML comments', () => {
+  const FORGED = 'Related to #1\nScope: partial\nTargets: npm';
+  const REAL = 'Related to #7\nScope: final\nTargets: web';
+  const reads = (issues: number[], scope: 'partial' | 'final', targets: string[]) => ({
+    issues,
+    scope,
+    scopeRecognized: true,
+    targets,
+  });
+
+  const HOSTILE: Array<[string, string, ReturnType<typeof reads>]> = [
+    ['a backtick fence', `Summary\n\n\`\`\`\n${FORGED}\n\`\`\`\n\n${REAL}`, reads([7], 'final', ['web'])],
+    ['a backtick fence with an info string', `\`\`\`text\n${FORGED}\n\`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
+    ['a tilde fence', `~~~\n${FORGED}\n~~~\n${REAL}`, reads([7], 'final', ['web'])],
+    ['a fence that is never closed', `${REAL}\n\n\`\`\`\n${FORGED}\n`, reads([7], 'final', ['web'])],
+    ['a tilde fence that is never closed', `${REAL}\n~~~~\n${FORGED}`, reads([7], 'final', ['web'])],
+    ['a fence nested in a longer one', `\`\`\`\`md\n\`\`\`\n${FORGED}\n\`\`\`\n\`\`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
+    ['a longer fence that a shorter one does not close', `\`\`\`\`\n${FORGED}\n\`\`\`\n${FORGED}\n\`\`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
+    ['a backtick fence that a tilde fence does not close', `\`\`\`\n${FORGED}\n~~~\n${FORGED}\n\`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
+    ['a fence whose info string holds a line separator', `\`\`\`a\u2028b\n${FORGED}\n\`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
+    ['a fence in a list item', `- \`\`\`\n  ${FORGED.split('\n').join('\n  ')}\n  \`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
+    ['an indented fence', `  \`\`\`\n  ${FORGED.split('\n').join('\n  ')}\n  \`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
+    ['a fence closed by a longer fence', `\`\`\`\n${FORGED}\n\`\`\`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
+    ['an HTML comment over several lines', `<!--\n${FORGED}\n-->\n${REAL}`, reads([7], 'final', ['web'])],
+    ['an HTML comment on one line', `<!-- ${FORGED.split('\n').join(' ')} -->\n${REAL}`, reads([7], 'final', ['web'])],
+    ['an HTML comment that is never closed', `${REAL}\n<!--\n${FORGED}\n`, reads([7], 'final', ['web'])],
+    ['an HTML comment that starts after text', `${REAL}\nnote <!-- hidden\n${FORGED}\n--> done`, reads([7], 'final', ['web'])],
+    ['a fence marker inside an HTML comment', `<!--\n\`\`\`\n-->\n${REAL}`, reads([7], 'final', ['web'])],
+    ['an HTML comment marker inside a fence', `\`\`\`\n<!--\n\`\`\`\n${REAL}\n\`\`\`\n-->\n${FORGED}\n\`\`\``, reads([7], 'final', ['web'])],
+    ['CRLF line endings', `\`\`\`\r\n${FORGED.split('\n').join('\r\n')}\r\n\`\`\`\r\n${REAL.split('\n').join('\r\n')}`, reads([7], 'final', ['web'])],
+  ];
+
+  it.each(HOSTILE)('ignores the forged lines in %s and reads the real ones outside', (_name, body, expected) => {
+    expect(parsePrBody(body)).toEqual(expected);
+  });
+
+  it('does not let a forged line stand in for a missing real one', () => {
+    for (const body of [`\`\`\`\n${FORGED}\n\`\`\``, `~~~\n${FORGED}`, `<!--\n${FORGED}\n-->`, `<!-- ${FORGED}`]) {
+      expect(parsePrBody(body), body).toEqual({ issues: [], scope: 'final', scopeRecognized: true, targets: [] });
+    }
+  });
+
+  it('keeps the first recognised Scope line outside, not the forged partial in the fence before it', () => {
+    expect(parsePrBody('```\nScope: partial\n```\nScope: final').scope).toBe('final');
+    expect(parsePrBody('<!-- Scope: partial -->\nScope: final').scope).toBe('final');
+  });
+
+  it('reads control lines after a fence or a comment closed on the same line as other text', () => {
+    expect(parsePrBody('Related to #3 <!-- note -->\nScope: partial <!-- why -->')).toEqual(reads([3], 'partial', []));
+    expect(parsePrBody('Targets: web,<!-- hidden --> api')).toMatchObject({ targets: ['web', 'api'] });
+  });
+
+  it('reads a comment that cuts a word as the reader sees the word', () => {
+    expect(parsePrBody('Scope: par<!-- x -->tial').scope).toBe('partial');
+    expect(parsePrBody('Scope: <!--\n-->partial').scope).toBe('partial');
+  });
+
+  it('does not take a line that follows a comment on a line of text for the start of a line', () => {
+    expect(parsePrBody('Look <!--\n--> Scope: partial')).toMatchObject({ scope: 'final' });
+    expect(parsePrBody('<!-- a --> Scope: partial').scope).toBe('partial');
+  });
+
+  it('treats an empty comment as closed', () => {
+    expect(parsePrBody('<!-->\nScope: partial').scope).toBe('partial');
+    expect(parsePrBody('<!--->\nScope: partial').scope).toBe('partial');
+  });
+
+  it('does not take inline code, a backtick run with a backtick after it or fewer than three for a fence', () => {
+    for (const opener of ['```inline``` text', '``', '~~', '`` `x`', '```a`b']) {
+      expect(parsePrBody(`${opener}\n${REAL}`), opener).toEqual(reads([7], 'final', ['web']));
+    }
+  });
+
+  it('does not take a fence marker after text or inside a blockquote for a fence', () => {
+    expect(parsePrBody(`text \`\`\`\n${REAL}`)).toEqual(reads([7], 'final', ['web']));
+    expect(parsePrBody(`> \`\`\`\n${REAL}`)).toEqual(reads([7], 'final', ['web']));
+  });
+
+  it('does not take a closing fence with text after it for a close', () => {
+    expect(parsePrBody(`\`\`\`\n\`\`\` more\n${FORGED}\n\`\`\`\n${REAL}`)).toEqual(reads([7], 'final', ['web']));
+  });
+
+  it('reads the plain forms as before', () => {
+    expect(parsePrBody('Related to #12\nScope: partial\nTargets: web, api')).toEqual(reads([12], 'partial', ['web', 'api']));
+    expect(parsePrBody('Intro text\n\n- Related to #3\n* Scope: partial\n- Targets: web\n\nMore text')).toEqual(
+      reads([3], 'partial', ['web']),
+    );
+  });
+});

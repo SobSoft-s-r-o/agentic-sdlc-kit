@@ -5,6 +5,77 @@ const SCOPE_LINE = /^[ \t]*(?:[-*][ \t]+)?scope[ \t]*:(.*)$/gim;
 const SCOPE_VALUE = /^[ \t]*(partial|final)\b/i;
 const TARGETS_LINE = /^[ \t]*(?:[-*][ \t]+)?targets[ \t]*:(.*)$/gim;
 
+/**
+ * A line that opens a fenced code block: a run of three or more backticks or tildes, after any
+ * indentation and any list markers (`- `, `1. `), since a list item can start with the fence. The
+ * rest of the line is the info string, which may not hold a backtick when the fence is made of them
+ * (` ```a``` ` is inline code). The `s` flag lets `.` match a Unicode line separator, which is only text to a Markdown reader.
+ */
+const FENCE_OPEN = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})(.*)$/s;
+/** A line that can close a fence: a run of backticks or tildes with nothing after it. */
+const FENCE_CLOSE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
+
+/**
+ * The text of `text` that is neither in a fenced code block nor in an HTML comment, which is what a
+ * reader of the rendered PR body sees as plain lines. A fence is closed by a run of the same
+ * character that is at least as long as the one that opened it, and an HTML comment ends at `-->`;
+ * either one that is never closed runs to the end of the text. Inside a fence a `<!--` is only text,
+ * and inside a comment a fence marker is only text. The text of a comment is dropped and the text
+ * around it is joined, so `Scope: par<!-- x -->tial` reads as `Scope: partial`. Pure string work: the
+ * body is only looked at, never run.
+ */
+function outsideFencesAndComments(text: string): string {
+  const lines: string[] = [];
+  let fence: string | undefined;
+  let inComment = false;
+  /** The text of the current line before the comment that is still open. */
+  let before = '';
+
+  for (const line of text.split('\n')) {
+    if (fence !== undefined) {
+      const close = FENCE_CLOSE.exec(line)?.[1];
+      if (close?.[0] === fence[0] && close.length >= fence.length) fence = undefined;
+      continue;
+    }
+
+    let rest = line;
+    let kept = '';
+    if (inComment) {
+      const end = line.indexOf('-->');
+      if (end < 0) continue;
+      rest = line.slice(end + 3);
+      kept = before;
+      inComment = false;
+    } else {
+      const opening = FENCE_OPEN.exec(line);
+      if (opening !== null && !(opening[1]![0] === '`' && opening[2]!.includes('`'))) {
+        fence = opening[1];
+        continue;
+      }
+    }
+
+    for (;;) {
+      const start = rest.indexOf('<!--');
+      if (start < 0) {
+        kept += rest;
+        break;
+      }
+      kept += rest.slice(0, start);
+      // `<!-->` and `<!--->` are complete, empty comments, so the end is looked for from the `--`.
+      const end = rest.indexOf('-->', start + 2);
+      if (end < 0) {
+        inComment = true;
+        before = kept;
+        break;
+      }
+      rest = rest.slice(end + 3);
+    }
+    if (!inComment) lines.push(kept);
+  }
+  if (inComment) lines.push(before);
+  return lines.join('\n');
+}
+
 export interface PrBodyInfo {
   issues: number[];
   scope: 'partial' | 'final';
@@ -20,10 +91,12 @@ export interface PrBodyInfo {
  * A scope value only needs to start with `partial` or `final`, so `Scope: partial.` and
  * `Scope: partial (docs only)` count. The first recognised `Scope` line wins. Scope defaults to
  * `final` when absent or unrecognised; `scopeRecognized` tells the caller which of those it was.
- * `Targets` lines are merged.
+ * `Targets` lines are merged. Only lines outside fenced code blocks and HTML comments count
+ * (`outsideFencesAndComments`): a line a reader of the rendered body does not see as a line of text
+ * cannot set the scope, the targets or the issue.
  */
 export function parsePrBody(body: string): PrBodyInfo {
-  const text = body.replace(/\r\n?/g, '\n');
+  const text = outsideFencesAndComments(body.replace(/\r\n?/g, '\n'));
 
   const issues = new Set<number>();
   for (const [, list] of text.matchAll(RELATED_LINE)) {
