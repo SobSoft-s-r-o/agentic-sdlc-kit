@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- Role, instruction and skill files are always the owner's merge, as `sdlc.config.yaml` is: anything under `.sdlc/agents/custom/` (no longer an exception), a `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`, and the files under `.claude/agents/`, `.claude/skills/`, `.codex/agents/`, `.gemini/agents/`, `.gemini/commands/` and `.agents/skills/`, all in any directory. An agent may still edit them; `sdlc merge` leaves the merge to the owner (#62).
+- Role, instruction and skill files are always the owner's merge, as `sdlc.config.yaml` is: anything under `.sdlc/agents/custom/` (no longer an exception), a `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`, and the files under `.claude/agents/`, `.claude/skills/`, `.codex/agents/`, `.gemini/agents/`, `.gemini/commands/` and `.agents/skills/`, all in any directory, and the name of a harness or kit root (`.claude`, `.agents`, `.gemini`, `.codex`, `.sdlc`, `.github`) when a link or a file takes its place. Names are compared without regard to case and with look-alike letters folded, so `.claude/ſkills/x` counts too. An agent may still edit them; `sdlc merge` leaves the merge to the owner (#62).
 
 ### Fixed
 

@@ -140,19 +140,39 @@ function inDirectory(path: string, dir: string): boolean {
 }
 
 /**
+ * The roots of the harnesses and of the kit. A symbolic link or a file can take the place of one of these
+ * directories, and git then lists the root itself as one changed path. Lower case.
+ */
+const OWNER_MERGE_ROOTS: readonly string[] = ['.claude', '.agents', '.gemini', '.codex', '.sdlc', '.github'];
+
+/**
+ * `relPath` as a filesystem that folds names would see it: normalized, then in Unicode compatibility form (NFKC),
+ * then upper case and lower case. A plain `toLowerCase()` keeps U+017F (long s) and U+212A (Kelvin sign), and a
+ * macOS checkout opens `.claude/\u017fkills/x` as `.claude/skills/x`, so a name that only looks different would
+ * pass for another file. Full-width letters fold to the plain ones too.
+ */
+const foldPath = (relPath: string): string => normalizePath(relPath).normalize('NFKC').toUpperCase().toLowerCase();
+
+/**
  * Whether a change to `relPath` is always the owner's merge, whatever the config says: a protected file
  * (`isProtectedPath`: `sdlc.config.yaml`, `.sdlc/` except `.sdlc/agents/custom/`, the harness settings), a
- * GitHub Actions workflow under `.github/workflows/`, which runs with the repository's tokens, or a file that
+ * GitHub Actions workflow under `.github/workflows/`, which runs with the repository's tokens, a file that
  * tells the agents what to do: a `CLAUDE.md`, `AGENTS.md` or `GEMINI.md` and the role, skill and command directories
- * of the harnesses, `.sdlc/agents/custom/` among them (`OWNER_MERGE_DIRS`), all at any depth. Without regard to case.
+ * of the harnesses, `.sdlc/agents/custom/` among them (`OWNER_MERGE_DIRS`), all at any depth, or a harness or kit
+ * root itself (`OWNER_MERGE_ROOTS`), at any depth. The path is folded first (`foldPath`), so it is judged by what a
+ * filesystem that folds names would open, and without regard to case.
  */
 export function isOwnerMergePath(relPath: string): boolean {
-  if (isProtectedPath(relPath)) return true;
-  const path = normalizePath(relPath).toLowerCase();
+  const path = foldPath(relPath);
+  // The path as given stays on the list too: folding can only add to it. A folded name can change shape (`c:/\u2024`
+  // becomes `c:/.`, which no longer looks like a path outside the checkout), and that must not drop what was caught.
+  if (isProtectedPath(relPath) || isProtectedPath(path)) return true;
+  const last = path.replace(/\/$/, '');
   return (
     path.startsWith('.github/workflows/') ||
     OWNER_MERGE_DIRS.some(dir => inDirectory(path, dir)) ||
-    INSTRUCTION_FILES.some(file => path === file || path.endsWith(`/${file}`))
+    INSTRUCTION_FILES.some(file => path === file || path.endsWith(`/${file}`)) ||
+    OWNER_MERGE_ROOTS.some(root => last === root || last.endsWith(`/${root}`))
   );
 }
 

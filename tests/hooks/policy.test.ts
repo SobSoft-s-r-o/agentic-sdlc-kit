@@ -371,6 +371,66 @@ describe('isOwnerMergePath', () => {
     }
   });
 
+  // A macOS (APFS) checkout folds some characters to the plain ones, so a path that spells a listed name with one of
+  // them is the listed file there. Written as escapes: U+017F is the long s, U+212A the Kelvin sign, U+FF21 and the
+  // rest of the full-width capital letters.
+  const FOLDED_PATHS = [
+    '.claude/\u017fkills/x/SKILL.md',
+    'AGENT\u017f.md',
+    '.agent\u017f/skills/x/SKILL.md',
+    '.claude/agent\u017f/x.md',
+    '.gemini/command\u017f/x.toml',
+    '.claude/\u017fettings.json',
+    '.\u017fdlc/hooks/run.sh',
+    '\u017fdlc.config.yaml',
+    '.claude/s\u212aills/x/SKILL.md',
+    '\uff23\uff2c\uff21\uff35\uff24\uff25.md',
+    'apps/web/.claude/\u017fkills/x/SKILL.md',
+    '.github/workflow\u017f/ci.yml',
+  ];
+
+  it.each(FOLDED_PATHS)('is true for %s, which a checkout that folds characters opens as a file of the list', relPath => {
+    for (const variant of [relPath, relPath.toLowerCase(), `./${relPath}`, relPath.replace(/\//g, '\\')]) {
+      expect(isOwnerMergePath(variant), variant).toBe(true);
+    }
+  });
+
+  it('still catches a path outside the checkout when folding changes its shape', () => {
+    // U+2024 folds to a dot, and `c:/.` no longer looks like a drive path, but the path as given does.
+    for (const relPath of ['c:/\u2024']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(true);
+    }
+  });
+
+  it('is false for non-ASCII names that do not fold to a listed one', () => {
+    for (const relPath of ['docs/p\u0159\u00edru\u010dka.md', 'docs/\u0161kola/x.md', 'src/\uff41.ts', 'docs/\u00dfx.md']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(false);
+    }
+  });
+
+  // The root of a harness or of the kit: a symbolic link or a file can take the place of the directory, and git lists
+  // that as one changed path with the root's name as its last segment.
+  const ROOTS = ['.claude', '.agents', '.gemini', '.codex', '.sdlc', '.github'];
+
+  it.each(ROOTS)('is true for the root %s itself, at the top and at any depth', root => {
+    const mixed = root.replace(/[a-z]/g, (c, i) => (i % 2 === 0 ? c.toUpperCase() : c));
+    for (const variant of [root, root.toUpperCase(), mixed, `./${root}`, `${root}/`, `apps/web/${root}`, `a/b/c/${root}`, `apps\\web\\${root}`]) {
+      expect(isOwnerMergePath(variant), variant).toBe(true);
+    }
+  });
+
+  it('is true for a root spelled with a character that folds', () => {
+    for (const relPath of ['.\u017fdlc', '.\uff43laude', 'apps/.agent\u017f']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(true);
+    }
+  });
+
+  it('is false for a name that only starts or ends like a root', () => {
+    for (const relPath of ['claude', '.claudex', 'x.claude', 'docs/.github.md', 'docs/.github-notes', 'src/github', 'a/sdlc', '.gitlab', '.agent', '.github/CODEOWNERS', 'docs/.codexes/x.md']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(false);
+    }
+  });
+
   it('is false for ordinary files and look-alikes', () => {
     for (const relPath of [
       'src/a.ts',
