@@ -154,22 +154,49 @@ const OWNER_MERGE_ROOTS: readonly string[] = ['.claude', '.agents', '.gemini', '
 const foldPath = (relPath: string): string => normalizePath(relPath).normalize('NFKC').toUpperCase().toLowerCase();
 
 /**
+ * Whether a file system that folds case and normalises names would open `relPath` under another name: the folded path
+ * is not the plain lower-case path. `package.j` + long s + `on` is such a path, and a PR that adds it overwrites
+ * `package.json` in a macOS checkout, while the globs of `merge.risk_paths` and `merge.security_paths` match the literal
+ * path and miss it. A name that folds to itself is not one. U+1E9E (capital sharp s) lower-cases to the same letter as
+ * the plain path does, but that letter folds to `ss`, so the folded form of the lower-case path is checked too.
+ */
+function opensAsAnotherName(relPath: string): boolean {
+  const plain = normalizePath(relPath).toLowerCase();
+  return foldPath(relPath) !== plain || foldPath(plain) !== plain;
+}
+
+/**
+ * On Windows a long name has a short alias (`CLAUDE~1`, `SDLC~1.YAM`), and git can list a changed file under either.
+ * A path segment that looks like one: a tilde and digits, then a dot or the end of the segment.
+ */
+const SHORT_NAME = /~\d+(\.|$)/;
+
+/** `relPath`, normalized, has a segment that looks like a Windows short name (`SHORT_NAME`). */
+const hasShortNameSegment = (relPath: string): boolean => normalizePath(relPath).split('/').some(segment => SHORT_NAME.test(segment));
+
+/**
  * Whether a change to `relPath` is always the owner's merge, whatever the config says: a protected file
  * (`isProtectedPath`: `sdlc.config.yaml`, `.sdlc/` except `.sdlc/agents/custom/`, the harness settings), a
- * GitHub Actions workflow under `.github/workflows/`, which runs with the repository's tokens, a file that
- * tells the agents what to do: a `CLAUDE.md`, `AGENTS.md` or `GEMINI.md` and the role, skill and command directories
- * of the harnesses, `.sdlc/agents/custom/` among them (`OWNER_MERGE_DIRS`), all at any depth, or a harness or kit
- * root itself (`OWNER_MERGE_ROOTS`), at any depth. The path is folded first (`foldPath`), so it is judged by what a
- * filesystem that folds names would open, and without regard to case.
+ * GitHub Actions workflow under `.github/workflows/` (or the directory itself, replaced by a link), which runs with the
+ * repository's tokens, a file that tells the agents what to do: a `CLAUDE.md`, `AGENTS.md` or `GEMINI.md` and the role,
+ * skill and command directories of the harnesses, `.sdlc/agents/custom/` among them (`OWNER_MERGE_DIRS`), all at any
+ * depth, or a harness or kit root itself (`OWNER_MERGE_ROOTS`), at any depth. The path is folded first (`foldPath`), so
+ * it is judged by what a filesystem that folds names would open, and without regard to case. A path whose name such a
+ * filesystem would read as another one (`opensAsAnotherName`) and a path with a Windows short-name segment
+ * (`hasShortNameSegment`) are the owner's merge too, whatever they are called: the files they stand for may be on the
+ * risk or security paths, which are matched against the literal path.
  */
 export function isOwnerMergePath(relPath: string): boolean {
   const path = foldPath(relPath);
   // The path as given stays on the list too: folding can only add to it. A folded name can change shape (`c:/\u2024`
   // becomes `c:/.`, which no longer looks like a path outside the checkout), and that must not drop what was caught.
   if (isProtectedPath(relPath) || isProtectedPath(path)) return true;
+  if (opensAsAnotherName(relPath) || hasShortNameSegment(relPath)) return true;
   const last = path.replace(/\/$/, '');
   return (
     path.startsWith('.github/workflows/') ||
+    last === '.github/workflows' ||
+    last.endsWith('/.github/workflows') ||
     OWNER_MERGE_DIRS.some(dir => inDirectory(path, dir)) ||
     INSTRUCTION_FILES.some(file => path === file || path.endsWith(`/${file}`)) ||
     OWNER_MERGE_ROOTS.some(root => last === root || last.endsWith(`/${root}`))

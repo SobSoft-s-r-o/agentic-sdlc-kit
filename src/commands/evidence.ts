@@ -52,13 +52,17 @@ export async function evidenceAdd(
 /** The longest reason a revocation takes, in characters: it is kept on the task and printed in a refusal. */
 const MAX_REASON_LENGTH = 300;
 
-/** A control character: U+0000 to U+001F, U+007F, and the line and paragraph separators U+2028 and U+2029. */
-const CONTROL_CHARACTER = /[\u0000-\u001f\u007f\u2028\u2029]/u;
+/**
+ * A character that has no place in one visible line: a control character (the C0 and C1 controls: U+0000 to U+001F and
+ * U+007F to U+009F, which hold the line break, NEL and CSI), a format character (the bidirectional overrides and isolates,
+ * the zero-width characters, the byte order mark) and the line and paragraph separators U+2028 and U+2029.
+ */
+const CONTROL_CHARACTER = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 
 /**
  * The reason of a revocation, trimmed: one line of at most 300 characters. It is kept on the task and repeated in
- * the refusal of later evidence, so it must not carry a line break or any other control character. Throws before
- * anything is read or written.
+ * the refusal of later evidence, so it must not carry a line break or any other control or format character (one that
+ * hides text or turns it around). Throws before anything is read or written.
  */
 function checkedReason(reason: string): string {
   const trimmed = reason.trim();

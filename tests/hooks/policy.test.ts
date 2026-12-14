@@ -402,8 +402,8 @@ describe('isOwnerMergePath', () => {
     }
   });
 
-  it('is false for names that are not on the list once folded', () => {
-    for (const relPath of ['src/a.ts', 'docs/claude.md.txt', 'docs/p\u0159\u00edru\u010dka.md', 'docs/\u0161kola/x.md', 'src/\uff41.ts', 'docs/\u00dfx.md']) {
+  it('is false for names that are not on the list and fold to themselves', () => {
+    for (const relPath of ['src/a.ts', 'docs/claude.md.txt', 'docs/p\u0159\u00edru\u010dka.md', 'docs/\u0161kola/x.md']) {
       expect(isOwnerMergePath(relPath), relPath).toBe(false);
     }
   });
@@ -427,6 +427,84 @@ describe('isOwnerMergePath', () => {
 
   it('is false for a name that only starts or ends like a root', () => {
     for (const relPath of ['claude', '.claudex', 'x.claude', 'docs/.github.md', 'docs/.github-notes', 'src/github', 'a/sdlc', '.gitlab', '.agent', '.github/CODEOWNERS', 'docs/.codexes/x.md']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(false);
+    }
+  });
+
+  // A path that a file system which folds case and normalises names would open under another name is the owner's
+  // merge: `mergeGates` matches the literal path against the risk and security globs, and such a checkout writes
+  // `package.j\u017fon` onto `package.json`.
+  const OPENS_AS_ANOTHER_NAME = [
+    'package.j\u017fon',
+    '\u017frc/hooks/x.ts',
+    'src/hooks/\u017f.ts',
+    'docs/stra\u00dfe.md',
+    'docs/STRA\u1e9eE.md',
+    'docs/stra\u1e9ee.md',
+    'docs/\u1e9e.md',
+    'docs/p\u0159\u00edru\u010dka.md'.normalize('NFD'),
+    'docs/\u00dcbersicht.md'.normalize('NFD'),
+    'docs/\u00b5.md',
+    'docs/\ufb01.md',
+    'docs/\u0131x.md',
+    'docs/\uff41.md',
+    'scripts/x\uff0ey',
+  ];
+
+  it.each(OPENS_AS_ANOTHER_NAME)('is true for %j, which a folding file system opens under another name', relPath => {
+    expect(isOwnerMergePath(relPath), relPath).toBe(true);
+    expect(isOwnerMergePath(`./${relPath}`), relPath).toBe(true);
+  });
+
+  it('is false for names that a folding file system opens as themselves', () => {
+    for (const relPath of [
+      'package.json',
+      'src/hooks/x.ts',
+      'docs/p\u0159\u00edru\u010dka.md',
+      'docs/\u00dcbersicht.md',
+      'docs/\u00fcbersicht.md',
+      'docs/\u0161kola/x.md',
+      'docs/\u4e2d\u6587.md',
+      'src/a.ts',
+      'docs/claude.md.txt',
+    ]) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(false);
+    }
+  });
+
+  // On Windows a long name has a short alias such as CLAUDE~1, and git can list the changed file under either.
+  it.each([
+    'CLAUDE~1/skills/x/SKILL.md',
+    'claude~1/skills/x/SKILL.md',
+    'GITHUB~1/workflows/ci.yml',
+    'SDLC~1.YAM',
+    'SDLC~1',
+    'apps/web/.CLAUDE~1/x',
+    'docs/NOTES~12.TXT',
+    'a/b/PACKAG~1.JSO',
+    'a/~1',
+    'x/y/z~9',
+    'CLAUDE~1\\skills\\x\\SKILL.md',
+    './CLAUDE~1/x',
+  ])('is true for %s: a segment that looks like a Windows short name', relPath => {
+    expect(isOwnerMergePath(relPath), relPath).toBe(true);
+  });
+
+  it('is false for a tilde that is not the start of a short name', () => {
+    for (const relPath of ['docs/a~b.md', 'src/x~.ts', 'notes/~1draft.md', 'docs/~notes.md', 'docs/a~b~c', 'docs/a~1b.md', 'docs/~/x', 'docs/a~1a/x.md']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(false);
+    }
+  });
+
+  it.each(['.github/workflows', '.GitHub/Workflows', 'apps/web/.github/workflows', './.github/workflows', '.github/workflows/', '.github\\workflows', '.github/workflow\u017f'])(
+    'is true for %s itself, which a symbolic link or a file can replace',
+    relPath => {
+      expect(isOwnerMergePath(relPath), relPath).toBe(true);
+    },
+  );
+
+  it('is false for a name that only starts or ends like .github/workflows', () => {
+    for (const relPath of ['.github/workflowsx', '.github/workflows-old', 'x.github/workflows', 'docs/workflows', 'workflows', '.github/workflow', '.github/CODEOWNERS']) {
       expect(isOwnerMergePath(relPath), relPath).toBe(false);
     }
   });

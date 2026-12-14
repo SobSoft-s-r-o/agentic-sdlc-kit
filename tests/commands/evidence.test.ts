@@ -177,6 +177,12 @@ describe('evidenceRevoke', () => {
     ['DEL', 'one\x7ftwo'],
     ['U+2028', 'one\u2028two'],
     ['U+2029', 'one\u2029two'],
+    ['NEL U+0085', 'one\u0085two'],
+    ['CSI U+009B', 'one\u009btwo'],
+    ['the right-to-left override U+202E', 'one\u202etwo'],
+    ['the isolate U+2066', 'one\u2066two'],
+    ['the zero-width space U+200B', 'one\u200btwo'],
+    ['the byte order mark U+FEFF', 'one\ufeff' + 'two'],
   ])('refuses a reason with %s, says it must be one line, and reads and writes nothing', async (_name, reason) => {
     const h = setup();
     const getTask = vi.spyOn(h.tracker, 'getTask');
@@ -200,6 +206,15 @@ describe('evidenceRevoke', () => {
   it('keeps a reason with other characters: accents, quotes, a link and an emoji', async () => {
     const h = setup();
     const reason = 'lost update: p\u0159\u00edli\u0161 \u017elu\u0165ou\u010dk\u00fd "k\u016f\u0148" https://x/r?a=1&b=2 \u{1f600}';
+
+    const state = await evidenceRevoke(h.ctx, 7, { kind: 'review', pr: 12, reason });
+
+    expect(state.revoked?.[0]?.reason).toBe(reason);
+  });
+
+  it('keeps typographic punctuation: apostrophes, curly quotes, dashes and an ellipsis', async () => {
+    const h = setup();
+    const reason = 'it\u2019s a \u201clost update\u201d \u2013 see r1 \u2026 (and r2); [x] {y} <z>';
 
     const state = await evidenceRevoke(h.ctx, 7, { kind: 'review', pr: 12, reason });
 
