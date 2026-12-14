@@ -441,12 +441,24 @@ describe('metrics', () => {
   it('prints one task with --issue, with what names it as the cause, and no total', async () => {
     await fill();
     const [text] = await sdlc(['metrics', '--issue', '7']);
-    expect(text).toContain('#7');
-    expect(text).not.toContain('#8\n');
-    expect(text).not.toContain('total');
+    expect(text!.split('\n')).toContain('#7');
+    expect(text!.split('\n')).not.toContain('#8');
+    expect(text!.split('\n')).not.toContain('total');
     expect(text).toContain('caused #12 (live)');
     const [json] = await sdlc(['metrics', '--issue', '7', '--json']);
     expect(JSON.parse(json!).tasks.map((task: { issue: number }) => task.issue)).toEqual([7]);
+  });
+
+  it('shows with --issue the categories that came back between that task and another, and no others', async () => {
+    await fill();
+    expect((await sdlc(['metrics', '--issue', '7']))[0]).toContain('repeated categories:\n  concurrency: #7, #8');
+    expect((await sdlc(['metrics', '--issue', '8']))[0]).toContain('repeated categories:\n  concurrency: #7, #8');
+    expect(JSON.parse((await sdlc(['metrics', '--issue', '8', '--json']))[0]!).repeatedCategories).toEqual([{ category: 'concurrency', issues: [7, 8] }]);
+    write('h.json', [{ severity: 'important', title: 'Other', paths: [], category: 'naming' }]);
+    await sdlc(['review', 'record', '9', '--kind', 'final', '--verdict', 'changes', '--findings', 'h.json', '--head', HEAD]);
+    const [nine] = await sdlc(['metrics', '--issue', '9']);
+    expect(nine).not.toContain('repeated categories');
+    expect(JSON.parse((await sdlc(['metrics', '--issue', '9', '--json']))[0]!).repeatedCategories).toEqual([]);
   });
 
   it('says so when there is nothing to show', async () => {

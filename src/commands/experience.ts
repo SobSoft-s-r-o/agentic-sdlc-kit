@@ -312,9 +312,13 @@ async function showMetrics(context: ExperienceContext, options: { issue?: string
   const root = ledgerRoot(context);
   const only = options.issue === undefined ? undefined : parseIssueNumber(options.issue);
   const ledger = await readLedger(root);
-  // One task: its own records, and the origins that name it as the cause.
+  // One task: its own records, and the origins that name it as the cause. A category that came back is a thing between tasks,
+  // so those are found in the whole ledger and only the ones that involve this task are kept.
   const records = only === undefined ? ledger.records : ledger.records.filter(record => record.issue === only || (record.type === 'origin' && record.causedBy === only));
   const metrics = computeMetrics(records);
+  if (only !== undefined) {
+    metrics.repeatedCategories = computeMetrics(ledger.records).repeatedCategories.filter(({ issues }) => issues.includes(only));
+  }
   return { data: { ...metrics, skipped: ledger.skipped, repeats: ledger.repeats }, text: formatMetrics(metrics, ledger, only) };
 }
 
