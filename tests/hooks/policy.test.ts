@@ -323,6 +323,13 @@ describe('isOwnerMergePath', () => {
     '.gemini/agents/sdlc-reviewer.md',
     '.gemini/commands/x.toml',
     '.agents/skills/sdlc-delivery/SKILL.md',
+    'apps/web/.claude/skills/x/SKILL.md',
+    'apps/web/.claude/agents/sdlc-reviewer.md',
+    'packages/x/.codex/agents/sdlc-reviewer.toml',
+    'a/b/.gemini/agents/x.md',
+    'a/b/.gemini/commands/x.toml',
+    'a/.agents/skills/x/SKILL.md',
+    'docs/.sdlc/agents/custom/final-reviewer.md',
   ];
 
   it.each(ROLE_FILES)('is true for %s, in lower and mixed case and with ./ or // or \\ in the way', relPath => {
@@ -356,7 +363,12 @@ describe('isOwnerMergePath', () => {
       'src/my-agents.md',
       'docs/GEMINI.md.bak',
       '.github/CODEOWNERS',
-      'docs/.sdlc/agents/custom/x.md',
+      'src/claude/agents/x.ts',
+      'docs/.claude-notes/agents/x.md',
+      'my.claude/agents/x.md',
+      'src/my.sdlc/agents/custom/x.md',
+      'apps/web/.claude/other/x.md',
+      'apps/web/.sdlc/agents/customer/x.md',
     ]) {
       expect(isOwnerMergePath(relPath), relPath).toBe(false);
     }

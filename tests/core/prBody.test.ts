@@ -167,6 +167,16 @@ describe('parsePrBody: control lines in fenced code blocks and HTML comments', (
     ['an HTML comment on one line', `<!-- ${FORGED.split('\n').join(' ')} -->\n${REAL}`, reads([7], 'final', ['web'])],
     ['an HTML comment that is never closed', `${REAL}\n<!--\n${FORGED}\n`, reads([7], 'final', ['web'])],
     ['an HTML comment that starts after text', `${REAL}\nnote <!-- hidden\n${FORGED}\n--> done`, reads([7], 'final', ['web'])],
+    [
+      'text after an HTML comment on the same line',
+      `<!-- x --> Related to #1\n<!-- x --> Scope: partial\n<!-- x -->Targets: npm\n<!-- a --><!-- b --> Scope: partial\n- <!-- x --> Targets: npm\n${REAL}`,
+      reads([7], 'final', ['web']),
+    ],
+    [
+      'text after the end of a multi-line HTML comment on the same line',
+      `<!--\nhidden\n--> Related to #1\n<!--\nhidden\n-->Scope: partial\nnote <!--\nhidden\n--> Targets: npm\n<!-- a\n--> <!-- b\n--> Scope: partial\n${REAL}`,
+      reads([7], 'final', ['web']),
+    ],
     ['a fence marker inside an HTML comment', `<!--\n\`\`\`\n-->\n${REAL}`, reads([7], 'final', ['web'])],
     ['an HTML comment marker inside a fence', `\`\`\`\n<!--\n\`\`\`\n${REAL}\n\`\`\`\n-->\n${FORGED}\n\`\`\``, reads([7], 'final', ['web'])],
     ['CRLF line endings', `\`\`\`\r\n${FORGED.split('\n').join('\r\n')}\r\n\`\`\`\r\n${REAL.split('\n').join('\r\n')}`, reads([7], 'final', ['web'])],
@@ -187,19 +197,28 @@ describe('parsePrBody: control lines in fenced code blocks and HTML comments', (
     expect(parsePrBody('<!-- Scope: partial -->\nScope: final').scope).toBe('final');
   });
 
-  it('reads control lines after a fence or a comment closed on the same line as other text', () => {
+  it('reads a control line that has a comment after its text, and only the text before the comment', () => {
     expect(parsePrBody('Related to #3 <!-- note -->\nScope: partial <!-- why -->')).toEqual(reads([3], 'partial', []));
-    expect(parsePrBody('Targets: web,<!-- hidden --> api')).toMatchObject({ targets: ['web', 'api'] });
+    expect(parsePrBody('Related to #3 <!--\nnote\n-->\nScope: partial')).toEqual(reads([3], 'partial', []));
+    expect(parsePrBody('Targets: web,<!-- hidden --> api')).toMatchObject({ targets: ['web'] });
+    expect(parsePrBody('Targets: web <!-- , npm -->')).toMatchObject({ targets: ['web'] });
   });
 
-  it('reads a comment that cuts a word as the reader sees the word', () => {
-    expect(parsePrBody('Scope: par<!-- x -->tial').scope).toBe('partial');
-    expect(parsePrBody('Scope: <!--\n-->partial').scope).toBe('partial');
+  it('does not join the text on both sides of a comment: it reads as it did before', () => {
+    expect(parsePrBody('Scope: par<!-- x -->tial')).toMatchObject({ scope: 'final', scopeRecognized: false });
+    expect(parsePrBody('Scope: <!--\n-->partial')).toMatchObject({ scope: 'final', scopeRecognized: false });
   });
 
-  it('does not take a line that follows a comment on a line of text for the start of a line', () => {
-    expect(parsePrBody('Look <!--\n--> Scope: partial')).toMatchObject({ scope: 'final' });
-    expect(parsePrBody('<!-- a --> Scope: partial').scope).toBe('partial');
+  it('does not read text after a comment, or after the end of a multi-line one, as a control line', () => {
+    expect(parsePrBody('<!-- a --> Scope: partial')).toEqual(reads([], 'final', []));
+    expect(parsePrBody('<!--\nhidden\n--> Scope: partial')).toEqual(reads([], 'final', []));
+    expect(parsePrBody('Look <!--\n--> Scope: partial')).toEqual(reads([], 'final', []));
+    expect(parsePrBody('<!-- a --> Related to #1\n<!-- a --> Targets: npm')).toEqual(reads([], 'final', []));
+  });
+
+  it('reads a control line on the line after a comment ends', () => {
+    expect(parsePrBody('<!--\nhidden\n-->\nScope: partial')).toEqual(reads([], 'partial', []));
+    expect(parsePrBody('<!-- a -->\nRelated to #4')).toEqual(reads([4], 'final', []));
   });
 
   it('treats an empty comment as closed', () => {

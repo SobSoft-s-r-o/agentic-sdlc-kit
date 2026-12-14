@@ -113,7 +113,8 @@ export function isProtectedPath(relPath: string): boolean {
 /**
  * Directories whose files steer the agents: custom roles and the rendered roles, instructions and skills of
  * each harness. An agent may edit them (they are not protected), but a change to one is the owner's merge: they
- * are what a later session is told to do. Lower case, relative to the checkout root.
+ * are what a later session is told to do. Lower case. Matched at any depth of a checkout, since a subproject may
+ * hold its own, as the harness settings and the instruction files are.
  */
 const OWNER_MERGE_DIRS: readonly string[] = [
   '.sdlc/agents/custom/',
@@ -132,15 +133,15 @@ const INSTRUCTION_FILES: readonly string[] = ['claude.md', 'agents.md', 'gemini.
  * Whether a change to `relPath` is always the owner's merge, whatever the config says: a protected file
  * (`isProtectedPath`: `sdlc.config.yaml`, `.sdlc/` except `.sdlc/agents/custom/`, the harness settings), a
  * GitHub Actions workflow under `.github/workflows/`, which runs with the repository's tokens, or a file that
- * tells the agents what to do: `.sdlc/agents/custom/`, a `CLAUDE.md`, `AGENTS.md` or `GEMINI.md` anywhere, and the
- * role, skill and command directories of the harnesses (`OWNER_MERGE_DIRS`). Without regard to case.
+ * tells the agents what to do: a `CLAUDE.md`, `AGENTS.md` or `GEMINI.md` and the role, skill and command directories
+ * of the harnesses, `.sdlc/agents/custom/` among them (`OWNER_MERGE_DIRS`), all at any depth. Without regard to case.
  */
 export function isOwnerMergePath(relPath: string): boolean {
   if (isProtectedPath(relPath)) return true;
   const path = normalizePath(relPath).toLowerCase();
   return (
     path.startsWith('.github/workflows/') ||
-    OWNER_MERGE_DIRS.some(dir => path.startsWith(dir)) ||
+    OWNER_MERGE_DIRS.some(dir => path.startsWith(dir) || path.includes(`/${dir}`)) ||
     INSTRUCTION_FILES.some(file => path === file || path.endsWith(`/${file}`))
   );
 }

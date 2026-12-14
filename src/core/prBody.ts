@@ -16,20 +16,41 @@ const FENCE_OPEN = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})(.*)$/s;
 const FENCE_CLOSE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
 
 /**
- * The text of `text` that is neither in a fenced code block nor in an HTML comment, which is what a
- * reader of the rendered PR body sees as plain lines. A fence is closed by a run of the same
- * character that is at least as long as the one that opened it, and an HTML comment ends at `-->`;
- * either one that is never closed runs to the end of the text. Inside a fence a `<!--` is only text,
- * and inside a comment a fence marker is only text. The text of a comment is dropped and the text
- * around it is joined, so `Scope: par<!-- x -->tial` reads as `Scope: partial`. Pure string work: the
- * body is only looked at, never run.
+ * Whether an HTML comment is still open at the end of `text`. `open` says whether one was open at its start. A
+ * comment ends at `-->`; `<!-->` and `<!--->` are complete, empty comments, so the end is looked for from the `--`.
+ */
+function commentOpenAfter(text: string, open: boolean): boolean {
+  let rest = text;
+  let inside = open;
+  for (;;) {
+    if (inside) {
+      const end = rest.indexOf('-->');
+      if (end < 0) return true;
+      rest = rest.slice(end + 3);
+      inside = false;
+      continue;
+    }
+    const start = rest.indexOf('<!--');
+    if (start < 0) return false;
+    const end = rest.indexOf('-->', start + 2);
+    if (end < 0) return true;
+    rest = rest.slice(end + 3);
+  }
+}
+
+/**
+ * The lines of `text` that a control line can come from: the ones outside fenced code blocks and HTML comments,
+ * which a reader of the rendered PR body sees as lines of text. A fence is closed by a run of the same character
+ * that is at least as long as the one that opened it, and an HTML comment ends at `-->`; either one that is never
+ * closed runs to the end of the text. Inside a fence a `<!--` is only text, and inside a comment a fence marker is
+ * only text. A control line must start its own line as written, so of a line that holds a comment only the text
+ * before the comment is kept: the text after it is not a control line, and neither is the rest of a line that a
+ * comment from an earlier line ends on. Pure string work: the body is only looked at, never run.
  */
 function outsideFencesAndComments(text: string): string {
   const lines: string[] = [];
   let fence: string | undefined;
   let inComment = false;
-  /** The text of the current line before the comment that is still open. */
-  let before = '';
 
   for (const line of text.split('\n')) {
     if (fence !== undefined) {
@@ -37,42 +58,21 @@ function outsideFencesAndComments(text: string): string {
       if (close?.[0] === fence[0] && close.length >= fence.length) fence = undefined;
       continue;
     }
-
-    let rest = line;
-    let kept = '';
     if (inComment) {
-      const end = line.indexOf('-->');
-      if (end < 0) continue;
-      rest = line.slice(end + 3);
-      kept = before;
-      inComment = false;
-    } else {
-      const opening = FENCE_OPEN.exec(line);
-      if (opening !== null && !(opening[1]![0] === '`' && opening[2]!.includes('`'))) {
-        fence = opening[1];
-        continue;
-      }
+      inComment = commentOpenAfter(line, true);
+      continue;
     }
 
-    for (;;) {
-      const start = rest.indexOf('<!--');
-      if (start < 0) {
-        kept += rest;
-        break;
-      }
-      kept += rest.slice(0, start);
-      // `<!-->` and `<!--->` are complete, empty comments, so the end is looked for from the `--`.
-      const end = rest.indexOf('-->', start + 2);
-      if (end < 0) {
-        inComment = true;
-        before = kept;
-        break;
-      }
-      rest = rest.slice(end + 3);
+    const opening = FENCE_OPEN.exec(line);
+    if (opening !== null && !(opening[1]![0] === '`' && opening[2]!.includes('`'))) {
+      fence = opening[1];
+      continue;
     }
-    if (!inComment) lines.push(kept);
+
+    const comment = line.indexOf('<!--');
+    lines.push(comment < 0 ? line : line.slice(0, comment));
+    if (comment >= 0) inComment = commentOpenAfter(line.slice(comment), false);
   }
-  if (inComment) lines.push(before);
   return lines.join('\n');
 }
 
