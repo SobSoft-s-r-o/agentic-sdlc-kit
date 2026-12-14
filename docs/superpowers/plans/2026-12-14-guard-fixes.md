@@ -135,7 +135,9 @@ The work index of this task (kept here, so the touch list stays inside its limit
 - Final fix wave (49c3b96, 9cf673e, d89ee4d, b96892a, f033255): G3 taken out; owner-merge paths fold Unicode case and match a harness root replaced by a link; 16 more control files on this repository's risk paths; `evidence revoke` checks its reason (one line, at most 300 characters), adds no second entry for the same commit and names the commit it revoked.
 - Re-review of ce5bf96: final review `Verdict: ready`; security review one important finding left (risk and security paths are matched without Unicode folding, so `package.jſon` was nobody's path).
 - Second round (6a3c518): a path that a case-folding file system would open under another name, a path with a Windows short-name segment and `.github/workflows` as one path are the owner's merge; the revoke reason refuses every control and format character.
-- Next: gate run, re-review of the second round, pull request, handoff to the owner (this pull request is the owner's merge).
+- Re-review of b758b07: final review `Verdict: ready`; security review one important finding left (risk and security paths are matched with exact case, so `Package.json` was nobody's path). The fix belongs in `src/core/mergeGates.ts`, which this plan froze; the owner allowed that file for this one change (the question is on issue #62).
+- Third round (8f26926): `matchingFiles` also matches a path against the risk and security paths after case folding. The plan's `touch` list is still matched exactly.
+- Next: gate run, re-review of the third round, pull request, handoff to the owner (this pull request is the owner's merge).
 
 ## Ready block
 
