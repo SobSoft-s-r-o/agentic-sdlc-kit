@@ -522,7 +522,7 @@ export function eventKey(record: LedgerRecord, findings: readonly FindingRecord[
   return createHash('sha256').update(canonical([content, covered])).digest('hex');
 }
 
-/** A record of an event, as its place in a list: the record that heads the event, and the findings that belong to it. */
+/** An event as places in a list of records: the place of the record that heads it, and the places of the findings that belong to it. */
 interface EventSlot { key: string; head: number; findings: number[] }
 
 /** The events of `records`: a review with the findings that name it is one event, every other record (a finding without its review too) is one alone. */
@@ -538,7 +538,7 @@ function eventSlots(records: readonly LedgerRecord[]): EventSlot[] {
   records.forEach((record, index) => {
     if (record.type === 'finding' && reviews.has(record.review)) return;
     const findings = record.type === 'review' ? findingsOf.get(record.id) ?? [] : [];
-    slots.push({ key: eventKey(record, findings.map(at => records[at] as FindingRecord)), head: index, findings });
+    slots.push({ key: eventKey(record, findings.map(position => records[position] as FindingRecord)), head: index, findings });
   });
   return slots;
 }

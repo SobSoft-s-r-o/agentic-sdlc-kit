@@ -12,6 +12,13 @@ export const LEDGER_FILE = 'ledger.jsonl';
  */
 const MAX_LINE = 65_536;
 
+/** What the ledger holds: its records, each event once; the lines that could not be read; and how many events were there more than once. */
+export interface LedgerRead {
+  records: LedgerRecord[];
+  skipped: { line: number; problem: string }[];
+  repeats: number;
+}
+
 /** What a failed file operation says: what was done to which path and the error code, never the content of the file. */
 function failure(what: string, path: string, error: unknown): LedgerError {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
@@ -29,12 +36,12 @@ async function loadText(path: string): Promise<string | undefined> {
 }
 
 /** The ledger a text holds. A line that is no record is skipped and reported with its number, and never throws. */
-function parseLedger(text: string | undefined): { records: LedgerRecord[]; skipped: { line: number; problem: string }[]; repeats: number } {
+function parseLedger(text: string | undefined): LedgerRead {
   const lines = text === undefined || text === '' ? [] : text.split('\n');
   // A text that ends with a line feed ends with an empty piece, which is no line.
   if (lines.at(-1) === '') lines.pop();
   const read: LedgerRecord[] = [];
-  const skipped: { line: number; problem: string }[] = [];
+  const skipped: LedgerRead['skipped'] = [];
   lines.forEach((line, index) => {
     const skip = (problem: string): void => void skipped.push({ line: index + 1, problem });
     if (line.length > MAX_LINE) return skip(`the line is longer than ${MAX_LINE} characters`);
@@ -57,7 +64,7 @@ function parseLedger(text: string | undefined): { records: LedgerRecord[]; skipp
  * The records of the ledger of the repository at `root`, oldest first, each event once, with the lines that could not be read and how many
  * events were there more than once (`repeats`). No file is no records. Rejects with a `LedgerError` that names the path when the file cannot be read.
  */
-export async function readLedger(root: string): Promise<{ records: LedgerRecord[]; skipped: { line: number; problem: string }[]; repeats: number }> {
+export async function readLedger(root: string): Promise<LedgerRead> {
   return parseLedger(await loadText(cachePath(root, LEDGER_FILE)));
 }
 
