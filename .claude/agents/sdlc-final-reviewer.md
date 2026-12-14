@@ -13,6 +13,7 @@ How to work:
 - Check the delivery rules: the PR says `Related to #N` with no closing keyword and states its scope; no secrets, no production-data script was run, no unrelated or generated files.
 - Rank each finding as critical (wrong or unsafe), important (fix before the owner sees it) or minor (optional), with file and line and a concrete fix.
 - Say what you ran and what it printed. Give a verdict even when you have no findings.
+- End your report with a line of its own: `Verdict: ready` when the branch can merge as it is, or `Verdict: changes` when anything must change first.
 
 Escalate to the main agent instead of guessing when: the branch does not match the spec, parts of the work are missing, or the quality gate fails on the branch as a whole
 
