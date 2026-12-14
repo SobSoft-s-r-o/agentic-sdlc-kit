@@ -160,7 +160,7 @@ describe('parsePrBody: control lines in fenced code blocks and HTML comments', (
     ['a longer fence that a shorter one does not close', `\`\`\`\`\n${FORGED}\n\`\`\`\n${FORGED}\n\`\`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
     ['a backtick fence that a tilde fence does not close', `\`\`\`\n${FORGED}\n~~~\n${FORGED}\n\`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
     ['a fence whose info string holds a line separator', `\`\`\`a\u2028b\n${FORGED}\n\`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
-    ['a fence in a list item', `- \`\`\`\n  ${FORGED.split('\n').join('\n  ')}\n  \`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
+    ['a fence that opens on a list marker', `${REAL}\n- \`\`\`\n  ${FORGED.split('\n').join('\n  ')}\n  \`\`\`\n${FORGED}`, reads([7], 'final', ['web'])],
     ['an indented fence', `  \`\`\`\n  ${FORGED.split('\n').join('\n  ')}\n  \`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
     ['a fence closed by a longer fence', `\`\`\`\n${FORGED}\n\`\`\`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
     ['an HTML comment over several lines', `<!--\n${FORGED}\n-->\n${REAL}`, reads([7], 'final', ['web'])],
@@ -174,9 +174,22 @@ describe('parsePrBody: control lines in fenced code blocks and HTML comments', (
     ],
     [
       'text after the end of a multi-line HTML comment on the same line',
-      `<!--\nhidden\n--> Related to #1\n<!--\nhidden\n-->Scope: partial\nnote <!--\nhidden\n--> Targets: npm\n<!-- a\n--> <!-- b\n--> Scope: partial\n${REAL}`,
+      `${REAL}\n<!--\nhidden\n--> Related to #1\n<!--\nhidden\n-->Scope: partial\n<!-- a\n--> <!-- b\n<!-- c\n--> Targets: npm\nnote <!--\nhidden\n--> Targets: npm`,
       reads([7], 'final', ['web']),
     ],
+    ['an indented closer that does not close the fence', `\`\`\`\n    \`\`\`\n${FORGED}\n\`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
+    ['a tab-indented closer that does not close the fence', `\`\`\`\n\t\`\`\`\n${FORGED}\n\`\`\`\n${REAL}`, reads([7], 'final', ['web'])],
+    ['an indented opener that the renderer takes for code (the parity flips)', `${REAL}\nIntro\n\n    \`\`\`\n\`\`\`\n${FORGED}\n\`\`\``, reads([7], 'final', ['web'])],
+    ['an inline comment over a fence opener', `${REAL}\nnote <!--\n\`\`\`\n-->\n${FORGED}\n\`\`\``, reads([7], 'final', ['web'])],
+    ['a list-item fence ended by a dedent', `${REAL}\n- \`\`\`\n  x\n \`\`\`\n${FORGED}`, reads([7], 'final', ['web'])],
+    ['a fence on its own line under a list item, ended by a dedent', `${REAL}\n- item\n  \`\`\`\n  x\n \`\`\`\n${FORGED}\n\`\`\``, reads([7], 'final', ['web'])],
+    ['a backtick fence whose info string holds a backtick', `${REAL}\n\`\`\` a\`b\n\`\`\`\n${FORGED}\n\`\`\``, reads([7], 'final', ['web'])],
+    ['an indented fence whose lines are indented less than its opener', `${REAL}\n   \`\`\`\n${FORGED}\n   \`\`\``, reads([7], 'final', ['web'])],
+    ['a fence under a link reference definition', `${REAL}\n[foo]:\n\`\`\`\nx\n\`\`\`\n${FORGED}\n\`\`\``, reads([7], 'final', ['web'])],
+    ['a fence under a raw HTML line', `${REAL}\n<div>\n\`\`\`\nx\n\n\`\`\`\n${FORGED}\n\`\`\``, reads([7], 'final', ['web'])],
+    ['a fence under an empty comment', `${REAL}\n<!-->\n\`\`\`\n-->\n${FORGED}\n\`\`\``, reads([7], 'final', ['web'])],
+    ['a fence in a block quote', `${REAL}\n> \`\`\`\n> x\n${FORGED}`, reads([7], 'final', ['web'])],
+    ['a second comment that is not closed on its line', `${REAL}\ntext <!-- a --> <!-- b\n${FORGED}\n-->`, reads([7], 'final', ['web'])],
     ['a fence marker inside an HTML comment', `<!--\n\`\`\`\n-->\n${REAL}`, reads([7], 'final', ['web'])],
     ['an HTML comment marker inside a fence', `\`\`\`\n<!--\n\`\`\`\n${REAL}\n\`\`\`\n-->\n${FORGED}\n\`\`\``, reads([7], 'final', ['web'])],
     ['CRLF line endings', `\`\`\`\r\n${FORGED.split('\n').join('\r\n')}\r\n\`\`\`\r\n${REAL.split('\n').join('\r\n')}`, reads([7], 'final', ['web'])],
@@ -184,6 +197,20 @@ describe('parsePrBody: control lines in fenced code blocks and HTML comments', (
 
   it.each(HOSTILE)('ignores the forged lines in %s and reads the real ones outside', (_name, body, expected) => {
     expect(parsePrBody(body)).toEqual(expected);
+  });
+
+  const PLAIN: Array<[string, string]> = [
+    ['a fence indented two spaces under a list item, closed at the same indentation', `- item\n  \`\`\`\n  ${FORGED.split('\n').join('\n  ')}\n  \`\`\`\n${REAL}`],
+    ['a fence after a blank line under raw HTML, as in a details block', `<details>\n<summary>Logs</summary>\n\n\`\`\`\n${FORGED}\n\`\`\`\n\n</details>\n\n${REAL}`],
+    ['a comment opened and closed on one line', `<!-- ${FORGED.split('\n').join(' ')} -->\n${REAL}`],
+    ['a comment on a line of text, closed on that line', `Intro <!-- ${FORGED.split('\n').join(' ')} -->\n${REAL}`],
+    ['a comment at column 0 that closes some lines later', `<!--\n${FORGED}\nmore\n\n-->\n${REAL}`],
+    ['a tilde fence closed by a longer tilde fence', `~~~\n${FORGED}\n~~~~\n${REAL}`],
+    ['a fence indented three spaces, its lines indented as far', `   \`\`\`\n   ${FORGED.split('\n').join('\n   ')}\n   \`\`\`\n${REAL}`],
+  ];
+
+  it.each(PLAIN)('reads the real lines that follow %s, and not the forged ones in it', (_name, body) => {
+    expect(parsePrBody(body)).toEqual(reads([7], 'final', ['web']));
   });
 
   it('does not let a forged line stand in for a missing real one', () => {
@@ -199,7 +226,7 @@ describe('parsePrBody: control lines in fenced code blocks and HTML comments', (
 
   it('reads a control line that has a comment after its text, and only the text before the comment', () => {
     expect(parsePrBody('Related to #3 <!-- note -->\nScope: partial <!-- why -->')).toEqual(reads([3], 'partial', []));
-    expect(parsePrBody('Related to #3 <!--\nnote\n-->\nScope: partial')).toEqual(reads([3], 'partial', []));
+    expect(parsePrBody('Related to #3 <!--\nnote\n-->\nScope: partial')).toEqual(reads([3], 'final', []));
     expect(parsePrBody('Targets: web,<!-- hidden --> api')).toMatchObject({ targets: ['web'] });
     expect(parsePrBody('Targets: web <!-- , npm -->')).toMatchObject({ targets: ['web'] });
   });
@@ -226,15 +253,33 @@ describe('parsePrBody: control lines in fenced code blocks and HTML comments', (
     expect(parsePrBody('<!--->\nScope: partial').scope).toBe('partial');
   });
 
-  it('does not take inline code, a backtick run with a backtick after it or fewer than three for a fence', () => {
-    for (const opener of ['```inline``` text', '``', '~~', '`` `x`', '```a`b']) {
+  it('does not take fewer than three fence characters, or a marker after text, for a fence', () => {
+    for (const opener of ['``', '~~', '`` `x`', 'text ```', 'text ~~~']) {
       expect(parsePrBody(`${opener}\n${REAL}`), opener).toEqual(reads([7], 'final', ['web']));
     }
   });
 
-  it('does not take a fence marker after text or inside a blockquote for a fence', () => {
-    expect(parsePrBody(`text \`\`\`\n${REAL}`)).toEqual(reads([7], 'final', ['web']));
-    expect(parsePrBody(`> \`\`\`\n${REAL}`)).toEqual(reads([7], 'final', ['web']));
+  it('hides the rest of the body at a fence-looking line that GitHub may not read as a fence', () => {
+    for (const opener of ['```inline``` text', '```a`b', '> ```', '- ```', '1. ```', '* ~~~', '    ```', '\t```', '    ~~~', '> - ```']) {
+      expect(parsePrBody(`${REAL}\n${opener}\n${FORGED}`), opener).toEqual(reads([7], 'final', ['web']));
+      expect(parsePrBody(`${opener}\n${REAL}`), opener).toEqual(reads([], 'final', []));
+    }
+  });
+
+  it('hides the rest of the body at a comment that starts after text and is not closed on its line', () => {
+    expect(parsePrBody('Related to #1 <!--\nScope: partial')).toEqual(reads([1], 'final', []));
+    expect(parsePrBody('  <!-- note\nScope: partial\n-->\nTargets: npm')).toEqual(reads([], 'final', []));
+  });
+
+  it('opens a fence only after a blank line when a raw HTML line or a link reference sits above it', () => {
+    expect(parsePrBody(`<div>\n\n\`\`\`\n${FORGED}\n\`\`\`\n${REAL}`)).toEqual(reads([7], 'final', ['web']));
+    expect(parsePrBody(`   <p>x</p>\n\`\`\`\n${FORGED}\n\`\`\`\n${REAL}`)).toEqual(reads([], 'final', []));
+    expect(parsePrBody(`[a]: /b\n\`\`\`\n${FORGED}\n\`\`\`\n${REAL}`)).toEqual(reads([], 'final', []));
+    expect(parsePrBody(`    <p>x</p>\n\`\`\`\n${FORGED}\n\`\`\`\n${REAL}`)).toEqual(reads([7], 'final', ['web']));
+  });
+
+  it('reads the real lines at the top of a body above any code block', () => {
+    expect(parsePrBody(`${REAL}\n\n\`\`\`\ncode\n\`\`\`\n\n- <details>\n\n    \`\`\`\nmore`)).toEqual(reads([7], 'final', ['web']));
   });
 
   it('does not take a closing fence with text after it for a close', () => {
