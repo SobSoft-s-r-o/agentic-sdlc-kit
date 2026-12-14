@@ -132,3 +132,10 @@ Running total of subagent tokens reported by the harness: 1,378,284 before revis
 - `sdlc release plan` was run once to read the state: 0.6.0 -> 0.6.1, member #62, "Ready for a candidate". The command writes the milestone `v0.6.1`. No candidate, tag or release: only on the owner's explicit approval.
 - The worktrees of #59, #63 and #67 are still based on 9c3d751: merge `origin/main` into each (no rebase) before its work starts.
 - Blocked on the owner: the approval of the plan of #59 (the `/approve` comment on issue #59).
+
+### 2026-12-15, #59 implemented
+
+- The owner typed `/approve #59`; the prompt hook could not record it (it answers the phase a task is in, and #59 was in implementation), so the approval of the plan of revision 2 is recorded with `--unverified`. The merge gates do not look at the source of the approval, and no gap is recorded on #59.
+- Both tasks of the records plan are built (`cdbea23..b377b15`); the task's index `59-index.md` has the detail. Touch list: all 18 changed files are inside it.
+- Cost: one developer, fresh for Task 1 (245 K tokens) and resumed for Task 2 (the harness reported 154 K for the resume, less than the earlier total, so it is counted as the resume's own): about 0.40 M. Program total: about 2.25 M subagent tokens.
+- Next: gate, one whole-branch review (opus), pull request, `sdlc merge`.
