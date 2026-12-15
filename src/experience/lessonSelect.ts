@@ -20,7 +20,7 @@ const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/gu;
 
 const compareText = (x: string, y: string): number => (x < y ? -1 : x > y ? 1 : 0);
 
-/** The predicate of a pattern; a pattern the kit cannot read (a lesson built by hand, never one that `parseLesson` gave) matches nothing. */
+/** The predicate of one pattern; a pattern the kit cannot read (a lesson built by hand, never one that `parseLesson` gave) matches nothing. */
 function matcher(pattern: string): ((path: string) => boolean) | undefined {
   try {
     return compileGlob(pattern);
@@ -28,6 +28,12 @@ function matcher(pattern: string): ((path: string) => boolean) | undefined {
     if (error instanceof GlobError) return undefined;
     throw error;
   }
+}
+
+/** Whether a path is matched by at least one of `patterns`, as the kit matches a pattern (`compileGlob`). */
+export function pathMatcher(patterns: readonly string[]): (path: string) => boolean {
+  const matchers = patterns.flatMap(pattern => matcher(pattern) ?? []);
+  return path => matchers.some(matches => matches(path));
 }
 
 /**
@@ -41,8 +47,8 @@ export function selectLessons(input: { lessons: readonly Lesson[]; role: string;
   const ranked: { lesson: Lesson; files: number; category: boolean }[] = [];
   for (const lesson of input.lessons) {
     if (lesson.status !== 'active' || !lesson.roles.includes(input.role)) continue;
-    const matchers = lesson.paths.flatMap(pattern => matcher(pattern) ?? []);
-    const matched = files.filter(file => matchers.some(matches => matches(file))).length;
+    const matches = pathMatcher(lesson.paths);
+    const matched = files.filter(matches).length;
     const category = lesson.categories.some(each => wanted.has(each));
     if (matched > 0 || category) ranked.push({ lesson, files: matched, category });
   }

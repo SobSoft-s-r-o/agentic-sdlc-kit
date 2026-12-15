@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { buildOrigin, buildResolution, buildReview, buildRuling, type LedgerRecord, type NewFinding, type RecordSource, type Verdict } from '../../src/core/ledger.js';
-import { computeMetrics } from '../../src/experience/metrics.js';
+import { buildOrigin, buildResolution, buildReview, buildRuling, buildServed, type LedgerRecord, type NewFinding, type RecordSource, type Verdict } from '../../src/core/ledger.js';
+import type { Lesson } from '../../src/experience/lessonFile.js';
+import { computeMetrics, lessonMetrics } from '../../src/experience/metrics.js';
 import { EXPERIENCE_ENV, experienceOn } from '../../src/experience/switch.js';
 
 const critical: NewFinding = { severity: 'critical', title: 'Lost update when two writers flush', paths: ['src/a.ts'], category: 'concurrency' };
@@ -294,6 +295,132 @@ describe('computeMetrics', () => {
   it('can be written as JSON and read back as it is', () => {
     const m = computeMetrics([...review(7, '__proto__', 'changes', [critical]), buildOrigin({ issue: 9, at: tick(), causedBy: 7 })]);
     expect(JSON.parse(JSON.stringify(m))).toEqual(m);
+  });
+});
+
+describe('the served record in computeMetrics (#63)', () => {
+  const served = buildServed({ issue: 12, at: tick(), role: 'developer', lessons: ['two-writers-one-file'], digest: 'ab'.repeat(32) });
+
+  it('names its task, and counts nothing else', () => {
+    const m = computeMetrics([served]);
+    expect(m.tasks.map(t => t.issue)).toEqual([12]);
+    expect(m.tasks[0]).toEqual({ issue: 12, live: computeMetrics([]).total.live, backfill: computeMetrics([]).total.backfill });
+    expect(computeMetrics([served, ...review(12, 's1', 'pass', [])]).tasks[0]!.live.reviews).toBe(1);
+  });
+
+  it('changes no number of a ledger that has none', () => {
+    const records = [...review(7, 's1', 'changes', [critical]), buildOrigin({ issue: 9, at: tick(), causedBy: 7 })];
+    expect(computeMetrics([...records, buildServed({ issue: 7, at: tick(), role: 'developer', lessons: ['a-lesson'], digest: 'cd'.repeat(32) })])).toEqual(computeMetrics(records));
+  });
+});
+
+describe('lessonMetrics (#63)', () => {
+  const lesson = (id: string, over: Partial<Lesson> = {}): Lesson => ({
+    id,
+    title: `Title of ${id}`,
+    status: 'active',
+    roles: ['developer'],
+    paths: ['src/experience/**'],
+    categories: ['concurrency'],
+    basis: { issues: [59, 63], findings: ['Lost update when two writers flush'], severity: 'important' },
+    created: '2026-12-01',
+    text: 'Advice.',
+    ...over,
+  });
+  const at = (second: number): string => new Date(Date.UTC(2026, 11, 20, 10, 0, second)).toISOString();
+  const digest = 'ab'.repeat(32);
+  const served = (issue: number, second: number, lessons: string[], extra: Partial<Parameters<typeof buildServed>[0]> = {}): LedgerRecord => buildServed({ issue, at: at(second), role: 'developer', lessons, digest, ...extra });
+  /** A review of `issue` at `second` with one finding. */
+  function found(issue: number, second: number, over: Partial<NewFinding> = {}, source: RecordSource = 'live', head = 'a'.repeat(40)): LedgerRecord[] {
+    const built = buildReview({ issue, at: at(second), head, kind: 'task', step: 's1', verdict: 'changes', findings: [{ severity: 'important', title: 'Lost update', paths: ['src/experience/ledgerStore.ts'], category: 'concurrency', ...over }], source });
+    return [built.review, ...built.findings];
+  }
+  const lessons = [lesson('two-writers-one-file')];
+
+  it('lists where a lesson was served, and where a finding of its category and its paths came after', () => {
+    const records = [served(7, 10, ['two-writers-one-file']), served(9, 11, ['two-writers-one-file']), ...found(9, 20)];
+    expect(lessonMetrics(records, lessons)).toEqual([{ id: 'two-writers-one-file', servedTo: [7, 9], cameBack: [9] }]);
+  });
+
+  it('counts a finding only after the serving, not before it and not at the same instant', () => {
+    expect(lessonMetrics([served(7, 10, ['two-writers-one-file']), ...found(7, 9)], lessons)[0]!.cameBack).toEqual([]);
+    expect(lessonMetrics([served(7, 10, ['two-writers-one-file']), ...found(7, 10)], lessons)[0]!.cameBack).toEqual([]);
+    expect(lessonMetrics([served(7, 10, ['two-writers-one-file']), ...found(7, 11)], lessons)[0]!.cameBack).toEqual([7]);
+  });
+
+  it('compares the times as times, whatever the zone they are written in', () => {
+    const early = buildServed({ issue: 7, at: '2026-12-20T10:00:00+03:00', role: 'developer', lessons: ['two-writers-one-file'], digest });
+    const review = buildReview({ issue: 7, at: '2026-12-20T08:00:00Z', head: 'a'.repeat(40), kind: 'task', step: 's1', verdict: 'changes', findings: [{ severity: 'important', title: 'Lost update', paths: ['src/experience/x.ts'], category: 'concurrency' }] });
+    // 10:00+03:00 is 07:00Z, an hour before the review.
+    expect(lessonMetrics([early, review.review, ...review.findings], lessons)[0]!.cameBack).toEqual([7]);
+    const late = buildServed({ issue: 7, at: '2026-12-20T12:00:00+03:00', role: 'developer', lessons: ['two-writers-one-file'], digest });
+    expect(lessonMetrics([late, review.review, ...review.findings], lessons)[0]!.cameBack).toEqual([]);
+  });
+
+  it('counts a finding only of the category of the lesson and of a path its patterns match', () => {
+    const base = [served(7, 10, ['two-writers-one-file'])];
+    expect(lessonMetrics([...base, ...found(7, 20, { category: 'seam' })], lessons)[0]!.cameBack).toEqual([]);
+    expect(lessonMetrics([...base, ...found(7, 20, { category: undefined })], lessons)[0]!.cameBack).toEqual([]);
+    expect(lessonMetrics([...base, ...found(7, 20, { paths: ['docs/readme.md'] })], lessons)[0]!.cameBack).toEqual([]);
+    expect(lessonMetrics([...base, ...found(7, 20, { paths: [] })], lessons)[0]!.cameBack).toEqual([]);
+    expect(lessonMetrics([...base, ...found(7, 20, { paths: ['docs/readme.md', 'src/experience/a.ts'] })], lessons)[0]!.cameBack).toEqual([7]);
+  });
+
+  it('counts a finding of the task it was served to only', () => {
+    const records = [served(7, 10, ['two-writers-one-file']), ...found(8, 20)];
+    expect(lessonMetrics(records, lessons)).toEqual([{ id: 'two-writers-one-file', servedTo: [7], cameBack: [] }]);
+  });
+
+  it('counts an imported finding too, and a finding that is resolved as well', () => {
+    const imported = found(7, 20, {}, 'backfill', 'b'.repeat(40));
+    const resolved = found(9, 21, {}, 'live', 'c'.repeat(40));
+    const records = [served(7, 10, ['two-writers-one-file']), served(9, 10, ['two-writers-one-file']), ...imported, ...resolved, buildResolution({ issue: 9, at: at(30), finding: resolved[1]!.id, status: 'fixed' })];
+    expect(lessonMetrics(records, lessons)[0]!.cameBack).toEqual([7, 9]);
+  });
+
+  it('lists a task once however often the lesson was served to it, and counts from the first serving', () => {
+    const records = [served(7, 30, ['two-writers-one-file'], { digest: 'cd'.repeat(32) }), served(7, 10, ['two-writers-one-file']), served(7, 50, ['two-writers-one-file'], { role: 'reviewer' }), ...found(7, 20)];
+    expect(lessonMetrics(records, lessons)).toEqual([{ id: 'two-writers-one-file', servedTo: [7], cameBack: [7] }]);
+  });
+
+  it('has no task that came back for a lesson without a category', () => {
+    const records = [served(7, 10, ['two-writers-one-file']), ...found(7, 20)];
+    expect(lessonMetrics(records, [lesson('two-writers-one-file', { categories: [] })])).toEqual([{ id: 'two-writers-one-file', servedTo: [7], cameBack: [] }]);
+  });
+
+  it('lists the lessons that were served, by id, and not the ones that were not, whatever the order they are given in', () => {
+    const [a, b, c] = ['a-lesson', 'b-lesson', 'c-lesson'].map(id => lesson(id));
+    const records = [served(9, 12, ['c-lesson', 'a-lesson']), served(7, 10, ['a-lesson'])];
+    const expected = [
+      { id: 'a-lesson', servedTo: [7, 9], cameBack: [] },
+      { id: 'c-lesson', servedTo: [9], cameBack: [] },
+    ];
+    expect(lessonMetrics(records, [a!, b!, c!])).toEqual(expected);
+    expect(lessonMetrics(records, [c!, b!, a!])).toEqual(expected);
+    expect(lessonMetrics([...records].reverse(), [b!, a!, c!])).toEqual(expected);
+  });
+
+  it('leaves out a lesson that was served and is not among the lessons it is given', () => {
+    expect(lessonMetrics([served(7, 10, ['gone-lesson'])], lessons)).toEqual([]);
+    expect(lessonMetrics([served(7, 10, ['gone-lesson'])], [])).toEqual([]);
+  });
+
+  it('gives nothing for a ledger without a served record, and does not change what it is given', () => {
+    const records = found(7, 20);
+    const before = structuredClone(records);
+    expect(lessonMetrics(records, lessons)).toEqual([]);
+    expect(lessonMetrics([], lessons)).toEqual([]);
+    expect(records).toEqual(before);
+  });
+
+  it('reports a retired lesson too: what it did while it was active stays in the numbers', () => {
+    const records = [served(7, 10, ['two-writers-one-file'])];
+    expect(lessonMetrics(records, [lesson('two-writers-one-file', { status: 'retired' })])).toEqual([{ id: 'two-writers-one-file', servedTo: [7], cameBack: [] }]);
+  });
+
+  it('can be written as JSON and read back as it is', () => {
+    const result = lessonMetrics([served(7, 10, ['two-writers-one-file']), ...found(7, 20)], lessons);
+    expect(JSON.parse(JSON.stringify(result))).toEqual(result);
   });
 });
 

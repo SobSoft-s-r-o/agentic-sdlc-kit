@@ -1,4 +1,6 @@
-import { COSTS, SEVERITIES, type FindingSeverity, type LedgerRecord, type RulingRecord } from '../core/ledger.js';
+import { compareAt, COSTS, SEVERITIES, type FindingSeverity, type LedgerRecord, type RulingRecord } from '../core/ledger.js';
+import type { Lesson } from './lessonFile.js';
+import { pathMatcher } from './lessonSelect.js';
 
 /** The key of the findings that have no category. It is no category name (a category is lower-case words), so it never meets one. */
 export const NO_CATEGORY = '(none)';
@@ -158,6 +160,10 @@ export function computeMetrics(records: readonly LedgerRecord[], only?: number):
         }
         break;
       }
+      case 'served':
+        // A serving names its task, and no number of this table is about it: `lessonMetrics` is.
+        task(record.issue);
+        break;
       case 'resolution':
         break;
     }
@@ -177,4 +183,44 @@ export function computeMetrics(records: readonly LedgerRecord[], only?: number):
     .map(([category, issues]) => ({ category, issues: [...issues].sort((a, b) => a - b) }))
     .sort((a, b) => (a.category < b.category ? -1 : a.category > b.category ? 1 : 0));
   return { tasks: shown, total: totalOf(shown), repeatedCategories };
+}
+
+/** What the ledger says of one lesson: the tasks it was served to, and the ones among them with a finding of its kind after that. Both oldest issue first. */
+export interface LessonMetrics {
+  id: string;
+  servedTo: number[];
+  cameBack: number[];
+}
+
+/**
+ * Per lesson that was served (a `served` record lists it) and is among `lessons`: `servedTo` are the tasks it was served to, once each, and `cameBack` the ones of them with a
+ * finding recorded after the first serving to that task (at a later instant) whose category is one of the lesson's and one of whose paths the lesson's patterns match.
+ * A lesson that was served and is not among `lessons` has nothing to match against and is left out; a retired one is in. By lesson id; pure, and the order of the records does not matter.
+ */
+export function lessonMetrics(records: readonly LedgerRecord[], lessons: readonly Lesson[]): LessonMetrics[] {
+  const firstServed = new Map<string, Map<number, string>>();
+  for (const record of records) {
+    if (record.type !== 'served') continue;
+    for (const id of record.lessons) {
+      const byIssue = firstServed.get(id) ?? new Map<number, string>();
+      const earlier = byIssue.get(record.issue);
+      if (earlier === undefined || compareAt(record.at, earlier) < 0) byIssue.set(record.issue, record.at);
+      firstServed.set(id, byIssue);
+    }
+  }
+  const findings = records.filter((record): record is Extract<LedgerRecord, { type: 'finding' }> => record.type === 'finding');
+  const known = new Map<string, Lesson>();
+  for (const lesson of lessons) if (!known.has(lesson.id)) known.set(lesson.id, lesson);
+  return [...known.values()]
+    .filter(lesson => firstServed.has(lesson.id))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map(lesson => {
+      const byIssue = firstServed.get(lesson.id)!;
+      const matches = pathMatcher(lesson.paths);
+      const servedTo = [...byIssue.keys()].sort((a, b) => a - b);
+      const cameBack = servedTo.filter(issue =>
+        findings.some(found => found.issue === issue && found.category !== undefined && lesson.categories.includes(found.category) && compareAt(found.at, byIssue.get(issue)!) > 0 && found.paths.some(matches)),
+      );
+      return { id: lesson.id, servedTo, cameBack };
+    });
 }
