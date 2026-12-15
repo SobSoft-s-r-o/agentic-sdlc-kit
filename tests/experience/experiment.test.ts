@@ -416,6 +416,7 @@ describe('candidatePairs', () => {
       ['a text with a bell', finding('src/one.ts', 10, 12, 'It is\u0007 wrong.')],
       ['a text with a carriage return', finding('src/one.ts', 10, 12, 'It is\r wrong.')],
       ['a text with a zero-width space', finding('src/one.ts', 10, 12, 'It is\u200b wrong.')],
+      ['fields that it has from a prototype and not of its own', Object.create(finding('src/one.ts', 10, 12))],
       ['null', null],
       ['a string', 'src/one.ts'],
       ['a list', ['src/one.ts', [10, 12], 'x']],
