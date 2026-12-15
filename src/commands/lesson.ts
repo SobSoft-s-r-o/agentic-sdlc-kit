@@ -148,17 +148,22 @@ function report(files: readonly Checked[]): string {
 
 const compareText = (x: string, y: string): number => (x < y ? -1 : x > y ? 1 : 0);
 
-/** The names of the lesson files of the working tree, by name: every `.md` in the directory, a link too (so that it is refused, not skipped). */
-async function lessonFiles(workTree: string): Promise<string[]> {
+/** The count of entries named like no lesson, as the one line that says it: their names are never printed, whatever the file system or git holds. */
+const unnamedText = (count: number, verb: string): string =>
+  `${count} ${count === 1 ? 'entry' : 'entries'} whose name is not a lesson id; ${count === 1 ? 'it is' : 'they are'} not ${verb}`;
+
+/**
+ * The lesson files of the working tree: the names that are a lesson id and `.md`, by name (a link too, so that it is refused, not skipped), and how many other `.md` entries there are.
+ * The name of one of those is nothing a command prints: it is text of whoever made the file, and so it is only counted.
+ */
+async function lessonFiles(workTree: string): Promise<{ names: string[]; unnamed: number }> {
   try {
-    const entries = await readdir(join(workTree, LESSONS_DIR), { withFileTypes: true });
-    return entries
-      .filter(entry => entry.name.endsWith('.md') && (entry.isFile() || entry.isSymbolicLink()))
-      .map(entry => entry.name)
-      .sort(compareText);
+    const entries = (await readdir(join(workTree, LESSONS_DIR), { withFileTypes: true })).filter(entry => entry.name.endsWith('.md') && (entry.isFile() || entry.isSymbolicLink()));
+    const names = entries.map(entry => entry.name).filter(name => isLessonId(name.slice(0, -3)));
+    return { names: names.sort(compareText), unnamed: entries.length - names.length };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { names: [], unnamed: 0 };
     throw new Error(`cannot read ${LESSONS_DIR}: ${typeof code === 'string' ? code : 'unknown error'}`);
   }
 }
@@ -166,17 +171,20 @@ async function lessonFiles(workTree: string): Promise<string[]> {
 async function checkLessons(context: ExperienceContext, named: readonly string[]): Promise<string> {
   const records = await ledgerRecords(context);
   let files: Checked[];
+  let unnamed = 0;
   if (named.length > 0) {
     files = [];
     for (const file of named) files.push(await checkFile(file, resolve(context.cwd, file), records));
   } else {
     const workTree = workingTree(context.cwd);
+    const found = await lessonFiles(workTree);
+    unnamed = found.unnamed;
     files = [];
-    for (const name of await lessonFiles(workTree)) files.push(await checkFile(`${LESSONS_DIR}/${name}`, join(workTree, LESSONS_DIR, name), records));
+    for (const name of found.names) files.push(await checkFile(`${LESSONS_DIR}/${name}`, join(workTree, LESSONS_DIR, name), records));
   }
-  if (files.length === 0) return 'no lesson files';
-  if (files.some(file => file.problems.length > 0)) process.exitCode = 1;
-  return report(files);
+  if (files.length === 0 && unnamed === 0) return 'no lesson files';
+  if (unnamed > 0 || files.some(file => file.problems.length > 0)) process.exitCode = 1;
+  return [...(files.length === 0 ? [] : [report(files)]), ...(unnamed === 0 ? [] : [`${LESSONS_DIR}: ${unnamedText(unnamed, 'checked')}`])].join('\n');
 }
 
 /** The default branch of the project, from its configuration; `main` when the working tree has none. A configuration that cannot be read is no reason to guess. */
@@ -269,10 +277,12 @@ export interface MergedLessons {
   /** Every lesson that passes `parseLesson`, the retired ones too, by id. */
   lessons: Lesson[];
   /**
-   * The files that are none: the path in the repository and why. The reasons of `parseLesson` quote up to 60 characters of the file, so a command that prints them
-   * would put lesson text on a screen: `lesson for` prints the path only.
+   * The files that are none, whose name is a lesson id and `.md`: the path in the repository and why (and one entry for `.sdlc/lessons` itself when there are more files than are read). The reasons
+   * of `parseLesson` quote up to 60 characters of the file, so no command prints them: `lesson for` prints the path only, and `metrics` prints neither.
    */
   skipped: { file: string; problems: string[] }[];
+  /** How many `.md` entries have a name that is not a lesson id (a file, a link, a directory or a submodule): they are counted and never named, because a name is text of whoever made the file. */
+  unnamed: number;
   /** There is no `refs/remotes/origin/<default branch>` in this repository: nothing could be read. */
   missingRef: boolean;
 }
@@ -284,11 +294,11 @@ export interface MergedLessons {
  */
 export async function readMergedLessons(cwd: string, defaultBranch: string): Promise<MergedLessons> {
   const ref = `refs/remotes/origin/${defaultBranch}`;
-  if (git(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).status !== 0) return { lessons: [], skipped: [], missingRef: true };
+  if (git(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).status !== 0) return { lessons: [], skipped: [], unnamed: 0, missingRef: true };
   const listing = gitBytes(cwd, ['ls-tree', '--full-tree', '-z', `${ref}:${LESSONS_DIR}`], MAX_GIT_OUTPUT);
   if (listing.tooLarge) throw new Error(`cannot read ${LESSONS_DIR} of origin/${defaultBranch}: the directory is too large`);
   // No such directory on the branch is no lessons.
-  if (listing.status !== 0) return { lessons: [], skipped: [], missingRef: false };
+  if (listing.status !== 0) return { lessons: [], skipped: [], unnamed: 0, missingRef: false };
 
   const entries = listing.stdout
     .toString('utf8')
@@ -302,13 +312,17 @@ export async function readMergedLessons(cwd: string, defaultBranch: string): Pro
     });
   const lessons: Lesson[] = [];
   const skipped: MergedLessons['skipped'] = [];
+  let unnamed = 0;
   for (const { mode, type, name } of entries.slice(0, MAX_LESSON_FILES)) {
+    // A name that is not a lesson id is only counted: it is never printed, and never given to git.
+    if (!isLessonId(name.slice(0, -3))) {
+      unnamed += 1;
+      continue;
+    }
     const file = `${LESSONS_DIR}/${name}`;
     const skip = (...problems: string[]): void => void skipped.push({ file, problems });
     if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) {
       skip('it is not a regular file');
-    } else if (!isLessonId(name.slice(0, -3))) {
-      skip('the file name is not a lesson id and .md');
     } else {
       const blob = gitBytes(cwd, ['show', '--no-textconv', `${ref}:${file}`], MAX_FILE_BYTES);
       let content: string | undefined;
@@ -328,7 +342,7 @@ export async function readMergedLessons(cwd: string, defaultBranch: string): Pro
     }
   }
   if (entries.length > MAX_LESSON_FILES) skipped.push({ file: LESSONS_DIR, problems: [`there are more than ${MAX_LESSON_FILES} files; the rest are not read`] });
-  return { lessons: lessons.sort((a, b) => compareText(a.id, b.id)), skipped, missingRef: false };
+  return { lessons: lessons.sort((a, b) => compareText(a.id, b.id)), skipped, unnamed, missingRef: false };
 }
 
 /** The lessons of the default branch of the project that `cwd` is in: the branch is the one of the configuration, and the lessons are `readMergedLessons` of it. */
@@ -371,7 +385,8 @@ async function serveLessons(context: ExperienceContext, options: { role: string;
   const ref = `refs/remotes/origin/${branch}`;
   const merged = await readMergedLessons(workTree, branch);
   if (merged.missingRef) warn(`warning: there is no origin/${branch} here, so no lesson is served; run "git fetch origin"`);
-  // What is said of a file is its path: the reasons quote the file, and a lesson is only ever shown in the block.
+  // What is said of a file is its path, when its name is a lesson id: the reasons quote the file, a name that is no id is text of its author, and a lesson is only ever shown in the block.
+  if (merged.unnamed > 0) warn(`warning: ${LESSONS_DIR} on origin/${branch}: ${unnamedText(merged.unnamed, 'read')}`);
   for (const { file } of merged.skipped) {
     warn(file === LESSONS_DIR ? `warning: ${label(file)} on origin/${branch} has more than ${MAX_LESSON_FILES} files; the rest are not read` : `warning: skipped ${label(file)} on origin/${branch}: it does not pass "sdlc lesson check"`);
   }
@@ -392,7 +407,7 @@ async function serveLessons(context: ExperienceContext, options: { role: string;
     const { written } = await appendRecords(root, [buildServed({ issue, at: context.now(), role, lessons: served.map(found => found.id), digest })]);
     recorded = written.length > 0;
   }
-  return { data: { role, issue, lessons: served.map(found => found.id), digest, text, recorded, missingRef: merged.missingRef, skipped: merged.skipped.map(entry => label(entry.file)) }, text };
+  return { data: { role, issue, lessons: served.map(found => found.id), digest, text, recorded, missingRef: merged.missingRef, skipped: merged.skipped.map(entry => label(entry.file)), unnamed: merged.unnamed }, text };
 }
 
 /**
