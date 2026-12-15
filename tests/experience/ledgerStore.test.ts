@@ -102,13 +102,13 @@ describe('LEDGER_FILE', () => {
 
 describe('readLedger', () => {
   it('gives empty lists for a ledger that is not there, and does not create it', async () => {
-    expect(await readLedger(root)).toEqual({ records: [], skipped: [], repeats: 0 });
+    expect(await readLedger(root)).toEqual({ records: [], skipped: [], repeats: 0, aliases: new Map() });
     expect(existsSync(join(root, '.sdlc'))).toBe(false);
   });
 
   it('gives empty lists for an empty file', async () => {
     writeLedger('');
-    expect(await readLedger(root)).toEqual({ records: [], skipped: [], repeats: 0 });
+    expect(await readLedger(root)).toEqual({ records: [], skipped: [], repeats: 0, aliases: new Map() });
   });
 
   it('reads the records of the file, in time order whatever the order of the lines', async () => {
@@ -124,7 +124,7 @@ describe('readLedger', () => {
   it('reads the last line when it has no line feed and is a whole record', async () => {
     const [review] = batch(1);
     writeLedger(JSON.stringify(review));
-    expect(await readLedger(root)).toEqual({ records: [review], skipped: [], repeats: 0 });
+    expect(await readLedger(root)).toEqual({ records: [review], skipped: [], repeats: 0, aliases: new Map() });
   });
 
   it('returns one review and its findings once for two copies of one event written with different times, and says so', async () => {

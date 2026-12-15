@@ -96,21 +96,35 @@ describe.skipIf(process.platform === 'win32')('the ledger written by several pro
     expect(JSON.parse(await sdlc(worktrees[0]!, ['metrics', '--json']))).toEqual(metrics);
   }, 120_000);
 
-  it('counts a review that two processes record at the same time once', async () => {
+  it('counts a review that two processes record at the same time once, and every id they printed still closes its finding', async () => {
     const record = (cwd: string): Promise<string> =>
       sdlc(cwd, ['review', 'record', '9', '--kind', 'final', '--verdict', 'changes', '--head', 'a'.repeat(40), '--findings', findingsFile, '--json']);
     const [first, second] = await Promise.all([record(worktrees[0]!), record(worktrees[1]!)]);
 
-    // One of them wrote it, or both did before either saw the other's lines; either way the ledger reads it as one event.
-    const results = [first, second].map(text => (JSON.parse(text) as { result: string }).result);
-    expect(results).toContain('recorded');
-    const metrics = JSON.parse(await sdlc(main, ['metrics', '--json'])) as Totals;
+    // One of them wrote it, or both did before either saw the other's lines: the ledger reads it as one event either way.
+    const printed = [first, second].map(text => JSON.parse(text) as { result: string; review: string; findings: string[] });
+    expect(printed.map(each => each.result)).toContain('recorded');
+    const metrics = JSON.parse(await sdlc(main, ['metrics', '--json'])) as Totals & { tasks: { issue: number; live: { openFindings: number } }[] };
     expect(metrics.total.live.reviews).toBe(1);
     expect(metrics.total.live.findings.total).toBe(FINDINGS_PER_REVIEW);
     expect(metrics.skipped).toEqual([]);
     for (const line of ledgerLines().slice(0, -1)) expect(() => JSON.parse(line)).not.toThrow();
-    // The ids both processes printed are those the ledger keeps.
-    const ids = (text: string): unknown => (JSON.parse(text) as { review: string }).review;
-    expect(ids(first)).toBe(ids(second));
+
+    // Which copy the ledger keeps depends on the timing: A racing duplicate with an earlier time takes the place of the one that printed its ids.
+    // So what is asserted is that whatever either process printed still works: every printed finding id is accepted and closes the finding it stands for.
+    const ids = printed.flatMap(each => each.findings);
+    expect(ids).toHaveLength(2 * FINDINGS_PER_REVIEW);
+    for (const id of ids) {
+      const result = JSON.parse(await sdlc(worktrees[2]!, ['review', 'resolve', '9', id, '--status', 'fixed', '--json'])) as { result: string };
+      expect(['recorded', 'already recorded']).toContain(result.result);
+    }
+    const after = JSON.parse(await sdlc(main, ['metrics', '--json'])) as typeof metrics;
+    expect(after.tasks.find(task => task.issue === 9)!.live.openFindings).toBe(0);
+    // Each finding is resolved once, however many ids it was printed under.
+    const stored = ledgerLines().slice(0, -1).map(line => JSON.parse(line) as { type: string; finding?: string });
+    const resolutions = stored.filter(record => record.type === 'resolution');
+    expect(resolutions).toHaveLength(FINDINGS_PER_REVIEW);
+    expect(new Set(resolutions.map(record => record.finding)).size).toBe(FINDINGS_PER_REVIEW);
+    for (const resolution of resolutions) expect(stored.some(record => record.type === 'finding' && (record as { id?: string }).id === resolution.finding)).toBe(true);
   }, 60_000);
 });

@@ -558,15 +558,18 @@ export function ledgerEvents(records: readonly LedgerRecord[]): LedgerEvent[] {
  * `records` without the later copies of an event: of the records with the same `eventKey` the earliest stays (by `at`, then by `id`).
  * A review that goes takes its findings with it, and a resolution of one of those findings is kept and re-pointed to the finding of the
  * kept review that says the same. A resolution that is the same as another once it is re-pointed is a copy too. `repeats` counts the
- * events that went. The records that stay keep the order they came in; the input is not changed, and every id in it is expected once
+ * events that went. `aliases` leads from the id of every review and every finding that went to the id of the kept record that stands for it
+ * (never to one that went itself), so that an id that was handed out stays usable after a copy with an earlier time took the place of its record.
+ * The records that stay keep the order they came in; the input is not changed, and every id in it is expected once
  * (`mergeRecords` gives that).
  */
-export function dropRepeats(records: readonly LedgerRecord[]): { records: LedgerRecord[]; repeats: number } {
+export function dropRepeats(records: readonly LedgerRecord[]): { records: LedgerRecord[]; repeats: number; aliases: ReadonlyMap<string, string> } {
   const oldestFirst = eventSlots(records).sort((x, y) => byTimeThenId(records[x.head]!, records[y.head]!));
   const kept = new Map<string, EventSlot>();
   const gone = new Set<number>();
   const rewritten = new Map<number, LedgerRecord>();
   const keptFinding = new Map<string, string>();
+  const aliases = new Map<string, string>();
   const standing = (slot: EventSlot): boolean => records[slot.head]!.type === 'review' || records[slot.head]!.type === 'finding';
   const sameContent = (indexes: readonly number[]): FindingRecord[] => indexes.map(index => records[index] as FindingRecord).sort((x, y) => byContent(x, y) || compareText(x.id, y.id));
   let repeats = 0;
@@ -581,9 +584,14 @@ export function dropRepeats(records: readonly LedgerRecord[]): { records: Ledger
     repeats += 1;
     gone.add(slot.head);
     slot.findings.forEach(index => gone.add(index));
+    // `first` is the copy that stays: whatever went points at it, never at another copy that went.
+    aliases.set(records[slot.head]!.id, records[first.head]!.id);
     // The same key means the same findings: the n-th of the one that went is the n-th of the one that stayed.
     const [went, stayed] = [sameContent(slot.findings), sameContent(first.findings)];
-    went.forEach((found, n) => keptFinding.set(found.id, stayed[n]!.id));
+    went.forEach((found, n) => {
+      keptFinding.set(found.id, stayed[n]!.id);
+      aliases.set(found.id, stayed[n]!.id);
+    });
   }
   for (const slot of oldestFirst.filter(other => !standing(other))) {
     let record = records[slot.head]!;
@@ -600,7 +608,7 @@ export function dropRepeats(records: readonly LedgerRecord[]): { records: Ledger
       kept.set(key, slot);
     }
   }
-  return { records: records.flatMap((record, index) => (gone.has(index) ? [] : [rewritten.get(index) ?? record])), repeats };
+  return { records: records.flatMap((record, index) => (gone.has(index) ? [] : [rewritten.get(index) ?? record])), repeats, aliases };
 }
 
 /**

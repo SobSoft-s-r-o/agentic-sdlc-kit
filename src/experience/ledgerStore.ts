@@ -12,11 +12,15 @@ export const LEDGER_FILE = 'ledger.jsonl';
  */
 const MAX_LINE = 65_536;
 
-/** What the ledger holds: its records, each event once; the lines that could not be read; and how many events were there more than once. */
+/**
+ * What the ledger holds: its records, each event once; the lines that could not be read; how many events were there more than once; and
+ * `aliases`, from the id of every review and finding that was dropped as a copy to the id of the kept record that stands for it.
+ */
 export interface LedgerRead {
   records: LedgerRecord[];
   skipped: { line: number; problem: string }[];
   repeats: number;
+  aliases: ReadonlyMap<string, string>;
 }
 
 /** What a failed file operation says: what was done to which path and the error code, never the content of the file. */

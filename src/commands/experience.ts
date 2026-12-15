@@ -193,8 +193,11 @@ async function resolveFinding(context: ExperienceContext, issueText: string, fin
   const root = ledgerRoot(context);
   const issue = parseIssueNumber(issueText);
   const status = parseChoice(options.status, RESOLUTION_STATUSES, 'status');
-  // The finding as the ledger reads it, so that the id is the one of the kept copy and the finding is one of this task.
-  const found = (await readLedger(root)).records.find((record): record is FindingRecord => record.type === 'finding' && record.id === findingId && record.issue === issue);
+  // The finding as the ledger reads it, so that the id is the one of the kept copy and the finding is one of this task. An id that `review record`
+  // printed stays usable when a copy of the review with an earlier time took the place of its record: the ledger knows which finding stands for it.
+  const ledger = await readLedger(root);
+  const wanted = ledger.aliases.get(findingId) ?? findingId;
+  const found = ledger.records.find((record): record is FindingRecord => record.type === 'finding' && record.id === wanted && record.issue === issue);
   if (found === undefined) throw new Error(`unknown finding ${JSON.stringify(oneLine(findingId, LIMITS.id))} of #${issue}`);
   const { recorded, kept } = await store(root, [buildResolution({ issue, at: context.now(), finding: found.id, status, by: options.by })]);
   return {

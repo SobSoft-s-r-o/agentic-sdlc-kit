@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerExperienceCommands, type ExperienceContext } from '../../src/commands/experience.js';
@@ -312,6 +312,82 @@ describe('review resolve', () => {
   it('refuses a status that is none', async () => {
     const { findings } = await recordReview();
     await expect(sdlc(['review', 'resolve', '7', findings[0]!.id, '--status', 'ignored'])).rejects.toThrow(/Invalid status "ignored"/);
+  });
+});
+
+describe('review resolve, after a racing duplicate took the place of the review that printed the id', () => {
+  /**
+   * What two processes that record the same review at the same time leave: A wrote its copy (at t2, later) and printed its ids, then B, which read
+   * the ledger before A wrote, wrote the same event at t1 < t2. A's copy comes first in the file. The reader keeps the earliest, B's.
+   */
+  const race = (issue: number) => ({
+    a: buildReview({ issue, at: '2026-12-14T10:05:00.000Z', head: HEAD, kind: 'final', verdict: 'changes', findings: TWO as NewFinding[] }),
+    b: buildReview({ issue, at: '2026-12-14T10:00:00.000Z', head: HEAD, kind: 'final', verdict: 'changes', findings: TWO as NewFinding[] }),
+  });
+  const lines = (...built: { review: LedgerRecord; findings: LedgerRecord[] }[]): string => built.flatMap(each => [each.review, ...each.findings]).map(record => `${JSON.stringify(record)}\n`).join('');
+  const writeRace = (...issues: number[]): ReturnType<typeof race>[] => {
+    const races = issues.map(race);
+    mkdirSync(dirname(ledgerPath), { recursive: true });
+    writeFileSync(ledgerPath, races.map(({ a, b }) => lines(a, b)).join(''));
+    return races;
+  };
+  const openFindings = async (issue: number): Promise<number> =>
+    (JSON.parse((await sdlc(['metrics', '--json']))[0]!) as ReturnType<typeof computeMetrics>).tasks.find(task => task.issue === issue)!.live.openFindings;
+
+  it('is as the reader keeps it: B copy stands, the ids of A are not in the records', async () => {
+    const [{ a, b }] = writeRace(9);
+    const { records, aliases } = await readLedger(root);
+    expect(ofType(records, 'review').map(review => review.id)).toEqual([b.review.id]);
+    expect(aliases.get(a.review.id)).toBe(b.review.id);
+    expect(aliases.get(a.findings[0]!.id)).toBeDefined();
+  });
+
+  it('accepts the id of a finding that was printed and then replaced, and stores the resolution with the id of the kept finding', async () => {
+    const [{ a, b }] = writeRace(9);
+    const keptOf = (title: string): FindingRecord => b.findings.find(found => found.title === title)!;
+    const [first, second] = a.findings;
+    const out = await sdlc(['review', 'resolve', '9', first!.id, '--status', 'fixed']);
+    const resolutions = ofType((await readLedger(root)).records, 'resolution');
+    expect(resolutions).toHaveLength(1);
+    expect(resolutions[0]).toMatchObject({ issue: 9, finding: keptOf(first!.title).id, status: 'fixed' });
+    expect(out).toEqual([`recorded resolution ${resolutions[0]!.id}: ${keptOf(first!.title).id} fixed`]);
+
+    // The metrics show that finding closed, once, and the other one still open.
+    expect(await openFindings(9)).toBe(1);
+    await sdlc(['review', 'resolve', '9', second!.id, '--status', 'rejected']);
+    expect(await openFindings(9)).toBe(0);
+    expect(ofType((await readLedger(root)).records, 'resolution')).toHaveLength(2);
+  });
+
+  it('says "already recorded" for the id of the kept finding after the id of the dropped one, and leaves the file as it is', async () => {
+    const [{ a, b }] = writeRace(9);
+    const keptOf = (title: string): FindingRecord => b.findings.find(found => found.title === title)!;
+    const dropped = a.findings[0]!;
+    await sdlc(['review', 'resolve', '9', dropped.id, '--status', 'fixed']);
+    const before = ledgerText();
+    const again = await sdlc(['review', 'resolve', '9', keptOf(dropped.title).id, '--status', 'fixed']);
+    expect(again[0]).toMatch(/^already recorded resolution res-[0-9a-f]{12}: fnd-/);
+    expect(ledgerText()).toBe(before);
+    // ... and the id of the dropped one again says the same.
+    expect((await sdlc(['review', 'resolve', '9', dropped.id, '--status', 'fixed']))[0]).toMatch(/^already recorded resolution/);
+    expect(ledgerText()).toBe(before);
+  });
+
+  it('refuses the id of a dropped finding of another task, also through the alias', async () => {
+    const [{ a: nine }, { a: ten }] = writeRace(9, 10);
+    const before = ledgerText();
+    await expect(sdlc(['review', 'resolve', '9', ten.findings[0]!.id, '--status', 'fixed'])).rejects.toThrow(`unknown finding "${ten.findings[0]!.id}" of #9`);
+    await expect(sdlc(['review', 'resolve', '10', nine.findings[0]!.id, '--status', 'fixed'])).rejects.toThrow(`unknown finding "${nine.findings[0]!.id}" of #10`);
+    expect(ledgerText()).toBe(before);
+    // Each task's own dropped id works.
+    await sdlc(['review', 'resolve', '10', ten.findings[0]!.id, '--status', 'fixed']);
+    expect(ofType((await readLedger(root)).records, 'resolution')).toMatchObject([{ issue: 10, status: 'fixed' }]);
+  });
+
+  it('refuses the id of a dropped review, and an id that is in neither list', async () => {
+    const [{ a }] = writeRace(9);
+    await expect(sdlc(['review', 'resolve', '9', a.review.id, '--status', 'fixed'])).rejects.toThrow(`unknown finding "${a.review.id}" of #9`);
+    await expect(sdlc(['review', 'resolve', '9', 'fnd-000000000000', '--status', 'fixed'])).rejects.toThrow('unknown finding "fnd-000000000000" of #9');
   });
 });
 

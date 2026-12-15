@@ -952,8 +952,8 @@ describe('repeats, sources and the builders (#59)', () => {
 
     it('keeps the copy with the smaller id when two have the same time', () => {
       const twin = { ...a.review, id: 'rev-000000000000' };
-      expect(dropRepeats([a.review, twin])).toEqual({ records: [twin], repeats: 1 });
-      expect(dropRepeats([twin, a.review])).toEqual({ records: [twin], repeats: 1 });
+      expect(dropRepeats([a.review, twin])).toEqual({ records: [twin], repeats: 1, aliases: new Map([[a.review.id, twin.id]]) });
+      expect(dropRepeats([twin, a.review])).toEqual({ records: [twin], repeats: 1, aliases: new Map([[a.review.id, twin.id]]) });
     });
 
     it('keeps the input order of what it keeps', () => {
@@ -980,19 +980,23 @@ describe('repeats, sources and the builders (#59)', () => {
 
     it('collapses a review without findings recorded twice', () => {
       const bare = (time: string) => buildReview({ issue: 7, at: at(time), head, kind: 'final', verdict: 'pass' });
-      expect(dropRepeats([bare('10:00:00').review, bare('10:01:00').review])).toEqual({ records: [bare('10:00:00').review], repeats: 1 });
+      expect(dropRepeats([bare('10:00:00').review, bare('10:01:00').review])).toEqual({
+        records: [bare('10:00:00').review],
+        repeats: 1,
+        aliases: new Map([[bare('10:01:00').review.id, bare('10:00:00').review.id]]),
+      });
     });
 
     it('does not collapse reviews of different head commits, nor a live review and a backfilled one', () => {
       const other = buildReview({ ...reviewInput, at: at('10:05:00'), head: 'b'.repeat(40) });
       const backfilled = buildReview({ ...reviewInput, at: at('10:05:00'), source: 'backfill' });
       const input = [a.review, ...a.findings, other.review, ...other.findings, backfilled.review, ...backfilled.findings];
-      expect(dropRepeats(input)).toEqual({ records: input, repeats: 0 });
+      expect(dropRepeats(input)).toEqual({ records: input, repeats: 0, aliases: new Map() });
     });
 
     it('does not collapse two origins or two rulings that differ', () => {
       const origins = [buildOrigin({ issue: 7, at: at('10:00:00'), causedBy: 5 }), buildOrigin({ issue: 7, at: at('10:00:00'), causedBy: 6 }), buildOrigin({ issue: 7, at: at('10:00:00'), causedBy: 'none' }), buildOrigin({ issue: 8, at: at('10:00:00'), causedBy: 5 })];
-      expect(dropRepeats(origins)).toEqual({ records: origins, repeats: 0 });
+      expect(dropRepeats(origins)).toEqual({ records: origins, repeats: 0, aliases: new Map() });
     });
 
     it('re-points a resolution to the kept finding with the same content, also among findings that share a title', () => {
@@ -1024,7 +1028,7 @@ describe('repeats, sources and the builders (#59)', () => {
         buildResolution({ issue: 7, at: at('11:01:00'), finding: a.findings[0]!.id, status: 'fixed' }),
         buildResolution({ issue: 7, at: at('11:02:00'), finding: a.findings[0]!.id, status: 'fixed', by: 'someone' }),
       ];
-      expect(dropRepeats([a.review, ...a.findings, ...resolutions])).toEqual({ records: [a.review, ...a.findings, ...resolutions], repeats: 0 });
+      expect(dropRepeats([a.review, ...a.findings, ...resolutions])).toEqual({ records: [a.review, ...a.findings, ...resolutions], repeats: 0, aliases: new Map() });
     });
 
     it('leaves a resolution of a finding that is not a copy as it is, also when its finding is not in the list', () => {
@@ -1035,12 +1039,12 @@ describe('repeats, sources and the builders (#59)', () => {
     it('keeps a finding whose review is not in the list, once', () => {
       const orphan = a.findings[0]!;
       const sameLater = { ...orphan, id: 'fnd-later', at: at('10:09:00') };
-      expect(dropRepeats([orphan, sameLater])).toEqual({ records: [orphan], repeats: 1 });
-      expect(dropRepeats([orphan, b.findings[0]!])).toEqual({ records: [orphan, b.findings[0]!], repeats: 0 });
+      expect(dropRepeats([orphan, sameLater])).toEqual({ records: [orphan], repeats: 1, aliases: new Map([[sameLater.id, orphan.id]]) });
+      expect(dropRepeats([orphan, b.findings[0]!])).toEqual({ records: [orphan, b.findings[0]!], repeats: 0, aliases: new Map() });
     });
 
     it('is empty for nothing', () => {
-      expect(dropRepeats([])).toEqual({ records: [], repeats: 0 });
+      expect(dropRepeats([])).toEqual({ records: [], repeats: 0, aliases: new Map() });
     });
 
     it('works on what mergeRecords gives', () => {
@@ -1049,6 +1053,65 @@ describe('repeats, sources and the builders (#59)', () => {
       const result = dropRepeats(merged);
       expect(result.repeats).toBe(1);
       expect(result.records).toEqual(merged.filter(record => record.id === a.review.id || record.id === a.findings[0]!.id));
+    });
+
+    describe('aliases', () => {
+      it('gives the dropped review and each dropped finding the id of the kept one that stands for it', () => {
+        const first = buildReview({ ...reviewInput, findings: [f1, f2] });
+        const second = buildReview({ ...reviewInput, at: at('10:05:00'), findings: [f2, f1] });
+        const { aliases, repeats } = dropRepeats([first.review, ...first.findings, second.review, ...second.findings]);
+        expect(repeats).toBe(1);
+        const keptWith = (title: string) => first.findings.find(found => found.title === title)!.id;
+        expect(aliases).toEqual(new Map([[second.review.id, first.review.id], ...second.findings.map((found): [string, string] => [found.id, keptWith(found.title)])]));
+        expect(aliases.size).toBe(3);
+      });
+
+      it('has the same aliases whatever the order of the input', () => {
+        const all = [a.review, ...a.findings, b.review, ...b.findings];
+        const expected = new Map([[b.review.id, a.review.id], [b.findings[0]!.id, a.findings[0]!.id]]);
+        expect(dropRepeats(all).aliases).toEqual(expected);
+        expect(dropRepeats([...all].reverse()).aliases).toEqual(expected);
+      });
+
+      it('pairs findings that share their content as the resolutions are re-pointed', () => {
+        const twin: NewFinding = { ...f1 };
+        const first = buildReview({ ...reviewInput, findings: [f1, twin, f2] });
+        const second = buildReview({ ...reviewInput, at: at('10:05:00'), findings: [f1, twin, f2] });
+        const resolutions = second.findings.map((found, index) => buildResolution({ issue: 7, at: at(`11:0${index}:00`), finding: found.id, status: 'fixed' }));
+        const { records, aliases } = dropRepeats([first.review, ...first.findings, second.review, ...second.findings, ...resolutions]);
+        const pointed = records.filter((r): r is Extract<LedgerRecord, { type: 'resolution' }> => r.type === 'resolution').map(r => r.finding);
+        // The id of a dropped finding leads to the finding its resolution was re-pointed to, the three of them to three different ones.
+        expect(second.findings.map(found => aliases.get(found.id))).toEqual(pointed);
+        expect(new Set(pointed).size).toBe(3);
+        expect(pointed.every(id => first.findings.some(found => found.id === id))).toBe(true);
+      });
+
+      it('has none when nothing is dropped', () => {
+        const other = buildReview({ ...reviewInput, at: at('10:05:00'), head: 'b'.repeat(40) });
+        expect(dropRepeats([a.review, ...a.findings, other.review, ...other.findings]).aliases).toEqual(new Map());
+        expect(dropRepeats([]).aliases.size).toBe(0);
+      });
+
+      it('never names a record that is itself dropped: with three copies of one event both dropped ones lead to the kept one', () => {
+        const third = buildReview({ ...reviewInput, at: at('10:09:00') });
+        const { aliases, records } = dropRepeats([third.review, ...third.findings, b.review, ...b.findings, a.review, ...a.findings]);
+        expect(records.map(record => record.id)).toEqual([a.review.id, a.findings[0]!.id]);
+        expect(aliases).toEqual(new Map([[b.review.id, a.review.id], [third.review.id, a.review.id], [b.findings[0]!.id, a.findings[0]!.id], [third.findings[0]!.id, a.findings[0]!.id]]));
+        const kept = new Set(records.map(record => record.id));
+        for (const [dropped, standsFor] of aliases) {
+          expect(kept.has(dropped)).toBe(false);
+          expect(kept.has(standsFor)).toBe(true);
+        }
+      });
+
+      it('gives a dropped finding without its review the id of the one that stays, and none to a resolution or another record', () => {
+        const orphan = a.findings[0]!;
+        const sameLater = { ...orphan, id: 'fnd-later', at: at('10:09:00') };
+        const resolution = buildResolution({ issue: 7, at: at('11:00:00'), finding: orphan.id, status: 'fixed' });
+        const ruling = (time: string) => buildRuling({ issue: 7, at: at(time), text: 'Keep the queue.', costIfWrong: 'low', decidedBy: 'agent' });
+        const { aliases } = dropRepeats([orphan, sameLater, resolution, resolution, ruling('10:00:00'), ruling('10:30:00')]);
+        expect(aliases).toEqual(new Map([[sameLater.id, orphan.id]]));
+      });
     });
   });
 
