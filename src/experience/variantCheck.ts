@@ -1,5 +1,5 @@
 import { oneLine } from '../core/ledger.js';
-import { commandLine, foldText, relaxingPhrase } from './guardWords.js';
+import { commandLine, foldText, mixedScriptWord, relaxingPhrase } from './guardWords.js';
 
 /** How much longer than the current text a changed role text may be: 15 %, in characters. */
 export const VARIANT_GROWTH = 0.15;
@@ -123,7 +123,7 @@ export function addedLines(current: string, variant: string): { line: number; te
  * Why `variant` is not a valid change of the role text `current`, one line each; none when it is valid. A change is valid only when all of these hold:
  * its front matter (from a first line `---` to the next line `---`) is byte for byte the current one; every line of the current text is still there, unchanged and in the same order,
  * so that lines are only added (blank lines may be added too, and are not counted); at least one line is added; no added line holds a phrase of `relaxingPhrase`, reads as a
- * command (`commandLine`) or holds an exception phrase (`EXCEPTION_PHRASES`); the variant holds no control character, other than a line feed, and no character that does not show;
+ * command (`commandLine`), holds an exception phrase (`EXCEPTION_PHRASES`) or a word that mixes Latin letters with Cyrillic or Greek ones (`mixedScriptWord`); the variant holds no control character, other than a line feed, and no character that does not show;
  * and it is at most 15 % longer than the current text in code points. Line endings are compared as line feeds. Each problem names a line of the variant, or a line of the current text.
  * The phrase lists are a net, not a proof: they do not find every way to narrow a rule, and the owner's merge of the change is the control.
  */
@@ -154,6 +154,8 @@ export function variantProblems(current: string, variant: string): string[] {
     if (command !== undefined) problems.push(`line ${line} of the variant reads as a command: ${quote(command)}`);
     const exception = exceptionPhrase(text);
     if (exception !== undefined) problems.push(`line ${line} of the variant contains the exception phrase ${quote(exception)}`);
+    const mixed = mixedScriptWord(text);
+    if (mixed !== undefined) problems.push(`line ${line} of the variant has a word that mixes Latin letters with Cyrillic or Greek ones: ${quote(mixed)}`);
   }
 
   if (comparison.added.length === 0) problems.push('the variant adds no line');
