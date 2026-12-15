@@ -10,6 +10,8 @@
 
 **Spec:** the design published on issue #67 (approved 2026-12-14) and section 3.4 of the Learning Loop program plan, revision 3, with the owner's remarks of 2026-12-14: a category match alone never counts as catching a problem, and a changed role keeps the original permissions, security rules and mandatory checks in its text. Needs the code of #59 and #63 on `main`: merge `origin/main` into this branch before Task 1.
 
+**Revision 2 (2026-12-15):** the touch list gains `tests/commands/experience.test.ts`. Its registration tests compare the exact list of top-level commands that `registerExperienceCommands` adds, and this plan adds `gate audit`, `improve` and `experiment` through it. Nothing else changed.
+
 ## Global Constraints
 
 - Every command exists only with `SDLC_EXPERIENCE=1`. Without it nothing changes and no file is written.
@@ -41,7 +43,7 @@
 **Files:**
 - Create: `src/experience/gateAudit.ts`, `src/experience/improveScan.ts`, `src/commands/improve.ts`
 - Modify: `src/commands/experience.ts`
-- Test: `tests/experience/gateAudit.test.ts`, `tests/experience/improveScan.test.ts`, `tests/commands/improve.test.ts`, `tests/cli.test.ts`
+- Test: `tests/experience/gateAudit.test.ts`, `tests/experience/improveScan.test.ts`, `tests/commands/improve.test.ts`, `tests/cli.test.ts`, `tests/commands/experience.test.ts` (the two expected lists of its registration tests)
 
 **Interfaces:**
 - Consumes: `QualityConfig` and `loadConfig` (`src/config/schema.ts`), `compileGlob` (`src/core/glob.ts`), the record types (`src/core/ledger.ts`), `readLedger`, `lessonMetrics` and `readMergedLessons` (#63), `registerExperienceCommands` and its context.
@@ -235,6 +237,7 @@ touch:
   - tests/experience/experimentStore.test.ts
   - tests/commands/improve.test.ts
   - tests/cli.test.ts
+  - tests/commands/experience.test.ts
   - docs/superpowers/plans/2026-12-14-learning-loop-improve.md
   - docs/plans/67-index.md
 tests: [unit, integration]
