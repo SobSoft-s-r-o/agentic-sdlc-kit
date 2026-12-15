@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerExperienceCommands } from '../../src/commands/experience.js';
-import { MAX_LESSON_FILES, readMergedLessons, registerLessonCommands } from '../../src/commands/lesson.js';
+import { MAX_LESSON_FILES, pathIsInside, readMergedLessons, registerLessonCommands } from '../../src/commands/lesson.js';
 import { buildOrigin, buildReview, type LedgerRecord, type NewFinding, type ServedRecord } from '../../src/core/ledger.js';
 import { appendRecords, LEDGER_FILE, readLedger } from '../../src/experience/ledgerStore.js';
 import { parseLesson, renderLesson } from '../../src/experience/lessonFile.js';
@@ -1121,5 +1121,91 @@ describe('the names of the entries of the lessons directory', () => {
     writeFileSync(join(scratch, 'new-lesson-id.md'), goodAs('new-lesson-id'));
     const [text] = await sdlcAll(['lesson', 'add', '--from', join(scratch, 'new-lesson-id.md')]);
     for (const piece of PIECES) expect(text, piece).not.toContain(piece);
+  });
+});
+
+// --- a link in place of .sdlc or .sdlc/lessons is never followed (#63, fix wave) --------------------
+
+describe.skipIf(process.platform === 'win32')('the lessons directory of the working tree as a link', () => {
+  let outside: string;
+  const draft = (): string => join(scratch, `${ID}.md`);
+  beforeEach(() => {
+    outside = join(scratch, 'outside');
+    mkdirSync(outside);
+  });
+  /** `.sdlc/lessons` is a link to `target`. */
+  function linkLessons(target: string): void {
+    mkdirSync(join(work.root, '.sdlc'), { recursive: true });
+    symlinkSync(target, join(work.root, '.sdlc/lessons'));
+  }
+  const LINK_LESSONS = '.sdlc/lessons is a symbolic link: lesson files are not read or written through a link';
+  const LINK_SDLC = '.sdlc is a symbolic link: lesson files are not read or written through a link';
+
+  it('lesson add refuses a .sdlc/lessons that is a link to a directory outside the working tree, and writes nothing there', async () => {
+    writeFileSync(draft(), good);
+    linkLessons(outside);
+    await expect(sdlc(['lesson', 'add', '--from', draft()])).rejects.toThrow(LINK_LESSONS);
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  it('lesson add refuses a .sdlc that is a link, and a link to a directory inside the working tree too', async () => {
+    writeFileSync(draft(), good);
+    symlinkSync(outside, join(work.root, '.sdlc'));
+    await expect(sdlc(['lesson', 'add', '--from', draft()])).rejects.toThrow(LINK_SDLC);
+    expect(readdirSync(outside)).toEqual([]);
+    unlinkSync(join(work.root, '.sdlc'));
+    mkdirSync(join(work.root, 'docs/lessons-here'), { recursive: true });
+    linkLessons(join(work.root, 'docs/lessons-here'));
+    await expect(sdlc(['lesson', 'add', '--from', draft()])).rejects.toThrow(LINK_LESSONS);
+    expect(readdirSync(join(work.root, 'docs/lessons-here'))).toEqual([]);
+  });
+
+  it('lesson add refuses a link that leaves .sdlc/lessons dangling, as it would create the target', async () => {
+    writeFileSync(draft(), good);
+    linkLessons(join(outside, 'not-yet'));
+    await expect(sdlc(['lesson', 'add', '--from', draft()])).rejects.toThrow(LINK_LESSONS);
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  it('lesson retire refuses a .sdlc/lessons that is a link, and leaves the file it points to as it is', async () => {
+    writeFileSync(join(outside, `${ID}.md`), good);
+    linkLessons(outside);
+    await expect(sdlc(['lesson', 'retire', ID, '--reason', 'x'])).rejects.toThrow(LINK_LESSONS);
+    expect(readFileSync(join(outside, `${ID}.md`), 'utf8')).toBe(good);
+  });
+
+  it('lesson retire refuses a .sdlc that is a link', async () => {
+    mkdirSync(join(outside, 'lessons'));
+    writeFileSync(join(outside, 'lessons', `${ID}.md`), good);
+    symlinkSync(outside, join(work.root, '.sdlc'));
+    await expect(sdlc(['lesson', 'retire', ID, '--reason', 'x'])).rejects.toThrow(LINK_SDLC);
+    expect(readFileSync(join(outside, 'lessons', `${ID}.md`), 'utf8')).toBe(good);
+  });
+
+  it('lesson check without a file reads nothing through the link', async () => {
+    writeFileSync(join(outside, `${ID}.md`), good);
+    linkLessons(outside);
+    await expect(sdlc(['lesson', 'check'])).rejects.toThrow(LINK_LESSONS);
+  });
+
+  it('still works with real directories, a .sdlc/lessons that is not there yet, and a working tree that is reached through a link', async () => {
+    writeFileSync(draft(), good);
+    const through = join(scratch, 'through');
+    symlinkSync(work.root, through);
+    expect((await sdlc(['lesson', 'add', '--from', draft()], { cwd: through }))[0]).toContain(`wrote ${lessonPath()}`);
+    expect((await sdlc(['lesson', 'retire', ID, '--reason', 'x'], { cwd: through }))[0]).toContain(`retired ${lessonPath()}`);
+    expect((await sdlc(['lesson', 'check']))[0]).toContain(`${lessonPath()}: ok`);
+  });
+});
+
+describe('pathIsInside', () => {
+  it('is true for the root and what is under it, and false for the rest, also for a name that only starts with two dots', () => {
+    const root = join(sep, 'work', 'repo');
+    expect(pathIsInside(root, root)).toBe(true);
+    expect(pathIsInside(join(root, '.sdlc', 'lessons'), root)).toBe(true);
+    expect(pathIsInside(join(root, '..lessons'), root)).toBe(true);
+    expect(pathIsInside(join(sep, 'work'), root)).toBe(false);
+    expect(pathIsInside(join(sep, 'work', 'repo2'), root)).toBe(false);
+    expect(pathIsInside(join(sep, 'outside'), root)).toBe(false);
   });
 });

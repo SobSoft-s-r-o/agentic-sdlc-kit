@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { lstat, mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Command } from 'commander';
 import { loadConfig } from '../config/schema.js';
 import { buildServed, LIMITS, oneLine, pathProblem, type LedgerRecord } from '../core/ledger.js';
@@ -16,6 +16,7 @@ import { errorAsJson } from './errors.js';
 
 const NEEDS_REPOSITORY = 'the ledger needs a git repository';
 const NEEDS_WORKING_TREE = 'lesson files need a git working tree';
+const NOT_THROUGH_A_LINK = 'lesson files are not read or written through a link';
 const PULL_REQUEST = 'open a pull request that changes only .sdlc/lessons/; the owner merges it';
 const CONFIG_FILE = 'sdlc.config.yaml';
 /** What a lesson file is read up to: a lesson at its limits is under 11,000 characters. */
@@ -154,6 +155,40 @@ function report(files: readonly Checked[]): string {
 
 const compareText = (x: string, y: string): number => (x < y ? -1 : x > y ? 1 : 0);
 
+/** Whether `path` is `root` or under it, as written: nothing is resolved. */
+export function pathIsInside(path: string, root: string): boolean {
+  const from = relative(root, path);
+  return from === '' || (from !== '..' && !from.startsWith(`..${sep}`) && !isAbsolute(from));
+}
+
+/**
+ * Why the lesson files of the working tree are not to be read or written, or `undefined`: `.sdlc` or `.sdlc/lessons` is a symbolic link (a lesson file would be read or written
+ * wherever the link points, in another directory of the repository or outside it), or the real path of `.sdlc/lessons` is not inside the real path of the working tree. What is not there
+ * yet, or is no directory, is nothing to follow. It is one line, for a command to refuse with before it reads or writes a file.
+ */
+async function lessonsDirectoryProblem(workTree: string): Promise<string | undefined> {
+  for (const dir of ['.sdlc', LESSONS_DIR]) {
+    let info;
+    try {
+      info = await lstat(join(workTree, dir));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+      throw new Error(`cannot read ${dir}: ${typeof code === 'string' ? code : 'unknown error'}`);
+    }
+    if (info.isSymbolicLink()) return `${dir} is a symbolic link: ${NOT_THROUGH_A_LINK}`;
+    if (!info.isDirectory()) return undefined;
+  }
+  try {
+    const [real, root] = await Promise.all([realpath(join(workTree, LESSONS_DIR)), realpath(workTree)]);
+    return pathIsInside(real, root) ? undefined : `${LESSONS_DIR} is not inside the working tree: ${NOT_THROUGH_A_LINK}`;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+    throw new Error(`cannot read ${LESSONS_DIR}: ${typeof code === 'string' ? code : 'unknown error'}`);
+  }
+}
+
 /** The count of entries named like no lesson, as the one line that says it: their names are never printed, whatever the file system or git holds. */
 const unnamedText = (count: number, verb: string): string =>
   `${count} ${count === 1 ? 'entry' : 'entries'} whose name is not a lesson id; ${count === 1 ? 'it is' : 'they are'} not ${verb}`;
@@ -183,6 +218,8 @@ async function checkLessons(context: ExperienceContext, named: readonly string[]
     for (const file of named) files.push(await checkFile(file, resolve(context.cwd, file), records));
   } else {
     const workTree = workingTree(context.cwd);
+    const refused = await lessonsDirectoryProblem(workTree);
+    if (refused !== undefined) throw new Error(refused);
     const found = await lessonFiles(workTree);
     unnamed = found.unnamed;
     files = [];
@@ -213,6 +250,8 @@ function onDefaultBranch(workTree: string, branch: string, id: string): 'yes' | 
 
 async function addLesson(context: ExperienceContext, options: { from: string }): Promise<string> {
   const workTree = workingTree(context.cwd);
+  const refused = await lessonsDirectoryProblem(workTree);
+  if (refused !== undefined) throw new Error(refused);
   const draft = resolve(context.cwd, options.from);
   const checked = await checkFile(options.from, draft, await ledgerRecords(context));
   // A draft that is not there or cannot be read is a failure of the command; one that fails the check is its answer.
@@ -259,6 +298,8 @@ async function retireLesson(context: ExperienceContext, id: string, options: { r
   // The id is the name of the file: anything that is not the shape of one is never put into a path.
   if (!isLessonId(id)) throw new Error(`unknown lesson ${quote(id)}: a lesson id is 3 to 64 lower-case letters, digits and -`);
   const path = `${LESSONS_DIR}/${id}.md`;
+  const refused = await lessonsDirectoryProblem(workTree);
+  if (refused !== undefined) throw new Error(refused);
   const read = await readLessonFile(join(workTree, path));
   if ('problem' in read) {
     if (read.problem === 'the file does not exist') throw new Error(`unknown lesson ${quote(id)}: there is no ${path} in this working tree`);
