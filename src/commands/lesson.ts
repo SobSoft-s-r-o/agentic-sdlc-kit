@@ -52,16 +52,22 @@ async function respond(context: ExperienceContext, options: { json?: boolean }, 
 const label = (value: string, max = MAX_LABEL): string => oneLine(value, max);
 const quote = (value: string): string => JSON.stringify(label(value, 60));
 
+/**
+ * The environment of every git run here, taken when it runs: the one of the process with replace objects off. `refs/replace/*` puts any object in the place of another one for `git show`, `git ls-tree` and the rest, so that
+ * a blob or a commit that the owner merged could read as one that is only in this repository. What is read from the default branch is what its commit holds.
+ */
+const gitEnv = (): NodeJS.ProcessEnv => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: '1' });
+
 /** What `git` printed with the arguments, and its exit status. It is run without a shell and reads only. */
 function git(cwd: string, args: string[]): { status: number | null; stdout: string } {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: GIT_TIMEOUT_MS, maxBuffer: MAX_GIT_OUTPUT, stdio: ['ignore', 'pipe', 'ignore'] });
+  const result = spawnSync('git', args, { cwd, env: gitEnv(), encoding: 'utf8', timeout: GIT_TIMEOUT_MS, maxBuffer: MAX_GIT_OUTPUT, stdio: ['ignore', 'pipe', 'ignore'] });
   if (result.error !== undefined) throw new Error('cannot run git');
   return { status: result.status, stdout: result.stdout };
 }
 
 /** What `git` printed as bytes, with at most `maxBuffer` of them: `tooLarge` when it wanted to print more (the command is then stopped). */
 function gitBytes(cwd: string, args: string[], maxBuffer: number): { status: number | null; stdout: Buffer; tooLarge: boolean } {
-  const result = spawnSync('git', args, { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer, stdio: ['ignore', 'pipe', 'ignore'] });
+  const result = spawnSync('git', args, { cwd, env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer, stdio: ['ignore', 'pipe', 'ignore'] });
   const tooLarge = (result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOBUFS';
   if (result.error !== undefined && !tooLarge) throw new Error('cannot run git');
   return { status: result.status, stdout: tooLarge ? Buffer.alloc(0) : result.stdout, tooLarge };

@@ -676,6 +676,31 @@ describe('lesson for', () => {
     expect(await forDeveloper()).toEqual([BLOCK]);
   });
 
+  it('serves the lesson of the commit of origin/main and not the one that a replace object puts in the place of its blob', async () => {
+    onOrigin(lessonPath(), good);
+    const blob = work.git('rev-parse', `refs/remotes/origin/main:${lessonPath()}`).trim();
+    writeFileSync(join(scratch, 'other.md'), good.replace(TEXT, 'Another text that a replace object swaps in.'));
+    work.git('replace', blob, work.git('hash-object', '-w', join(scratch, 'other.md')).trim());
+    // Git itself shows the replacement, so that the test is about the command and not about the repository.
+    expect(work.git('show', `refs/remotes/origin/main:${lessonPath()}`)).toContain('Another text that a replace object swaps in.');
+    expect(await forDeveloper()).toEqual([BLOCK]);
+    expect(await served()).toHaveLength(1);
+  });
+
+  it('serves the lessons of origin/main and not the ones of a commit that a replace object puts in the place of its commit', async () => {
+    onOrigin(lessonPath(), good);
+    const commit = work.git('rev-parse', 'refs/remotes/origin/main').trim();
+    work.git('checkout', '-q', '-b', 'side', 'origin/main');
+    work.write(lessonPath('planted-one'), goodAs('planted-one'));
+    work.commit('side: a lesson that the owner never merged');
+    const side = work.git('rev-parse', 'HEAD').trim();
+    work.git('checkout', '-q', 'task/63-x');
+    work.git('replace', commit, side);
+    expect(work.git('ls-tree', '--name-only', 'refs/remotes/origin/main:.sdlc/lessons')).toContain('planted-one.md');
+    expect(await forDeveloper(['--files', 'src/experience/ledgerStore.ts'])).toEqual([BLOCK]);
+    expect((await readMergedLessons(work.root, 'main')).lessons.map(found => found.id)).toEqual([ID]);
+  });
+
   it('serves nothing for a retired lesson, and serves the active one beside it', async () => {
     onOrigin(lessonPath('retired-one'), retiredGood.replace(`id: ${ID}`, 'id: retired-one'));
     expect(await forDeveloper()).toEqual([]);
