@@ -185,17 +185,21 @@ export function computeMetrics(records: readonly LedgerRecord[], only?: number):
   return { tasks: shown, total: totalOf(shown), repeatedCategories };
 }
 
-/** What the ledger says of one lesson: the tasks it was served to, and the ones among them with a finding of its kind after that. Both oldest issue first. */
+/** What the ledger says of one lesson: the tasks it was served to, and the ones among them with a finding of its category and on its paths after that. Both oldest issue first. */
 export interface LessonMetrics {
   id: string;
   servedTo: number[];
+  /** The tasks the lesson came back in: the ones that were served it and had a later finding of one of its categories on one of its paths. */
   cameBack: number[];
 }
 
 /**
  * Per lesson that was served (a `served` record lists it) and is among `lessons`: `servedTo` are the tasks it was served to, once each, and `cameBack` the ones of them with a
- * finding recorded after the first serving to that task (at a later instant) whose category is one of the lesson's and one of whose paths the lesson's patterns match.
- * A lesson that was served and is not among `lessons` has nothing to match against and is left out; a retired one is in. By lesson id; pure, and the order of the records does not matter.
+ * finding recorded after the first serving to that task (at a later instant) whose category is one of the lesson's and one of whose paths the lesson's patterns match. Both have to
+ * match (a finding of the category elsewhere in the repository is no sign that the lesson was not heeded), and they are compared with the categories and the paths the lesson
+ * has in `lessons`, which are the ones of the default branch now, not the ones it had when it was served: a lesson that was edited is judged by its present words.
+ * A lesson that was served and is not among `lessons` (its file was deleted from the default branch, or does not pass the check any more) has nothing to match against and is not
+ * shown; a retired one is. By lesson id; pure, and the order of the records does not matter.
  */
 export function lessonMetrics(records: readonly LedgerRecord[], lessons: readonly Lesson[]): LessonMetrics[] {
   const firstServed = new Map<string, Map<number, string>>();

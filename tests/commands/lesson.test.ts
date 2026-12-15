@@ -951,7 +951,7 @@ describe('metrics with lessons served', () => {
     return end < 0 ? lines : lines.slice(0, end);
   };
 
-  it('prints per lesson where it was served and where its category came back, and the same as JSON', async () => {
+  it('prints per lesson where it was served and where a finding of its category and its paths came back, and the same as JSON', async () => {
     onOrigin(lessonPath(), good);
     onOrigin(lessonPath('never-served'), variant('never-served', [['roles: [developer, reviewer]', 'roles: [tester]']]));
     await serve(7);
@@ -959,16 +959,16 @@ describe('metrics with lessons served', () => {
     await ledgered(9, [inLesson]);
     await ledgered(7, [{ ...inLesson, paths: ['docs/readme.md'] }]);
     const [text] = await sdlcAll(['metrics']);
-    expect(lessonLines(text!)).toEqual(['lessons served:', `  ${ID}: served to #7, #9; category came back in #9`]);
+    expect(lessonLines(text!)).toEqual(['lessons served:', `  ${ID}: served to #7, #9; came back (category and path) in #9`]);
     const json = JSON.parse((await sdlcAll(['metrics', '--json']))[0]!);
     expect(json.lessons).toEqual([{ id: ID, servedTo: [7, 9], cameBack: [9] }]);
     expect(json).not.toHaveProperty('lessonsNote');
   });
 
-  it('says that the category came back in no task when it did not', async () => {
+  it('says that it came back in no task when no finding of its category and its paths followed', async () => {
     onOrigin(lessonPath(), good);
     await serve(7);
-    expect(lessonLines((await sdlcAll(['metrics']))[0]!)).toEqual(['lessons served:', `  ${ID}: served to #7; category came back in no task`]);
+    expect(lessonLines((await sdlcAll(['metrics']))[0]!)).toEqual(['lessons served:', `  ${ID}: served to #7; came back (category and path) in no task`]);
   });
 
   it('prints only the task asked for, and no table when the task was served nothing', async () => {
@@ -976,7 +976,7 @@ describe('metrics with lessons served', () => {
     await serve(7);
     await serve(9);
     await ledgered(9, [inLesson]);
-    expect(lessonLines((await sdlcAll(['metrics', '--issue', '9']))[0]!)).toEqual(['lessons served:', `  ${ID}: served to #9; category came back in #9`]);
+    expect(lessonLines((await sdlcAll(['metrics', '--issue', '9']))[0]!)).toEqual(['lessons served:', `  ${ID}: served to #9; came back (category and path) in #9`]);
     expect(JSON.parse((await sdlcAll(['metrics', '--issue', '7', '--json']))[0]!).lessons).toEqual([{ id: ID, servedTo: [7], cameBack: [] }]);
     await ledgered(8, [inLesson]);
     const [eight] = await sdlcAll(['metrics', '--issue', '8']);
@@ -1016,7 +1016,7 @@ describe('metrics with lessons served', () => {
     onOrigin(lessonPath(), good);
     await serve(7);
     onOrigin(lessonPath(), retiredGood);
-    expect(lessonLines((await sdlcAll(['metrics']))[0]!)).toEqual(['lessons served:', `  ${ID}: served to #7; category came back in no task`]);
+    expect(lessonLines((await sdlcAll(['metrics']))[0]!)).toEqual(['lessons served:', `  ${ID}: served to #7; came back (category and path) in no task`]);
   });
 });
 

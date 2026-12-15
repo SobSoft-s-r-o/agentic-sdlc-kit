@@ -331,7 +331,7 @@ export function formatMetrics(metrics: Metrics, ledger: Pick<LedgerRead, 'skippe
   if (lessons !== undefined) {
     blocks.push(
       lessons.note === undefined
-        ? ['lessons served:', ...lessons.rows.map(row => `  ${row.id}: served to ${taskList(row.servedTo)}; category came back in ${row.cameBack.length === 0 ? 'no task' : taskList(row.cameBack)}`)]
+        ? ['lessons served:', ...lessons.rows.map(row => `  ${row.id}: served to ${taskList(row.servedTo)}; came back (category and path) in ${row.cameBack.length === 0 ? 'no task' : taskList(row.cameBack)}`)]
         : [`lessons served: ${lessons.note}`],
     );
   }
@@ -347,7 +347,7 @@ export function formatMetrics(metrics: Metrics, ledger: Pick<LedgerRead, 'skippe
 }
 
 /**
- * Where each lesson that was served went and where its category came back, for the records in `scope`; `undefined` when `scope` holds no `served` record. The lessons are read from
+ * Where each lesson that was served went and where it came back (a later finding of one of its categories on one of its paths), for the records in `scope`; `undefined` when `scope` holds no `served` record. The lessons are read from
  * the default branch as `lesson for` reads them; when they cannot be, the note says why and the rest of `metrics` is printed as it is.
  */
 async function lessonsOf(context: ExperienceContext, scope: readonly LedgerRecord[]): Promise<ShownLessons | undefined> {
