@@ -89,6 +89,53 @@ describe('review record', () => {
     expect(ledgerText().split('\n').slice(0, -1)).toHaveLength(3);
   });
 
+  describe('the hint that a reflection is due', () => {
+    const CRITICAL = [{ severity: 'critical', title: 'Lost update when two writers flush', paths: ['src/a.ts'], category: 'concurrency' }];
+    const hint = (kinds: string, issue = 7): string => `reflection due for #${issue}: ${kinds}; run "sdlc reflect due ${issue}"`;
+
+    it('is printed after the ids when the review has a critical finding, and the command still exits with 0', async () => {
+      write('f.json', CRITICAL);
+      const out = await sdlc(reviewArgs);
+      const { records } = await readLedger(root);
+      expect(out).toEqual([[`recorded review ${ofType(records, 'review')[0]!.id}`, `  finding ${ofType(records, 'finding')[0]!.id}`, hint('critical')].join('\n')]);
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it('is not printed when nothing is due', async () => {
+      write('f.json', TWO);
+      expect((await sdlc(reviewArgs))[0]).not.toContain('reflection due');
+    });
+
+    it('names every kind that is due, once, and is printed again for a review that was recorded already', async () => {
+      write('f.json', [{ severity: 'important', title: 'Empty input is not refused', paths: ['src/b.ts'] }]);
+      await sdlc(['review', 'record', '7', '--kind', 'final', '--verdict', 'changes', '--findings', 'f.json', '--head', HEAD]);
+      write('f.json', CRITICAL);
+      const out = await sdlc(reviewArgs);
+      expect(out[0]!.split('\n').at(-1)).toBe(hint('critical, late-important'));
+      const again = await sdlc(reviewArgs);
+      expect(again[0]).toMatch(/^already recorded review /);
+      expect(again[0]!.split('\n').at(-1)).toBe(hint('critical, late-important'));
+    });
+
+    it('is printed for the fix rounds of a step, with the third review that asks for changes', async () => {
+      const third = (title: string, head: string): Promise<string[]> => {
+        write('f.json', [{ severity: 'important', title, paths: ['src/a.ts'] }]);
+        return sdlc(reviewArgs.map(arg => (arg === HEAD ? head : arg)));
+      };
+      expect((await third('First', 'b'.repeat(40)))[0]).not.toContain('reflection due');
+      expect((await third('Second', 'c'.repeat(40)))[0]).not.toContain('reflection due');
+      expect((await third('Third', 'd'.repeat(40)))[0]!.split('\n').at(-1)).toBe(hint('fix-rounds'));
+    });
+
+    it('is in the JSON as reflectionDue when something is due, and not otherwise', async () => {
+      write('f.json', TWO);
+      const quiet = JSON.parse((await sdlc([...reviewArgs, '--json']))[0]!) as Record<string, unknown>;
+      expect(quiet).not.toHaveProperty('reflectionDue');
+      write('f.json', CRITICAL);
+      expect(JSON.parse((await sdlc([...reviewArgs, '--json']))[0]!)).toMatchObject({ result: 'recorded', reflectionDue: ['critical'] });
+    });
+  });
+
   it('prints the ids as JSON with --json', async () => {
     write('f.json', TWO);
     const out = await sdlc([...reviewArgs, '--json']);
@@ -632,7 +679,7 @@ describe('a ledger that cannot be used', () => {
 });
 
 describe('registration', () => {
-  it('adds record and resolve to review, origin to task, and ruling and metrics at the top, and keeps the commands that were there', () => {
+  it('adds record and resolve to review, origin to task, and ruling, metrics, reflect and lesson at the top, and keeps the commands that were there', () => {
     const program = new Command();
     registerReviewCommand(program, () => {
       throw new Error('no tracker');
@@ -643,16 +690,18 @@ describe('registration', () => {
     const before = program.commands.map(command => command.name());
     registerExperienceCommands(program, { repoRoot: () => root, now, out: () => undefined, cwd: work });
     const names = (command: Command): string[] => command.commands.map(sub => sub.name());
-    expect(program.commands.map(command => command.name())).toEqual([...before, 'ruling', 'metrics']);
+    expect(program.commands.map(command => command.name())).toEqual([...before, 'ruling', 'metrics', 'reflect', 'lesson']);
     expect(names(program.commands.find(command => command.name() === 'review')!)).toEqual(['handoff', 'record', 'resolve']);
     expect(names(program.commands.find(command => command.name() === 'task')!)).toEqual(expect.arrayContaining(['new', 'pull', 'origin']));
     expect(names(program.commands.find(command => command.name() === 'ruling')!)).toEqual(['add']);
+    expect(names(program.commands.find(command => command.name() === 'reflect')!)).toEqual(['due']);
+    expect(names(program.commands.find(command => command.name() === 'lesson')!)).toEqual(['check', 'add', 'retire']);
   });
 
   it('makes review and task when they were not registered', () => {
     const program = new Command();
     registerExperienceCommands(program, { repoRoot: () => root, now, out: () => undefined, cwd: work });
-    expect(program.commands.map(command => command.name()).sort()).toEqual(['metrics', 'review', 'ruling', 'task']);
+    expect(program.commands.map(command => command.name()).sort()).toEqual(['lesson', 'metrics', 'reflect', 'review', 'ruling', 'task']);
   });
 });
 

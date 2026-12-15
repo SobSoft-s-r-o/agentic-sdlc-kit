@@ -1011,7 +1011,7 @@ describe('sdlc sync (built)', () => {
 describe('the experience switch', () => {
   // The program as it was registered before the experience commands: every command of `sdlc --help`, `worktree` included.
   const BEFORE = [...COMMANDS, 'worktree'].sort();
-  const NEW_TOP = ['metrics', 'ruling'];
+  const NEW_TOP = ['metrics', 'ruling', 'reflect', 'lesson'];
 
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -1054,13 +1054,15 @@ describe('the experience switch', () => {
       expect(names(buildProgram())).toEqual(BEFORE);
     });
 
-    it('adds metrics and ruling, review record and resolve, and task origin, with SDLC_EXPERIENCE=1', () => {
+    it('adds metrics, ruling, reflect and lesson, review record and resolve, and task origin, with SDLC_EXPERIENCE=1', () => {
       vi.stubEnv('SDLC_EXPERIENCE', '1');
       const program = buildProgram();
       expect(names(program)).toEqual([...BEFORE, ...NEW_TOP].sort());
       expect(subNames('review')).toEqual(['handoff', 'record', 'resolve']);
       expect(subNames('task')).toContain('origin');
       expect(names(program.commands.find(command => command.name() === 'ruling')!)).toEqual(['add']);
+      expect(names(program.commands.find(command => command.name() === 'reflect')!)).toEqual(['due']);
+      expect(names(program.commands.find(command => command.name() === 'lesson')!)).toEqual(['add', 'check', 'retire']);
     });
   });
 
@@ -1074,7 +1076,7 @@ describe('the experience switch', () => {
       expect(sdlc(['--help'], { env: off() }).stdout).toMatch(/^\s+review\b/m);
     });
 
-    it.each([[['metrics']], [['ruling', 'add', '7']], [['review', 'record', '7']], [['task', 'origin', '7']]])('says the command is unknown for `sdlc %s` without the switch, and writes no file', args => {
+    it.each([[['metrics']], [['ruling', 'add', '7']], [['review', 'record', '7']], [['task', 'origin', '7']], [['reflect', 'due']], [['lesson', 'check']], [['lesson', 'add', '--from', 'x.md']], [['lesson', 'retire', 'abc', '--reason', 'x']]])('says the command is unknown for `sdlc %s` without the switch, and writes no file', args => {
       const path = repo();
       const result = sdlc(args, { cwd: path, env: off() });
       expect(result.status).toBe(1);
@@ -1083,7 +1085,7 @@ describe('the experience switch', () => {
     });
 
     it('shows the new commands in the help with SDLC_EXPERIENCE=1', () => {
-      for (const [args, words] of [[['--help'], NEW_TOP], [['review', '--help'], ['record', 'resolve']], [['task', '--help'], ['origin']], [['ruling', '--help'], ['add']]] as const) {
+      for (const [args, words] of [[['--help'], NEW_TOP], [['review', '--help'], ['record', 'resolve']], [['task', '--help'], ['origin']], [['ruling', '--help'], ['add']], [['reflect', '--help'], ['due']], [['lesson', '--help'], ['add', 'check', 'retire']]] as const) {
         const result = sdlc([...args], { env: on() });
         expect(result.status).toBe(0);
         for (const word of words) expect(result.stdout).toMatch(new RegExp(`^\\s+${word}\\b`, 'm'));
@@ -1096,6 +1098,29 @@ describe('the experience switch', () => {
       expect(result.status).toBe(0);
       expect(result.stdout.trim()).toBe('no records');
       expect(existsSync(join(path, '.sdlc'))).toBe(false);
+    });
+
+    it('runs reflect due and lesson check with the switch on, in a repository with no ledger and no lessons, and writes no file', () => {
+      const path = repo();
+      const due = sdlc(['reflect', 'due'], { cwd: path, env: on() });
+      expect(due.status).toBe(0);
+      expect(due.stdout.trim()).toBe('no reflection due');
+      const check = sdlc(['lesson', 'check'], { cwd: path, env: on() });
+      expect(check.status).toBe(0);
+      expect(check.stdout.trim()).toBe('no lesson files');
+      expect(existsSync(join(path, '.sdlc'))).toBe(false);
+    });
+
+    it('says a lesson check needs a working tree outside a repository, and exits with 1 for a bad lesson file', () => {
+      const result = sdlc(['lesson', 'check'], { env: on() });
+      expect(result.status).toBe(1);
+      expect(result.stderr.trim()).toBe('lesson files need a git working tree');
+      const path = repo();
+      mkdirSync(join(path, '.sdlc', 'lessons'), { recursive: true });
+      writeFileSync(join(path, '.sdlc', 'lessons', 'broken-one.md'), 'not a lesson\n');
+      const bad = sdlc(['lesson', 'check'], { cwd: path, env: on() });
+      expect(bad.status).toBe(1);
+      expect(bad.stdout).toContain('.sdlc/lessons/broken-one.md: 1 problem');
     });
 
     it('says the ledger needs a repository outside one, with a message and no stack trace', () => {
