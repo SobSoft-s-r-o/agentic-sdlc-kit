@@ -6,6 +6,8 @@ import type { Phase, TaskState, TaskTypeDef } from '../../src/core/types.js';
 import {
   decide,
   editViolations,
+  isOwnerMergePath,
+  isProtectedPath,
   isUserHarnessFile,
   needsTask,
   subagentViolation,
@@ -302,6 +304,244 @@ describe('editViolations: harness settings', () => {
     expect(violations.map(v => v.rule)).toEqual(['protected-path']);
     expect(violations[0]?.text).toContain('/home/u/.claude/settings.json');
     expect(editViolations([userFile], 'observe')).toEqual({ violations: [], warnings: [] });
+  });
+});
+
+describe('isOwnerMergePath', () => {
+  const ROLE_FILES = [
+    '.sdlc/agents/custom/final-reviewer.md',
+    '.sdlc/agents/custom/x.toml',
+    'CLAUDE.md',
+    'AGENTS.md',
+    'GEMINI.md',
+    'docs/CLAUDE.md',
+    'apps/web/AGENTS.md',
+    'a/b/c/GEMINI.md',
+    '.claude/agents/sdlc-reviewer.md',
+    '.claude/skills/sdlc-delivery/SKILL.md',
+    '.codex/agents/sdlc-reviewer.toml',
+    '.gemini/agents/sdlc-reviewer.md',
+    '.gemini/commands/x.toml',
+    '.agents/skills/sdlc-delivery/SKILL.md',
+    'apps/web/.claude/skills/x/SKILL.md',
+    'apps/web/.claude/agents/sdlc-reviewer.md',
+    'packages/x/.codex/agents/sdlc-reviewer.toml',
+    'a/b/.gemini/agents/x.md',
+    'a/b/.gemini/commands/x.toml',
+    'a/.agents/skills/x/SKILL.md',
+    'docs/.sdlc/agents/custom/final-reviewer.md',
+  ];
+
+  it.each(ROLE_FILES)('is true for %s, in lower and mixed case and with ./ or // or \\ in the way', relPath => {
+    const mixed = relPath.replace(/[a-z]/g, (c, i) => (i % 2 === 0 ? c.toUpperCase() : c));
+    for (const variant of [relPath, relPath.toLowerCase(), mixed, `./${relPath}`, `./${mixed}`, relPath.replace('/', '//'), relPath.replace(/\//g, '\\')]) {
+      expect(isOwnerMergePath(variant), variant).toBe(true);
+    }
+  });
+
+  const ROLE_DIRS = [
+    '.sdlc/agents/custom',
+    '.claude/agents',
+    '.claude/skills',
+    '.codex/agents',
+    '.gemini/agents',
+    '.gemini/commands',
+    '.agents/skills',
+    'apps/web/.claude/skills',
+    'packages/x/.gemini/commands',
+    'docs/.sdlc/agents/custom',
+  ];
+
+  it.each(ROLE_DIRS)('is true for the directory %s itself, which a symbolic link can replace', relPath => {
+    const mixed = relPath.replace(/[a-z]/g, (c, i) => (i % 2 === 0 ? c.toUpperCase() : c));
+    for (const variant of [relPath, relPath.toLowerCase(), mixed, `./${relPath}`, `${relPath}/`, relPath.replace('/', '//'), relPath.replace(/\//g, '\\')]) {
+      expect(isOwnerMergePath(variant), variant).toBe(true);
+    }
+  });
+
+  it('is false for a name that only starts like a role directory', () => {
+    for (const relPath of ['.claude/agents-notes', 'my.claude/agents', 'src/claude/agents', 'docs/.sdlc/agents/customer', 'apps/.gemini/commands-old', '.agents/skill']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(false);
+    }
+  });
+
+  it('is still true for what it was before', () => {
+    for (const relPath of ['sdlc.config.yaml', '.sdlc/manifest.json', '.claude/settings.json', '.mcp.json', '.github/workflows/ci.yml', '.git/config']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(true);
+    }
+  });
+
+  // A macOS (APFS) checkout folds some characters to the plain ones, so a path that spells a listed name with one of
+  // them is the listed file there. Written as escapes: U+017F is the long s, U+212A the Kelvin sign, U+FF21 and the
+  // rest of the full-width capital letters.
+  const FOLDED_PATHS = [
+    '.claude/\u017fkills/x/SKILL.md',
+    'AGENT\u017f.md',
+    '.agent\u017f/skills/x/SKILL.md',
+    '.claude/agent\u017f/x.md',
+    '.gemini/command\u017f/x.toml',
+    '.claude/\u017fettings.json',
+    '.\u017fdlc/hooks/run.sh',
+    '\u017fdlc.config.yaml',
+    '.claude/s\u212aills/x/SKILL.md',
+    '\uff23\uff2c\uff21\uff35\uff24\uff25.md',
+    'apps/web/.claude/\u017fkills/x/SKILL.md',
+    '.github/workflow\u017f/ci.yml',
+  ];
+
+  it.each(FOLDED_PATHS)('is true for %s, which a checkout that folds characters opens as a file of the list', relPath => {
+    for (const variant of [relPath, relPath.toLowerCase(), `./${relPath}`, relPath.replace(/\//g, '\\')]) {
+      expect(isOwnerMergePath(variant), variant).toBe(true);
+    }
+  });
+
+  it('still catches a path outside the checkout when folding changes its shape', () => {
+    // U+2024 folds to a dot, and `c:/.` no longer looks like a drive path, but the path as given does.
+    for (const relPath of ['c:/\u2024']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(true);
+    }
+  });
+
+  it('is false for names that are not on the list and fold to themselves', () => {
+    for (const relPath of ['src/a.ts', 'docs/claude.md.txt', 'docs/p\u0159\u00edru\u010dka.md', 'docs/\u0161kola/x.md']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(false);
+    }
+  });
+
+  // The root of a harness or of the kit: a symbolic link or a file can take the place of the directory, and git lists
+  // that as one changed path with the root's name as its last segment.
+  const ROOTS = ['.claude', '.agents', '.gemini', '.codex', '.sdlc', '.github'];
+
+  it.each(ROOTS)('is true for the root %s itself, at the top and at any depth', root => {
+    const mixed = root.replace(/[a-z]/g, (c, i) => (i % 2 === 0 ? c.toUpperCase() : c));
+    for (const variant of [root, root.toUpperCase(), mixed, `./${root}`, `${root}/`, `apps/web/${root}`, `a/b/c/${root}`, `apps\\web\\${root}`]) {
+      expect(isOwnerMergePath(variant), variant).toBe(true);
+    }
+  });
+
+  it('is true for a root spelled with a character that folds', () => {
+    for (const relPath of ['.\u017fdlc', '.\uff43laude', 'apps/.agent\u017f']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(true);
+    }
+  });
+
+  it('is false for a name that only starts or ends like a root', () => {
+    for (const relPath of ['claude', '.claudex', 'x.claude', 'docs/.github.md', 'docs/.github-notes', 'src/github', 'a/sdlc', '.gitlab', '.agent', '.github/CODEOWNERS', 'docs/.codexes/x.md']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(false);
+    }
+  });
+
+  // A path that a file system which folds case and normalises names would open under another name is the owner's
+  // merge: `mergeGates` matches the literal path against the risk and security globs, and such a checkout writes
+  // `package.j\u017fon` onto `package.json`.
+  const OPENS_AS_ANOTHER_NAME = [
+    'package.j\u017fon',
+    '\u017frc/hooks/x.ts',
+    'src/hooks/\u017f.ts',
+    'docs/stra\u00dfe.md',
+    'docs/STRA\u1e9eE.md',
+    'docs/stra\u1e9ee.md',
+    'docs/\u1e9e.md',
+    'docs/p\u0159\u00edru\u010dka.md'.normalize('NFD'),
+    'docs/\u00dcbersicht.md'.normalize('NFD'),
+    'docs/\u00b5.md',
+    'docs/\ufb01.md',
+    'docs/\u0131x.md',
+    'docs/\uff41.md',
+    'scripts/x\uff0ey',
+  ];
+
+  it.each(OPENS_AS_ANOTHER_NAME)('is true for %j, which a folding file system opens under another name', relPath => {
+    expect(isOwnerMergePath(relPath), relPath).toBe(true);
+    expect(isOwnerMergePath(`./${relPath}`), relPath).toBe(true);
+  });
+
+  it('is false for names that a folding file system opens as themselves', () => {
+    for (const relPath of [
+      'package.json',
+      'src/hooks/x.ts',
+      'docs/p\u0159\u00edru\u010dka.md',
+      'docs/\u00dcbersicht.md',
+      'docs/\u00fcbersicht.md',
+      'docs/\u0161kola/x.md',
+      'docs/\u4e2d\u6587.md',
+      'src/a.ts',
+      'docs/claude.md.txt',
+    ]) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(false);
+    }
+  });
+
+  // On Windows a long name has a short alias such as CLAUDE~1, and git can list the changed file under either.
+  it.each([
+    'CLAUDE~1/skills/x/SKILL.md',
+    'claude~1/skills/x/SKILL.md',
+    'GITHUB~1/workflows/ci.yml',
+    'SDLC~1.YAM',
+    'SDLC~1',
+    'apps/web/.CLAUDE~1/x',
+    'docs/NOTES~12.TXT',
+    'a/b/PACKAG~1.JSO',
+    'a/~1',
+    'x/y/z~9',
+    'CLAUDE~1\\skills\\x\\SKILL.md',
+    './CLAUDE~1/x',
+  ])('is true for %s: a segment that looks like a Windows short name', relPath => {
+    expect(isOwnerMergePath(relPath), relPath).toBe(true);
+  });
+
+  it('is false for a tilde that is not the start of a short name', () => {
+    for (const relPath of ['docs/a~b.md', 'src/x~.ts', 'notes/~1draft.md', 'docs/~notes.md', 'docs/a~b~c', 'docs/a~1b.md', 'docs/~/x', 'docs/a~1a/x.md']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(false);
+    }
+  });
+
+  it.each(['.github/workflows', '.GitHub/Workflows', 'apps/web/.github/workflows', './.github/workflows', '.github/workflows/', '.github\\workflows', '.github/workflow\u017f'])(
+    'is true for %s itself, which a symbolic link or a file can replace',
+    relPath => {
+      expect(isOwnerMergePath(relPath), relPath).toBe(true);
+    },
+  );
+
+  it('is false for a name that only starts or ends like .github/workflows', () => {
+    for (const relPath of ['.github/workflowsx', '.github/workflows-old', 'x.github/workflows', 'docs/workflows', 'workflows', '.github/workflow', '.github/CODEOWNERS']) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(false);
+    }
+  });
+
+  it('is false for ordinary files and look-alikes', () => {
+    for (const relPath of [
+      'src/a.ts',
+      'docs/x.md',
+      'README.md',
+      '.claude/other/file.md',
+      '.claude/agents-notes.md',
+      '.claudeX/agents/x.md',
+      '.codex/other/x.toml',
+      '.gemini/other/x.toml',
+      '.agents/other/x.md',
+      '.sdlc-notes/x.md',
+      'src/CLAUDE.ts',
+      'src/NOTCLAUDE.md',
+      'src/my-agents.md',
+      'docs/GEMINI.md.bak',
+      '.github/CODEOWNERS',
+      'src/claude/agents/x.ts',
+      'docs/.claude-notes/agents/x.md',
+      'my.claude/agents/x.md',
+      'src/my.sdlc/agents/custom/x.md',
+      'apps/web/.claude/other/x.md',
+      'apps/web/.sdlc/agents/customer/x.md',
+    ]) {
+      expect(isOwnerMergePath(relPath), relPath).toBe(false);
+    }
+  });
+
+  it('does not change what an agent may edit: the role files are not protected paths', () => {
+    for (const relPath of ['.sdlc/agents/custom/final-reviewer.md', '.claude/agents/sdlc-reviewer.md', '.claude/skills/x/SKILL.md', 'CLAUDE.md', 'AGENTS.md', 'GEMINI.md']) {
+      expect(isProtectedPath(relPath), relPath).toBe(false);
+      expect(editViolations([noTaskCheck(relPath)], 'enforce').violations.map(v => v.rule), relPath).not.toContain('protected-path');
+    }
   });
 });
 

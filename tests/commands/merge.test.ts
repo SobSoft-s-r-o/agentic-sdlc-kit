@@ -291,7 +291,7 @@ describe('agentMerge', () => {
     expect(h.tracker.autoMerges).toEqual([]);
   });
 
-  it('does not force a custom agent definition under .sdlc/agents/custom/ to the owner', async () => {
+  it('leaves a PR that changes a custom agent definition under .sdlc/agents/custom/ to the owner and writes nothing', async () => {
     const h = setup({
       state: pulledTask({ stages: { planning: { ...pulledTask().stages.planning!, ready: { ...READY, touch: ['src', '.sdlc/agents/custom'] } } } }),
       files: ['.sdlc/agents/custom/x.md'],
@@ -299,7 +299,11 @@ describe('agentMerge', () => {
 
     const result = await agentMerge(h.ctx, 7, { pr: 12 });
 
-    expect(result.outcome).toBe('auto_merge');
+    expect(result.outcome).toBe('owner');
+    expect(result.owner).toEqual(['PR #12 changes files only the owner merges: .sdlc/agents/custom/x.md']);
+    expect(result.state).toBeUndefined();
+    expect(h.tracker.writes).toBe(0);
+    expect(h.tracker.autoMerges).toEqual([]);
   });
 
   it('lists the handoff refusal of a task in Backlog', async () => {
