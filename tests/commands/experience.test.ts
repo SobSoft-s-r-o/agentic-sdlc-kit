@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { registerExperienceCommands, type ExperienceContext } from '../../src/commands/experience.js';
+import { formatMetrics, registerExperienceCommands, type ExperienceContext } from '../../src/commands/experience.js';
 import { registerReviewCommand } from '../../src/commands/review.js';
 import { registerTaskCommand } from '../../src/commands/task.js';
-import { buildReview, LIMITS, type FindingRecord, type LedgerRecord, type NewFinding } from '../../src/core/ledger.js';
+import { buildOrigin, buildReview, LIMITS, type FindingRecord, type LedgerRecord, type NewFinding } from '../../src/core/ledger.js';
 import { LEDGER_FILE, readLedger } from '../../src/experience/ledgerStore.js';
 import { computeMetrics } from '../../src/experience/metrics.js';
 import { cachePath } from '../../src/hooks/localLog.js';
@@ -87,6 +87,53 @@ describe('review record', () => {
     expect(out).toEqual([[`recorded review ${review!.id}`, ...findings.map(found => `  finding ${found.id}`)].join('\n')]);
     expect(ledgerText().endsWith('\n')).toBe(true);
     expect(ledgerText().split('\n').slice(0, -1)).toHaveLength(3);
+  });
+
+  describe('the hint that a reflection is due', () => {
+    const CRITICAL = [{ severity: 'critical', title: 'Lost update when two writers flush', paths: ['src/a.ts'], category: 'concurrency' }];
+    const hint = (kinds: string, issue = 7): string => `reflection due for #${issue}: ${kinds}; run "sdlc reflect due ${issue}"`;
+
+    it('is printed after the ids when the review has a critical finding, and the command still exits with 0', async () => {
+      write('f.json', CRITICAL);
+      const out = await sdlc(reviewArgs);
+      const { records } = await readLedger(root);
+      expect(out).toEqual([[`recorded review ${ofType(records, 'review')[0]!.id}`, `  finding ${ofType(records, 'finding')[0]!.id}`, hint('critical')].join('\n')]);
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it('is not printed when nothing is due', async () => {
+      write('f.json', TWO);
+      expect((await sdlc(reviewArgs))[0]).not.toContain('reflection due');
+    });
+
+    it('names every kind that is due, once, and is printed again for a review that was recorded already', async () => {
+      write('f.json', [{ severity: 'important', title: 'Empty input is not refused', paths: ['src/b.ts'] }]);
+      await sdlc(['review', 'record', '7', '--kind', 'final', '--verdict', 'changes', '--findings', 'f.json', '--head', HEAD]);
+      write('f.json', CRITICAL);
+      const out = await sdlc(reviewArgs);
+      expect(out[0]!.split('\n').at(-1)).toBe(hint('critical, late-important'));
+      const again = await sdlc(reviewArgs);
+      expect(again[0]).toMatch(/^already recorded review /);
+      expect(again[0]!.split('\n').at(-1)).toBe(hint('critical, late-important'));
+    });
+
+    it('is printed for the fix rounds of a step, with the third review that asks for changes', async () => {
+      const third = (title: string, head: string): Promise<string[]> => {
+        write('f.json', [{ severity: 'important', title, paths: ['src/a.ts'] }]);
+        return sdlc(reviewArgs.map(arg => (arg === HEAD ? head : arg)));
+      };
+      expect((await third('First', 'b'.repeat(40)))[0]).not.toContain('reflection due');
+      expect((await third('Second', 'c'.repeat(40)))[0]).not.toContain('reflection due');
+      expect((await third('Third', 'd'.repeat(40)))[0]!.split('\n').at(-1)).toBe(hint('fix-rounds'));
+    });
+
+    it('is in the JSON as reflectionDue when something is due, and not otherwise', async () => {
+      write('f.json', TWO);
+      const quiet = JSON.parse((await sdlc([...reviewArgs, '--json']))[0]!) as Record<string, unknown>;
+      expect(quiet).not.toHaveProperty('reflectionDue');
+      write('f.json', CRITICAL);
+      expect(JSON.parse((await sdlc([...reviewArgs, '--json']))[0]!)).toMatchObject({ result: 'recorded', reflectionDue: ['critical'] });
+    });
   });
 
   it('prints the ids as JSON with --json', async () => {
@@ -581,6 +628,101 @@ describe('metrics', () => {
   });
 });
 
+describe('metrics --issue lists only that task, with its own origin (#63)', () => {
+  /** The probe of the review of #59: #12 has a review, and is recorded as caused by #7, which has no record of its own. */
+  async function probe(): Promise<void> {
+    await sdlc(['review', 'record', '12', '--kind', 'task', '--verdict', 'pass', '--step', 's1', '--head', HEAD]);
+    await sdlc(['task', 'origin', '12', '--caused-by', '7', '--reason', 'probe']);
+  }
+  /** The headings of the tables of a text: `#<n>` and `total`. */
+  const headings = (text: string): string[] => text.split('\n').filter(line => /^(#\d+|total)$/.test(line));
+  const section = (text: string, heading: string): string => text.split('\n\n').find(block => block.split('\n')[0] === heading) ?? '';
+
+  it('prints one table for the regression, with caused by and its cause, its source and its reason', async () => {
+    await probe();
+    const [text] = await sdlc(['metrics', '--issue', '12']);
+    expect(headings(text!)).toEqual(['#12']);
+    expect(section(text!, '#12')).toMatch(/^reviews\s+1\s+0$/m);
+    expect(section(text!, '#12')).toContain('caused by #7 (live): "probe"');
+    expect(text).not.toMatch(/caused #\d/);
+    expect(text).not.toContain('#7\n');
+  });
+
+  it('prints one table for the cause, with the regression it caused, and no table of the regression', async () => {
+    await probe();
+    const [text] = await sdlc(['metrics', '--issue', '7']);
+    expect(headings(text!)).toEqual(['#7']);
+    expect(section(text!, '#7')).toMatch(/^caused regressions\s+1\s+0$/m);
+    expect(section(text!, '#7')).toContain('caused #12 (live): "probe"');
+    expect(text).not.toContain('caused by');
+  });
+
+  it('prints the same with --json: one task, its own origin on the regression and the regression it caused on the cause', async () => {
+    await probe();
+    const twelve = JSON.parse((await sdlc(['metrics', '--issue', '12', '--json']))[0]!);
+    expect(twelve.tasks.map((task: { issue: number }) => task.issue)).toEqual([12]);
+    expect(twelve.tasks[0].live.ownOrigins).toEqual([{ issue: 12, causedBy: 7, reason: 'probe' }]);
+    expect(twelve.tasks[0].live.origins).toEqual([]);
+    expect(twelve.total.live.reviews).toBe(1);
+    const seven = JSON.parse((await sdlc(['metrics', '--issue', '7', '--json']))[0]!);
+    expect(seven.tasks.map((task: { issue: number }) => task.issue)).toEqual([7]);
+    expect(seven.tasks[0].live.origins).toEqual([{ issue: 12, causedBy: 7, reason: 'probe' }]);
+    expect(seven.tasks[0].live.ownOrigins).toEqual([]);
+    expect(seven.total.live.reviews).toBe(0);
+  });
+
+  it('prints both sides without --issue: the cause keeps caused #12, the regression gains caused by #7, and the total has neither line', async () => {
+    await probe();
+    const [text] = await sdlc(['metrics']);
+    expect(headings(text!)).toEqual(['#7', '#12', 'total']);
+    expect(section(text!, '#7')).toContain('caused #12 (live): "probe"');
+    expect(section(text!, '#7')).not.toContain('caused by');
+    expect(section(text!, '#12')).toContain('caused by #7 (live): "probe"');
+    expect(section(text!, '#12')).not.toContain('caused #12');
+    expect(section(text!, 'total')).not.toMatch(/^caused (by )?#/m);
+    const full = JSON.parse((await sdlc(['metrics', '--json']))[0]!);
+    expect(full.tasks.map((task: { issue: number }) => task.issue)).toEqual([7, 12]);
+    expect(full.tasks[1].live.ownOrigins).toEqual([{ issue: 12, causedBy: 7, reason: 'probe' }]);
+  });
+
+  it('says caused by with no reason when there is none, and prints a reason only through quotes on one line', async () => {
+    await sdlc(['task', 'origin', '12', '--caused-by', '7']);
+    expect((await sdlc(['metrics', '--issue', '12']))[0]).toContain('\ncaused by #7 (live)');
+    expect((await sdlc(['metrics', '--issue', '12']))[0]).not.toContain('caused by #7 (live):');
+    await sdlc(['task', 'origin', '13', '--caused-by', '7', '--reason', 'a "quoted"\nreason']);
+    expect((await sdlc(['metrics', '--issue', '13']))[0]).toContain('caused by #7 (live): "a \\"quoted\\" reason"');
+  });
+
+  it('prints the origins of two causes of one regression, the oldest cause first', async () => {
+    await sdlc(['task', 'origin', '12', '--caused-by', '9', '--reason', 'second']);
+    await sdlc(['task', 'origin', '12', '--caused-by', '7', '--reason', 'first']);
+    const [text] = await sdlc(['metrics', '--issue', '12']);
+    expect(text!.indexOf('caused by #7 (live): "first"')).toBeGreaterThan(-1);
+    expect(text!.indexOf('caused by #7')).toBeLessThan(text!.indexOf('caused by #9'));
+  });
+
+  it('does not show a cause that is unknown or none as a line, and counts it as before', async () => {
+    await sdlc(['task', 'origin', '12', '--caused-by', 'unknown']);
+    const [text] = await sdlc(['metrics', '--issue', '12']);
+    expect(headings(text!)).toEqual(['#12']);
+    expect(text).toMatch(/^own regressions, cause unknown\s+1\s+0$/m);
+    expect(text).not.toContain('caused by');
+  });
+
+  it('shows an imported origin as imported, in the text', () => {
+    const origin = buildOrigin({ issue: 12, at: '2026-06-01T09:00:00.000Z', causedBy: 7, reason: 'Found in history.', source: 'backfill' });
+    const text = formatMetrics(computeMetrics([origin], 12), { skipped: [], repeats: 0 }, 12);
+    expect(text).toContain('caused by #7 (imported): "Found in history."');
+    expect(formatMetrics(computeMetrics([origin], 7), { skipped: [], repeats: 0 }, 7)).toContain('caused #12 (imported): "Found in history."');
+  });
+
+  it('says there are no records for a task that no record names, whatever else is in the ledger', async () => {
+    await probe();
+    expect(await sdlc(['metrics', '--issue', '99'])).toEqual(['no records for #99']);
+    expect(JSON.parse((await sdlc(['metrics', '--issue', '99', '--json']))[0]!).tasks).toEqual([]);
+  });
+});
+
 describe('without a repository', () => {
   const commands: [string, string[]][] = [
     ['review record', ['review', 'record', '7', '--kind', 'final', '--verdict', 'pass', '--head', HEAD, '--findings', 'missing.json']],
@@ -632,7 +774,7 @@ describe('a ledger that cannot be used', () => {
 });
 
 describe('registration', () => {
-  it('adds record and resolve to review, origin to task, and ruling and metrics at the top, and keeps the commands that were there', () => {
+  it('adds record and resolve to review, origin to task, and ruling, metrics, reflect and lesson at the top, and keeps the commands that were there', () => {
     const program = new Command();
     registerReviewCommand(program, () => {
       throw new Error('no tracker');
@@ -643,16 +785,18 @@ describe('registration', () => {
     const before = program.commands.map(command => command.name());
     registerExperienceCommands(program, { repoRoot: () => root, now, out: () => undefined, cwd: work });
     const names = (command: Command): string[] => command.commands.map(sub => sub.name());
-    expect(program.commands.map(command => command.name())).toEqual([...before, 'ruling', 'metrics']);
+    expect(program.commands.map(command => command.name())).toEqual([...before, 'ruling', 'metrics', 'reflect', 'lesson']);
     expect(names(program.commands.find(command => command.name() === 'review')!)).toEqual(['handoff', 'record', 'resolve']);
     expect(names(program.commands.find(command => command.name() === 'task')!)).toEqual(expect.arrayContaining(['new', 'pull', 'origin']));
     expect(names(program.commands.find(command => command.name() === 'ruling')!)).toEqual(['add']);
+    expect(names(program.commands.find(command => command.name() === 'reflect')!)).toEqual(['due']);
+    expect(names(program.commands.find(command => command.name() === 'lesson')!)).toEqual(['check', 'add', 'for', 'retire']);
   });
 
   it('makes review and task when they were not registered', () => {
     const program = new Command();
     registerExperienceCommands(program, { repoRoot: () => root, now, out: () => undefined, cwd: work });
-    expect(program.commands.map(command => command.name()).sort()).toEqual(['metrics', 'review', 'ruling', 'task']);
+    expect(program.commands.map(command => command.name()).sort()).toEqual(['lesson', 'metrics', 'reflect', 'review', 'ruling', 'task']);
   });
 });
 

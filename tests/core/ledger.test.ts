@@ -4,6 +4,7 @@ import {
   buildResolution,
   buildReview,
   buildRuling,
+  buildServed,
   dropRepeats,
   eventKey,
   finalReviewProblem,
@@ -25,6 +26,7 @@ import {
   type Severity,
   type Verdict,
 } from '../../src/core/ledger.js';
+import { isLessonId } from '../../src/experience/lessonFile.js';
 
 type ReviewInput = Parameters<typeof buildReview>[0];
 
@@ -1313,6 +1315,148 @@ describe('repeats, sources and the builders (#59)', () => {
       ['a source that is none', { source: 'guess' }],
     ])('refuses %s with a LedgerError', (_what, change) => {
       expect(() => buildOrigin({ ...input, ...change } as unknown as Parameters<typeof buildOrigin>[0])).toThrow(LedgerError);
+    });
+  });
+});
+
+describe('the served record (#63)', () => {
+  const at = (time: string) => `2026-12-14T${time}.000Z`;
+  const digest = 'ab'.repeat(32);
+  const input = { issue: 7, at: at('11:00:00'), role: 'developer', lessons: ['two-writers-one-file', 'retry-needs-a-key'], digest };
+
+  it('is built as a record that readRecord accepts as it is, with the id prefix srv and the source live', () => {
+    const served = buildServed(input);
+    expect(served).toEqual({ v: 1, id: expect.stringMatching(/^srv-[0-9a-f]{12}$/), type: 'served', issue: 7, at: input.at, source: 'live', role: 'developer', lessons: ['two-writers-one-file', 'retry-needs-a-key'], digest });
+    expect(readRecord(served)).toEqual({ record: served });
+    expect(Object.keys(served)).not.toContain('head');
+  });
+
+  it('reads a record of 1 to 5 lessons, in the order they were served', () => {
+    for (const count of [1, 2, 3, 4, 5]) {
+      const lessons = Array.from({ length: count }, (_, index) => `lesson-${count - index}`);
+      const served = buildServed({ ...input, lessons });
+      expect(readRecord(served)).toEqual({ record: served });
+      expect((served as { lessons: string[] }).lessons).toEqual(lessons);
+    }
+  });
+
+  it('writes the record the reader reads from a line, with the keys in any order', () => {
+    const served = buildServed(input);
+    const shuffled = Object.fromEntries(Object.entries(JSON.parse(JSON.stringify(served))).reverse());
+    expect(readRecord(shuffled)).toEqual({ record: served });
+  });
+
+  it.each<[string, Record<string, unknown>, RegExp]>([
+    ['six lesson ids', { lessons: ['a-1', 'b-2', 'c-3', 'd-4', 'e-5', 'f-6'] }, /^lessons /],
+    ['no lesson id', { lessons: [] }, /^lessons /],
+    ['lessons that is no list', { lessons: 'two-writers-one-file' }, /^lessons /],
+    ['a lesson id that is no string', { lessons: ['two-writers-one-file', 7] }, /^lessons\[1\] /],
+    ['a lesson id with an upper-case letter', { lessons: ['Two-writers'] }, /^lessons\[0\] /],
+    ['a lesson id that is a path', { lessons: ['../../etc/passwd'] }, /^lessons\[0\] /],
+    ['a lesson id of two characters', { lessons: ['ab'] }, /^lessons\[0\] /],
+    ['a lesson id that starts with a dash', { lessons: ['-option'] }, /^lessons\[0\] /],
+    ['an empty lesson id', { lessons: [''] }, /^lessons\[0\] /],
+    ['a digest of 63 digits', { digest: 'a'.repeat(63) }, /^digest /],
+    ['a digest of 65 digits', { digest: 'a'.repeat(65) }, /^digest /],
+    ['a digest in capitals', { digest: 'AB'.repeat(32) }, /^digest /],
+    ['a digest that is not hex', { digest: 'xy'.repeat(32) }, /^digest /],
+    ['a digest that is no string', { digest: 12 }, /^digest /],
+    ['no digest', { digest: undefined }, /^digest /],
+    ['a role with a space', { role: 'final reviewer' }, /^role /],
+    ['a role in capitals', { role: 'Developer' }, /^role /],
+    ['a role of one letter', { role: 'd' }, /^role /],
+    ['a role of 41 letters', { role: 'd'.repeat(41) }, /^role /],
+    ['a role that starts with a dash', { role: '-developer' }, /^role /],
+    ['a role with a line break', { role: 'developer\nreviewer' }, /^role /],
+    ['no role', { role: undefined }, /^role /],
+  ])('refuses %s', (_what, change, problem) => {
+    const record = { ...buildServed(input), ...change };
+    expect(problemOf(record)).toMatch(problem);
+    expect(() => buildServed({ ...input, ...change } as unknown as Parameters<typeof buildServed>[0])).toThrow(LedgerError);
+  });
+
+  it('takes a lesson id as isLessonId of the lesson files does, so that no id of a lesson file is refused and no other is read', () => {
+    const samples = ['abc', 'a-b', '9ab', 'a'.repeat(64), 'a'.repeat(65), 'ab', '', '-ab', 'a_b', 'aB', 'a b', 'a.b', 'a/b', '..', 'ab\n', 'abc\n', 'é-é'];
+    for (const id of samples) {
+      const result = readRecord({ ...buildServed(input), lessons: [id] });
+      expect('record' in result, JSON.stringify(id)).toBe(isLessonId(id));
+    }
+  });
+
+  it('accepts a role of 2 to 40 letters and dashes', () => {
+    for (const role of ['qa', 'security-reviewer', 'a'.repeat(40)]) {
+      const served = buildServed({ ...input, role });
+      expect(readRecord(served)).toEqual({ record: served });
+    }
+  });
+
+  it('refuses a time that is none, and an issue that is none, as every record does', () => {
+    expect(() => buildServed({ ...input, at: 'yesterday' })).toThrow(LedgerError);
+    expect(() => buildServed({ ...input, issue: 0 })).toThrow(LedgerError);
+    expect(problemOf({ ...buildServed(input), issue: 0 })).toMatch(/^issue /);
+  });
+
+  it('is deterministic, and has another id for another task, time, role, lessons or digest', () => {
+    const ids = [
+      buildServed(input),
+      buildServed({ ...input, issue: 8 }),
+      buildServed({ ...input, at: at('11:00:01') }),
+      buildServed({ ...input, role: 'reviewer' }),
+      buildServed({ ...input, lessons: ['two-writers-one-file'] }),
+      buildServed({ ...input, digest: 'cd'.repeat(32) }),
+    ].map(served => served.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(buildServed(input)).toEqual(buildServed({ ...input }));
+  });
+
+  describe('as an event', () => {
+    const first = buildServed(input);
+    const again = buildServed({ ...input, at: at('15:30:00') });
+
+    it('has one key for the same block served to the same role of the same task at two times', () => {
+      expect(first.id).not.toBe(again.id);
+      expect(eventKey(first)).toBe(eventKey(again));
+      expect(eventKey(first)).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    it.each<[string, Partial<typeof input>]>([
+      ['task', { issue: 8 }],
+      ['role', { role: 'reviewer' }],
+      ['lessons', { lessons: ['two-writers-one-file'] }],
+      ['order of the lessons', { lessons: ['retry-needs-a-key', 'two-writers-one-file'] }],
+      ['digest', { digest: 'cd'.repeat(32) }],
+    ])('has another key for another %s', (_what, change) => {
+      expect(eventKey(buildServed({ ...input, ...change }))).not.toBe(eventKey(first));
+    });
+
+    it('differs from the key of a record of another type', () => {
+      expect(eventKey(first)).not.toBe(eventKey(buildOrigin({ issue: 7, at: at('11:00:00'), causedBy: 5 })));
+    });
+
+    it('is one event alone for ledgerEvents, with the key of the record', () => {
+      const bare = buildReview({ issue: 7, at: at('10:00:00'), head: 'a'.repeat(40), kind: 'final', verdict: 'pass' });
+      expect(ledgerEvents([bare.review, first])).toEqual([
+        { key: eventKey(bare.review), records: [bare.review] },
+        { key: eventKey(first), records: [first] },
+      ]);
+    });
+
+    it('is counted once by dropRepeats, the earlier serving staying', () => {
+      const kept = dropRepeats([again, first]);
+      expect(kept.records).toEqual([first]);
+      expect(kept.repeats).toBe(1);
+      const other = buildServed({ ...input, role: 'reviewer' });
+      expect(dropRepeats([first, other]).repeats).toBe(0);
+      expect(dropRepeats([first, other]).records).toEqual([first, other]);
+    });
+
+    it('is kept by mergeRecords as two records of two ids, in the order of their times', () => {
+      expect(mergeRecords([again], [first])).toEqual([first, again]);
+      expect(mergeRecords([first], [first])).toEqual([first]);
+    });
+
+    it('has no link to check', () => {
+      expect(linkProblems([first])).toEqual([]);
     });
   });
 });

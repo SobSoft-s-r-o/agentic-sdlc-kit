@@ -23,7 +23,9 @@ export interface FindingRecord extends RecordBase { type: 'finding'; review: str
 export interface ResolutionRecord extends RecordBase { type: 'resolution'; finding: string; status: (typeof RESOLUTION_STATUSES)[number]; by?: string }
 export interface RulingRecord extends RecordBase { type: 'ruling'; text: string; costIfWrong: (typeof COSTS)[number]; decidedBy: 'agent' | 'owner'; step?: string }
 export interface OriginRecord extends RecordBase { type: 'origin'; causedBy: number | 'unknown' | 'none'; reason?: string }
-export type LedgerRecord = ReviewRecord | FindingRecord | ResolutionRecord | RulingRecord | OriginRecord;
+/** The lessons a role was given for a task, as a block that was served: which role, the ids of the lessons in the order they stand in the block, and the SHA-256 (hex) of the block. */
+export interface ServedRecord extends RecordBase { type: 'served'; role: string; lessons: string[]; digest: string }
+export type LedgerRecord = ReviewRecord | FindingRecord | ResolutionRecord | RulingRecord | OriginRecord | ServedRecord;
 export interface NewFinding { severity: Severity; title: string; paths: string[]; category?: string }
 
 /** A review that cannot be built; the message says why. */
@@ -34,11 +36,11 @@ export class LedgerError extends Error {
   }
 }
 
-const RECORD_TYPES = ['review', 'finding', 'resolution', 'ruling', 'origin'] as const satisfies readonly LedgerRecord['type'][];
+const RECORD_TYPES = ['review', 'finding', 'resolution', 'ruling', 'origin', 'served'] as const satisfies readonly LedgerRecord['type'][];
 const SOURCES = ['live', 'backfill'] as const;
 const FINDING_SEVERITIES = [...SEVERITIES, 'unrated'] as const satisfies readonly FindingSeverity[];
 const DECIDERS = ['agent', 'owner'] as const;
-const ID_PREFIXES = { review: 'rev', finding: 'fnd', resolution: 'res', ruling: 'rul', origin: 'org' } as const satisfies Record<LedgerRecord['type'], string>;
+const ID_PREFIXES = { review: 'rev', finding: 'fnd', resolution: 'res', ruling: 'rul', origin: 'org', served: 'srv' } as const satisfies Record<LedgerRecord['type'], string>;
 
 /** A record id: letters, digits and `. _ : -`, starting with a letter or a digit. Ours are `rev-` and 12 hex digits; others are read as they are. */
 const ID_FORMAT = new RegExp(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,${LIMITS.id - 1}}$`);
@@ -58,6 +60,14 @@ const AT_FORMAT = /^(?<date>\d{4}-\d{2}-\d{2})T(?<time>\d{2}:\d{2}:\d{2})(?:\.(?
 /** A finding's category is an identifier, not free text: lower-case words joined by `-`. */
 const CATEGORY_FORMAT = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_CATEGORY = 40;
+/** The role of a served block: lower-case words joined by `-`, 2 to 40 characters. */
+const ROLE_FORMAT = /^[a-z][a-z-]{1,39}$/;
+/** The id of a lesson, the name of its file without `.md`: what `isLessonId` of `src/experience/lessonFile.ts` accepts, which the core does not import. */
+const LESSON_ID_FORMAT = /^[a-z0-9][a-z0-9-]{2,63}$/;
+/** The most lessons one served block names. */
+const MAX_SERVED = 5;
+/** The SHA-256 of a block, as hex digits. */
+const DIGEST_FORMAT = /^[0-9a-f]{64}$/;
 
 /**
  * One line: control characters and line breaks become one space, the ends are trimmed, and text over `max` ends in `…` at `max`.
@@ -70,7 +80,7 @@ export function oneLine(text: string, max: number): string {
   return max < 1 ? '' : `${chars.slice(0, max - 1).join('')}…`;
 }
 
-/** `<prefix>-<first 12 hex digits of sha256(JSON.stringify(content))>`; prefixes `rev`, `fnd`, `res`, `rul`, `org`. */
+/** `<prefix>-<first 12 hex digits of sha256(JSON.stringify(content))>`; prefixes `rev`, `fnd`, `res`, `rul`, `org`, `srv`. */
 export function recordId(type: LedgerRecord['type'], content: unknown): string {
   // `JSON.stringify` gives `undefined` for content that has no JSON (`undefined`, a function): that is hashed as `null`.
   const digest = createHash('sha256').update(JSON.stringify(content) ?? 'null').digest('hex');
@@ -182,6 +192,23 @@ function readCounts(value: unknown): Partial<Record<FindingSeverity, number>> | 
     counts[severity] = count;
   }
   return counts;
+}
+
+function readRole(fields: Fields): string {
+  const role = fields.role;
+  return typeof role === 'string' && ROLE_FORMAT.test(role) ? role : fail('role must be 2 to 40 lower-case letters and -, starting with a letter');
+}
+
+function readLessonIds(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_SERVED) return fail(`lessons must be a list of 1 to ${MAX_SERVED} lesson ids`);
+  return Array.from(value as unknown[], (id, index) =>
+    typeof id === 'string' && LESSON_ID_FORMAT.test(id) ? id : fail(`lessons[${index}] must be a lesson id: 3 to 64 lower-case letters, digits and -, starting with a letter or a digit`),
+  );
+}
+
+function readDigest(fields: Fields): string {
+  const digest = fields.digest;
+  return typeof digest === 'string' && DIGEST_FORMAT.test(digest) ? digest : fail('digest must be 64 lower-case hex digits');
 }
 
 /**
@@ -301,6 +328,8 @@ function parseRecord(value: unknown): LedgerRecord {
       if (causedBy === base.issue) fail('causedBy cannot be the task itself');
       return compact<OriginRecord>({ ...base, type: known, causedBy, reason: readOptionalText(value, 'reason', LIMITS.reason) });
     }
+    case 'served':
+      return compact<ServedRecord>({ ...base, type: known, role: readRole(value), lessons: readLessonIds(value.lessons), digest: readDigest(value) });
   }
 }
 
@@ -314,11 +343,18 @@ export function readRecord(value: unknown): { record: LedgerRecord } | { problem
   }
 }
 
+/**
+ * Below 0 when the instant `a` names is before the one of `b`, 0 when it is the same, above 0 when it is after, whatever zone each is written in
+ * and to the nanosecond. A time that cannot be read comes first, so it is never the newest.
+ */
+export function compareAt(a: string, b: string): number {
+  const [x, y] = [parseAt(a), parseAt(b)];
+  return x === undefined || y === undefined ? Number(x !== undefined) - Number(y !== undefined) : x.seconds - y.seconds || x.nanos - y.nanos;
+}
+
 /** Oldest first: by the instant of `at`, then by `id`. A time that cannot be read comes first, so it is never the newest. */
 function byTimeThenId(a: LedgerRecord, b: LedgerRecord): number {
-  const [x, y] = [parseAt(a.at), parseAt(b.at)];
-  const byTime = x === undefined || y === undefined ? Number(x !== undefined) - Number(y !== undefined) : x.seconds - y.seconds || x.nanos - y.nanos;
-  return byTime || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  return compareAt(a.at, b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
 /** Every record once (the first of an id wins), ordered by `at`, then by `id`. */
@@ -481,6 +517,19 @@ export function buildOrigin(input: { issue: number; at: string; causedBy: Origin
   });
   checkReadable(origin, 'origin');
   return origin;
+}
+
+/**
+ * The record that a block of lessons was served to `role` for task `issue`: the ids of the lessons in the order they stand in the block (1 to 5) and the SHA-256 of the block.
+ * It is `live`, and its `eventKey` covers all of that but the time, so that the same block served again to the same role of the same task is one event.
+ * A value the reader would refuse (a role or a lesson id of another shape, a digest that is no SHA-256, six lessons) throws a `LedgerError`.
+ */
+export function buildServed(input: { issue: number; at: string; role: string; lessons: string[]; digest: string }): ServedRecord {
+  const { issue, at, role, digest } = input;
+  const lessons = Array.isArray(input.lessons) ? [...input.lessons] : input.lessons;
+  const served = compact<ServedRecord>({ v: LEDGER_VERSION, id: recordId('served', [issue, at, role, lessons, digest]), type: 'served', issue, at, source: 'live', role, lessons, digest });
+  checkReadable(served, 'served');
+  return served;
 }
 
 /** The categories of `added`, without `other`, that an earlier review of the same task already had. */
