@@ -39,6 +39,7 @@ describe('computeMetrics', () => {
         fixRounds: {},
         rulings: { total: 0, byCost: { low: 0, medium: 0, high: 0 } },
         origins: [],
+        ownOrigins: [],
         unlinkedOrigins: { unknown: 0, none: 0 },
       });
     }
@@ -121,7 +122,7 @@ describe('computeMetrics', () => {
     it('shows an origin with causedBy 7 under task 7 with its reason, and the task it was recorded for', () => {
       const origin = buildOrigin({ issue: 12, at: tick(), causedBy: 7, reason: 'The retry came in with #7.' });
       const m = computeMetrics([origin]);
-      expect(m.tasks.map(t => t.issue)).toEqual([7]);
+      expect(m.tasks.map(t => t.issue)).toEqual([7, 12]);
       expect(m.tasks[0]!.live.origins).toEqual([{ issue: 12, causedBy: 7, reason: 'The retry came in with #7.' }]);
       expect(m.total.live.origins).toEqual([{ issue: 12, causedBy: 7, reason: 'The retry came in with #7.' }]);
     });
@@ -136,6 +137,98 @@ describe('computeMetrics', () => {
       const m = computeMetrics([buildOrigin({ issue: 12, at: tick(), causedBy: 'unknown' }), buildOrigin({ issue: 12, at: tick(), causedBy: 'none' }), buildOrigin({ issue: 14, at: tick(), causedBy: 'unknown' })]);
       expect(m.tasks.map(t => [t.issue, t.live.unlinkedOrigins, t.live.origins])).toEqual([[12, { unknown: 1, none: 1 }, []], [14, { unknown: 1, none: 0 }, []]]);
       expect(m.total.live.unlinkedOrigins).toEqual({ unknown: 2, none: 1 });
+    });
+
+    describe('on the table of the task it was recorded for (#63)', () => {
+      const probe = [...review(12, 's1', 'pass', []), buildOrigin({ issue: 12, at: tick(), causedBy: 7, reason: 'probe' })];
+
+      it('is also kept for the task the origin was recorded for, with the cause and the reason, and the cause side stays as it is', () => {
+        const m = computeMetrics(probe);
+        const [seven, twelve] = m.tasks as [(typeof m.tasks)[number], (typeof m.tasks)[number]];
+        expect([seven.issue, twelve.issue]).toEqual([7, 12]);
+        expect(twelve.live.ownOrigins).toEqual([{ issue: 12, causedBy: 7, reason: 'probe' }]);
+        expect(twelve.live.origins).toEqual([]);
+        expect(seven.live.origins).toEqual([{ issue: 12, causedBy: 7, reason: 'probe' }]);
+        expect(seven.live.ownOrigins).toEqual([]);
+        expect(m.total.live.ownOrigins).toEqual([{ issue: 12, causedBy: 7, reason: 'probe' }]);
+      });
+
+      it('leaves the reason out when there is none, and keeps imported origins apart', () => {
+        const m = computeMetrics([buildOrigin({ issue: 12, at: tick(), causedBy: 7 }), buildOrigin({ issue: 13, at: tick(), causedBy: 7, source: 'backfill', reason: 'Found in history.' })]);
+        const [, twelve, thirteen] = m.tasks as [unknown, (typeof m.tasks)[number], (typeof m.tasks)[number]];
+        expect(twelve.live.ownOrigins).toEqual([{ issue: 12, causedBy: 7 }]);
+        expect(twelve.backfill.ownOrigins).toEqual([]);
+        expect(thirteen.backfill.ownOrigins).toEqual([{ issue: 13, causedBy: 7, reason: 'Found in history.' }]);
+        expect(thirteen.live.ownOrigins).toEqual([]);
+      });
+
+      it('is none for a cause that is unknown or none, which are counted as before', () => {
+        const m = computeMetrics([buildOrigin({ issue: 12, at: tick(), causedBy: 'unknown' }), buildOrigin({ issue: 12, at: tick(), causedBy: 'none' })]);
+        expect(m.tasks.map(t => [t.issue, t.live.ownOrigins, t.live.unlinkedOrigins])).toEqual([[12, [], { unknown: 1, none: 1 }]]);
+        expect(m.total.live.ownOrigins).toEqual([]);
+      });
+
+      it('orders the own origins of a task by cause and then reason, and those of the total by task first, whatever the order of the records', () => {
+        const origins = [
+          buildOrigin({ issue: 12, at: tick(), causedBy: 9, reason: 'b' }),
+          buildOrigin({ issue: 12, at: tick(), causedBy: 7, reason: 'z' }),
+          buildOrigin({ issue: 12, at: tick(), causedBy: 7, reason: 'a' }),
+          buildOrigin({ issue: 5, at: tick(), causedBy: 9 }),
+        ];
+        const m = computeMetrics(origins);
+        expect(m.tasks.find(t => t.issue === 12)!.live.ownOrigins.map(o => `${o.causedBy}${o.reason}`)).toEqual(['7a', '7z', '9b']);
+        expect(m.total.live.ownOrigins.map(o => `${o.issue}/${o.causedBy}`)).toEqual(['5/9', '12/7', '12/7', '12/9']);
+        expect(computeMetrics([...origins].reverse())).toEqual(m);
+      });
+    });
+
+    describe('for one task (#63)', () => {
+      const records = [...review(12, 's1', 'pass', []), buildOrigin({ issue: 12, at: tick(), causedBy: 7, reason: 'probe' }), ...review(7, 's1', 'pass', [], 'b'.repeat(40))];
+
+      it('lists the regression alone, with its own origin, and a total of that one task', () => {
+        const m = computeMetrics(records, 12);
+        expect(m.tasks.map(t => t.issue)).toEqual([12]);
+        expect(m.tasks[0]!.live.ownOrigins).toEqual([{ issue: 12, causedBy: 7, reason: 'probe' }]);
+        expect(m.tasks[0]!.live.reviews).toBe(1);
+        expect(m.total.live.reviews).toBe(1);
+        expect(m.total.live.origins).toEqual([]);
+        expect(m.total.live.ownOrigins).toEqual([{ issue: 12, causedBy: 7, reason: 'probe' }]);
+      });
+
+      it('lists the cause alone, with the regression it caused', () => {
+        const m = computeMetrics(records, 7);
+        expect(m.tasks.map(t => t.issue)).toEqual([7]);
+        expect(m.tasks[0]!.live.origins).toEqual([{ issue: 12, causedBy: 7, reason: 'probe' }]);
+        expect(m.tasks[0]!.live.ownOrigins).toEqual([]);
+        expect(m.total.live.reviews).toBe(1);
+      });
+
+      it('lists the cause alone when the origin is all there is of it', () => {
+        const m = computeMetrics([buildOrigin({ issue: 12, at: tick(), causedBy: 7 })], 7);
+        expect(m.tasks.map(t => t.issue)).toEqual([7]);
+        expect(m.tasks[0]!.live.origins).toEqual([{ issue: 12, causedBy: 7 }]);
+      });
+
+      it('lists nothing for a task no record names, with a total of zero', () => {
+        const m = computeMetrics(records, 99);
+        expect(m.tasks).toEqual([]);
+        expect(m.total.live.reviews).toBe(0);
+        expect(m.total.live.origins).toEqual([]);
+        expect(m.total.live.ownOrigins).toEqual([]);
+      });
+
+      it('is what the full metrics say of that task, and no task of the others', () => {
+        const full = computeMetrics(records);
+        for (const task of full.tasks) expect(computeMetrics(records, task.issue).tasks).toEqual([task]);
+      });
+
+      it('keeps the repeated categories that involve the task, and no others', () => {
+        const again = [...review(7, 's1', 'changes', [critical]), ...review(8, 's1', 'changes', [critical], 'b'.repeat(40)), ...review(9, 's1', 'changes', [important], 'c'.repeat(40)), ...review(10, 's1', 'changes', [important], 'd'.repeat(40))];
+        expect(computeMetrics(again).repeatedCategories.map(r => r.category)).toEqual(['boundary', 'concurrency']);
+        expect(computeMetrics(again, 7).repeatedCategories).toEqual([{ category: 'concurrency', issues: [7, 8] }]);
+        expect(computeMetrics(again, 9).repeatedCategories).toEqual([{ category: 'boundary', issues: [9, 10] }]);
+        expect(computeMetrics(again, 99).repeatedCategories).toEqual([]);
+      });
     });
 
     it('orders the origins of a task by issue, whatever the order of the records', () => {

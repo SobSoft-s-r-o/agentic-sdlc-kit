@@ -20,6 +20,8 @@ export interface SourceMetrics {
   rulings: { total: number; byCost: Record<RulingRecord['costIfWrong'], number> };
   /** The tasks this one is named as the cause of: `issue` is the task that was recorded as the regression. Oldest issue first. */
   origins: { issue: number; causedBy: number; reason?: string }[];
+  /** The origins recorded for this task, a regression, whose cause is a task: `issue` is this task and `causedBy` the cause. Oldest cause first. */
+  ownOrigins: { issue: number; causedBy: number; reason?: string }[];
   /** Origins recorded for this task whose cause is `unknown` or `none`: they name no task, so they are counted here. */
   unlinkedOrigins: { unknown: number; none: number };
 }
@@ -55,6 +57,7 @@ function emptySource(): SourceMetrics {
     fixRounds: {},
     rulings: { total: 0, byCost: Object.fromEntries(COSTS.map(cost => [cost, 0])) as Record<RulingRecord['costIfWrong'], number> },
     origins: [],
+    ownOrigins: [],
     unlinkedOrigins: { unknown: 0, none: 0 },
   };
 }
@@ -72,6 +75,7 @@ function add(sum: SourceMetrics, part: SourceMetrics, issue: number): void {
   sum.rulings.total += part.rulings.total;
   for (const cost of COSTS) sum.rulings.byCost[cost] += part.rulings.byCost[cost];
   sum.origins.push(...part.origins);
+  sum.ownOrigins.push(...part.ownOrigins);
   sum.unlinkedOrigins.unknown += part.unlinkedOrigins.unknown;
   sum.unlinkedOrigins.none += part.unlinkedOrigins.none;
 }
@@ -79,12 +83,32 @@ function add(sum: SourceMetrics, part: SourceMetrics, issue: number): void {
 const byIssueThenReason = (a: SourceMetrics['origins'][number], b: SourceMetrics['origins'][number]): number =>
   a.issue - b.issue || (a.reason ?? '').localeCompare(b.reason ?? '');
 
+/** By the task that is the regression, then by its cause, then by the reason: for the origins of the total, and for the ones of a task, which all have its issue. */
+const byCauseThenReason = (a: SourceMetrics['ownOrigins'][number], b: SourceMetrics['ownOrigins'][number]): number =>
+  a.issue - b.issue || a.causedBy - b.causedBy || (a.reason ?? '').localeCompare(b.reason ?? '');
+
+/** The numbers of all of `tasks` in one, with `issue` 0. */
+function totalOf(tasks: readonly TaskMetrics[]): TaskMetrics {
+  const total = emptyTask(0);
+  for (const each of tasks) {
+    add(total.live, each.live, each.issue);
+    add(total.backfill, each.backfill, each.issue);
+  }
+  for (const source of [total.live, total.backfill]) {
+    source.origins.sort(byIssueThenReason);
+    source.ownOrigins.sort(byCauseThenReason);
+  }
+  return total;
+}
+
 /**
  * What the ledger says, per task and in total, with live and imported records counted apart (each record by its own `source`).
  * Pure; it does not matter in which order the records come, a finding may come before its review. A resolution closes the finding it names
  * (by id) and is counted under the source of that finding.
+ * An origin whose cause is a task is kept twice: under the cause (`origins`, the regressions it caused) and under the task it was recorded for (`ownOrigins`).
+ * With `only`, the tasks are that one alone (when a record names it), and the total is its numbers; the categories that came back are the ones that involve it.
  */
-export function computeMetrics(records: readonly LedgerRecord[]): Metrics {
+export function computeMetrics(records: readonly LedgerRecord[], only?: number): Metrics {
   const tasks = new Map<number, TaskMetrics>();
   const task = (issue: number): TaskMetrics => {
     let found = tasks.get(issue);
@@ -126,7 +150,9 @@ export function computeMetrics(records: readonly LedgerRecord[]): Metrics {
       }
       case 'origin': {
         if (typeof record.causedBy === 'number') {
-          task(record.causedBy)[record.source].origins.push({ issue: record.issue, causedBy: record.causedBy, ...(record.reason === undefined ? {} : { reason: record.reason }) });
+          const entry = { issue: record.issue, causedBy: record.causedBy, ...(record.reason === undefined ? {} : { reason: record.reason }) };
+          task(record.causedBy)[record.source].origins.push(entry);
+          task(record.issue)[record.source].ownOrigins.push({ ...entry });
         } else {
           task(record.issue)[record.source].unlinkedOrigins[record.causedBy] += 1;
         }
@@ -138,19 +164,17 @@ export function computeMetrics(records: readonly LedgerRecord[]): Metrics {
   }
 
   const ordered = [...tasks.values()].sort((a, b) => a.issue - b.issue);
-  const total = emptyTask(0);
   for (const each of ordered) {
-    each.live.origins.sort(byIssueThenReason);
-    each.backfill.origins.sort(byIssueThenReason);
-    add(total.live, each.live, each.issue);
-    add(total.backfill, each.backfill, each.issue);
+    for (const source of [each.live, each.backfill]) {
+      source.origins.sort(byIssueThenReason);
+      source.ownOrigins.sort(byCauseThenReason);
+    }
   }
-  total.live.origins.sort(byIssueThenReason);
-  total.backfill.origins.sort(byIssueThenReason);
+  const shown = only === undefined ? ordered : ordered.filter(each => each.issue === only);
 
   const repeatedCategories = [...categoryIssues]
-    .filter(([, issues]) => issues.size >= 2)
+    .filter(([, issues]) => issues.size >= 2 && (only === undefined || issues.has(only)))
     .map(([category, issues]) => ({ category, issues: [...issues].sort((a, b) => a - b) }))
     .sort((a, b) => (a.category < b.category ? -1 : a.category > b.category ? 1 : 0));
-  return { tasks: ordered, total, repeatedCategories };
+  return { tasks: shown, total: totalOf(shown), repeatedCategories };
 }

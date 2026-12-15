@@ -286,16 +286,20 @@ function rowsOf(task: TaskMetrics): Row[] {
   return rows;
 }
 
-/** A task as lines: its heading, the table with live and imported numbers in columns of their own, and the regressions it caused. */
+/** A task as lines: its heading, the table with live and imported numbers in columns of their own, the task that caused it, and the regressions it caused. */
 function taskTable(heading: string, task: TaskMetrics, withOrigins: boolean): string[] {
   const rows = rowsOf(task);
   const width = Math.max(...rows.map(([label]) => label.length));
   const cell = (value: string): string => value.padStart(COLUMN);
   const lines = [heading, `${' '.repeat(width)}  ${cell('live')}  ${cell('imported')}`, ...rows.map(([label, live, imported]) => `${label.padEnd(width)}  ${cell(String(live))}  ${cell(String(imported))}`)];
   if (withOrigins) {
+    const reasonOf = (reason: string | undefined): string => (reason === undefined ? '' : `: ${JSON.stringify(oneLine(reason, LIMITS.reason))}`);
+    for (const source of ['live', 'backfill'] as const) {
+      for (const origin of task[source].ownOrigins) lines.push(`caused by #${origin.causedBy} (${sourceName(source)})${reasonOf(origin.reason)}`);
+    }
     for (const source of ['live', 'backfill'] as const) {
       for (const origin of task[source].origins) {
-        lines.push(`caused #${origin.issue} (${sourceName(source)})${origin.reason === undefined ? '' : `: ${JSON.stringify(oneLine(origin.reason, LIMITS.reason))}`}`);
+        lines.push(`caused #${origin.issue} (${sourceName(source)})${reasonOf(origin.reason)}`);
       }
     }
   }
@@ -329,13 +333,9 @@ async function showMetrics(context: ExperienceContext, options: { issue?: string
   const root = ledgerRoot(context);
   const only = options.issue === undefined ? undefined : parseIssueNumber(options.issue);
   const ledger = await readLedger(root);
-  // One task: its own records, and the origins that name it as the cause. A category that came back is a thing between tasks,
-  // so those are found in the whole ledger and only the ones that involve this task are kept.
-  const records = only === undefined ? ledger.records : ledger.records.filter(record => record.issue === only || (record.type === 'origin' && record.causedBy === only));
-  const metrics = computeMetrics(records);
-  if (only !== undefined) {
-    metrics.repeatedCategories = computeMetrics(ledger.records).repeatedCategories.filter(({ issues }) => issues.includes(only));
-  }
+  // One task: its table, with the origin it was recorded with and the ones that name it as the cause, and no table of any other task. The categories
+  // that came back are a thing between tasks, so they are found in the whole ledger and only the ones that involve this task are kept.
+  const metrics = computeMetrics(ledger.records, only);
   return { data: { ...metrics, skipped: ledger.skipped, repeats: ledger.repeats }, text: formatMetrics(metrics, ledger, only) };
 }
 
