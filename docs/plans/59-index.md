@@ -62,8 +62,11 @@ On 2026-12-14 the owner extended this task into the Learning Loop program (group
 ## Review, 2026-12-15
 - `sdlc gate run --task 59` passed on `2e48e06`. One whole-branch review (`sdlc-final-reviewer`, opus): `Verdict: ready`, no critical or important finding; every acceptance line met and proven.
 - Its first minor finding was fixed anyway (`378c666`): an id that `review record` printed could become unknown when a simultaneous duplicate with an earlier time took its place, and one assertion of the multi-process test depended on timing. `dropRepeats` and `readLedger` now return `aliases` (dropped id to kept id) and `review resolve` accepts an alias. The rule which copy is kept did not change.
-- Left as they are: an empty line after a torn tail found by two writers at once is reported as unreadable; a corrected origin counts as a second regression (a note for the pilot, #68); `repeatedCategories` in `src/core/ledger.ts` and three more helpers are not used yet; a ledger too large for one string was not probed.
+- Pull request 71 opened at `34eee82`; `sdlc merge 59 --pr 71` turned auto-merge on. CI then failed on `ubuntu-latest, node 22` (it passed on node 20): the six-process test counted 181 lines instead of 180. Auto-merge was turned off before any change.
+- Cause: the line feed that heals a torn tail is decided from a read that can see another process's write in flight (Linux, a write that crosses a page boundary), which leaves an empty line between two batches. This was the review's second minor finding, left open at first on the evidence of macOS runs alone. Fixed in `4a5ff2a`: an empty line holds no record and the reader passes over it without a report; the concurrency tests count the lines that are not empty.
+- Left as they are: a corrected origin counts as a second regression (a note for the pilot, #68); `repeatedCategories` in `src/core/ledger.ts` and three more helpers are not used yet; a ledger too large for one string was not probed.
+- Lesson for the next tasks: the local gate runs on macOS only. A reviewer's "may stay" on a concurrency finding needs the Linux run, or the fix, before the merge is asked for.
 
 ## Next
-- Gate and a scoped re-review on the new head, then the pull request (`Scope: final`, `Targets: npm`) and `sdlc merge`.
+- Gate and a scoped re-review on the new head, push, then `sdlc merge 59 --pr 71` again.
 - After the merge: #63 (lessons) and #67 (optimization) are Ready and build on this ledger. A consumer that looks up a printed id uses `aliases` of `readLedger`.
