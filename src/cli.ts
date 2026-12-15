@@ -12,6 +12,7 @@ import type { CommandContext, ContextFactory } from './commands/context.js';
 import { registerDeployCommand } from './commands/deploy.js';
 import { registerDoctorCommand, type DoctorContext } from './commands/doctor.js';
 import { registerEvidenceCommand } from './commands/evidence.js';
+import { registerExperienceCommands } from './commands/experience.js';
 import { registerGateCommand, type GateContext } from './commands/gate.js';
 import { registerGroupCommand } from './commands/group.js';
 import {
@@ -44,6 +45,7 @@ import { loadConfig, type Config } from './config/schema.js';
 import type { ReleaseContext, ReleaseContextFactory } from './engine/releaseCandidate.js';
 import { defaultGhRunner } from './github/gh.js';
 import { GitHubTracker } from './github/githubTracker.js';
+import { experienceOn } from './experience/switch.js';
 import { CACHE_DIR, SYNC_LOG_FILE } from './hooks/localLog.js';
 import { mainRootOf } from './hooks/resolve.js';
 import { nodeRepoFs } from './install/repoFs.js';
@@ -442,6 +444,7 @@ export function buildProgram(deps: CliDeps = {}): Command {
   registerUpgradeCommand(program, makeInstallContext);
   registerUninstallCommand(program, makeInstallContext);
   registerDoctorCommand(program, makeDoctorContext, { out, err });
+  if (experienceOn()) registerExperienceCommands(program, { repoRoot: () => gitRoots(process.cwd())?.mainRoot, now: () => new Date().toISOString(), out, cwd: process.cwd() });
   return program;
 }
 
