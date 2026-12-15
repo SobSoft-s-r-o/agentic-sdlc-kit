@@ -454,12 +454,15 @@ export function readAnswerList(value: unknown): { answers: Answer[] } | { proble
   return { answers };
 }
 
+/** What is said when the answers of the experiment `id` are stored already. */
+export const answersStoredMessage = (id: string): string => `the answers of the experiment ${quote(id)} are stored already: they are stored once`;
+
 /** Stores the answers of the judge as `judge.json`, once: the file is made with the exclusive-create flag, and a second call is refused. */
 export async function saveAnswers(root: string, id: string, answers: readonly Answer[]): Promise<void> {
   const dir = await experimentDirectory(root, id);
   const read = readAnswerList(answers);
   if ('problem' in read) throw new ExperimentError(read.problem);
-  await writeNew(dir, JUDGE_FILE, `${JSON.stringify({ v: 1, answers: read.answers }, null, 2)}\n`, `the answers of the experiment ${quote(id)} are stored already: they are stored once`);
+  await writeNew(dir, JUDGE_FILE, `${JSON.stringify({ v: 1, answers: read.answers }, null, 2)}\n`, answersStoredMessage(id));
 }
 
 /** The answers that were stored, or `undefined` when there are none yet. A file that is not what `saveAnswers` writes is an `ExperimentError`. */

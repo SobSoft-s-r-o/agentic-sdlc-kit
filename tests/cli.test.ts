@@ -1011,9 +1011,7 @@ describe('sdlc sync (built)', () => {
 describe('the experience switch', () => {
   // The program as it was registered before the experience commands: every command of `sdlc --help`, `worktree` included.
   const BEFORE = [...COMMANDS, 'worktree'].sort();
-  const NEW_TOP = ['metrics', 'ruling', 'reflect', 'lesson', 'improve'];
-  // Commands of this stage that are not there yet, and none of them may show without the switch either.
-  const LATER_TOP = ['experiment'];
+  const NEW_TOP = ['metrics', 'ruling', 'reflect', 'lesson', 'improve', 'experiment'];
 
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -1047,7 +1045,7 @@ describe('the experience switch', () => {
       // The command names of a help are the lines that start with two spaces and the name.
       const listed = (word: string): RegExp => new RegExp(`^ {2}${word}\\b`, 'm');
       const helpOf = (name: string): string => program.commands.find(command => command.name() === name)!.helpInformation();
-      for (const word of [...NEW_TOP, ...LATER_TOP]) expect(program.helpInformation()).not.toMatch(listed(word));
+      for (const word of NEW_TOP) expect(program.helpInformation()).not.toMatch(listed(word));
       for (const word of ['record', 'resolve']) expect(helpOf('review')).not.toMatch(listed(word));
       expect(helpOf('task')).not.toMatch(listed('origin'));
       expect(helpOf('gate')).not.toMatch(listed('audit'));
@@ -1068,6 +1066,7 @@ describe('the experience switch', () => {
       expect(names(program.commands.find(command => command.name() === 'reflect')!)).toEqual(['due']);
       expect(names(program.commands.find(command => command.name() === 'lesson')!)).toEqual(['add', 'check', 'for', 'retire']);
       expect(names(program.commands.find(command => command.name() === 'improve')!)).toEqual(['scan']);
+      expect(names(program.commands.find(command => command.name() === 'experiment')!)).toEqual(['decide', 'init', 'judge', 'packet', 'submit']);
       // `audit` is added to the `gate` command that is there, not to one of its own.
       expect(program.commands.filter(command => command.name() === 'gate')).toHaveLength(1);
       expect(subNames('gate')).toEqual(['audit', 'plan', 'run']);
@@ -1076,7 +1075,7 @@ describe('the experience switch', () => {
 
   describe('in the built CLI', () => {
     it('leaves the help as it was: no metrics, no ruling, no review record, no task origin, no gate audit, no improve, no experiment', () => {
-      for (const [args, words] of [[['--help'], [...NEW_TOP, ...LATER_TOP]], [['review', '--help'], ['record', 'resolve']], [['task', '--help'], ['origin']], [['gate', '--help'], ['audit']]] as const) {
+      for (const [args, words] of [[['--help'], NEW_TOP], [['review', '--help'], ['record', 'resolve']], [['task', '--help'], ['origin']], [['gate', '--help'], ['audit']]] as const) {
         const result = sdlc([...args], { env: off() });
         expect(result.status).toBe(0);
         for (const word of words) expect(result.stdout).not.toMatch(new RegExp(`^\\s+${word}\\b`, 'm'));
@@ -1084,7 +1083,7 @@ describe('the experience switch', () => {
       expect(sdlc(['--help'], { env: off() }).stdout).toMatch(/^\s+review\b/m);
     });
 
-    it.each([[['metrics']], [['ruling', 'add', '7']], [['review', 'record', '7']], [['task', 'origin', '7']], [['reflect', 'due']], [['lesson', 'check']], [['lesson', 'add', '--from', 'x.md']], [['lesson', 'retire', 'abc', '--reason', 'x']], [['lesson', 'for', '--role', 'developer', '--issue', '7']], [['improve', 'scan']], [['gate', 'audit']]])('says the command is unknown for `sdlc %s` without the switch, and writes no file', args => {
+    it.each([[['metrics']], [['ruling', 'add', '7']], [['review', 'record', '7']], [['task', 'origin', '7']], [['reflect', 'due']], [['lesson', 'check']], [['lesson', 'add', '--from', 'x.md']], [['lesson', 'retire', 'abc', '--reason', 'x']], [['lesson', 'for', '--role', 'developer', '--issue', '7']], [['improve', 'scan']], [['gate', 'audit']], [['experiment', 'init', '--from', 'x']], [['experiment', 'packet', 'review-depth', '--run', 'r-00000000']], [['experiment', 'submit', 'review-depth', '--run', 'r-00000000', '--findings', 'x', '--tokens', '1']], [['experiment', 'judge', 'review-depth']], [['experiment', 'decide', 'review-depth']]])('says the command is unknown for `sdlc %s` without the switch, and writes no file', args => {
       const path = repo();
       const result = sdlc(args, { cwd: path, env: off() });
       expect(result.status).toBe(1);
@@ -1093,7 +1092,7 @@ describe('the experience switch', () => {
     });
 
     it('shows the new commands in the help with SDLC_EXPERIENCE=1', () => {
-      for (const [args, words] of [[['--help'], NEW_TOP], [['review', '--help'], ['record', 'resolve']], [['task', '--help'], ['origin']], [['ruling', '--help'], ['add']], [['reflect', '--help'], ['due']], [['lesson', '--help'], ['add', 'check', 'for', 'retire']], [['improve', '--help'], ['scan']], [['gate', '--help'], ['audit', 'plan', 'run']]] as const) {
+      for (const [args, words] of [[['--help'], NEW_TOP], [['review', '--help'], ['record', 'resolve']], [['task', '--help'], ['origin']], [['ruling', '--help'], ['add']], [['reflect', '--help'], ['due']], [['lesson', '--help'], ['add', 'check', 'for', 'retire']], [['improve', '--help'], ['scan']], [['experiment', '--help'], ['init', 'packet', 'submit', 'judge', 'decide']], [['gate', '--help'], ['audit', 'plan', 'run']]] as const) {
         const result = sdlc([...args], { env: on() });
         expect(result.status).toBe(0);
         for (const word of words) expect(result.stdout).toMatch(new RegExp(`^\\s+${word}\\b`, 'm'));
@@ -1144,6 +1143,19 @@ describe('the experience switch', () => {
       const wrong = sdlc(['gate', 'audit', '--task', '7'], { cwd: path, env: on() });
       expect(wrong.status).toBe(1);
       expect(wrong.stderr.trim()).toMatch(/^branch \S+ is not the branch of #7 \(task\/7-\.\.\.\): run this in the task's worktree$/);
+    });
+
+    it('runs the experiment commands with the switch on, and says an experiment is not there when none was frozen, without a file written', () => {
+      const path = repo();
+      for (const args of [['packet', 'review-depth', '--run', 'r-00000000'], ['judge', 'review-depth'], ['decide', 'review-depth']]) {
+        const result = sdlc(['experiment', ...args], { cwd: path, env: on() });
+        expect(result.status, args.join(' ')).toBe(1);
+        expect(result.stderr.trim()).toBe('there is no experiment "review-depth" here');
+      }
+      const bad = sdlc(['experiment', 'decide', '../x'], { cwd: path, env: on() });
+      expect(bad.status).toBe(1);
+      expect(bad.stderr.trim()).toMatch(/^"\.\.\/x" is not the id of an experiment/);
+      expect(existsSync(join(path, '.sdlc', 'cache', 'experiments'))).toBe(false);
     });
 
     it('says a lesson check needs a working tree outside a repository, and exits with 1 for a bad lesson file', () => {
