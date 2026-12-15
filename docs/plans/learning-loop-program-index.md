@@ -93,7 +93,6 @@ Running total of subagent tokens reported by the harness: 1,378,284 before revis
 - Owner's decisions on #62 in the session: the files `README.md`, `templates/skills/sdlc-execution/SKILL.md`, `docs/guide/task-lifecycle.md`, `tests/commands/merge.test.ts`, `docs/guide/configuration.md` and `docs/threat-model.md` join the pull request although they are outside the plan's touch list (26 entries instead of 20). The PR body must name them.
 - Lesson for the next plans: before a touch list is final, run the docs and command tests against the idea (a new always-on command needs `README.md`; a changed rule needs every test and guide that pins it). The plans of #59, #63 and #67 are not affected by the README test, because their commands exist only with `SDLC_EXPERIENCE=1`.
 - Cost so far (subagent tokens as the harness reports them): #62 used 6 runs and between 0.93 M and 1.40 M (the resumed developer's numbers may be cumulative; decisions use 1.40 M), before the two opus reviews. The estimate for #62 was 0.8 to 1.0 M. A run costs about 0.2 M, not 0.125 M as estimated, so the program forecast must be redone before #59, #63 and #67 start, and put to the owner (stop-and-ask line: forecast 7 M).
-- The account's weekly limit for all models was at 67 % on 2026-12-14 in the evening (resets 2026-12-17).
 
 ### Later the same evening
 
