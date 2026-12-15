@@ -59,6 +59,11 @@ On 2026-12-14 the owner extended this task into the Learning Loop program (group
 - Decisions taken while building: a backfilled record never shares an id with a live one (the source enters the id only for backfill); a line longer than 65,536 characters is skipped unread; a short write is an error; two processes that record the same event at the same moment may both write it, and every reader counts it once.
 - Developer's checks at `b377b15`: typecheck exit 0, `npm test` 7645 passed in 116 files, build exit 0.
 
+## Review, 2026-12-15
+- `sdlc gate run --task 59` passed on `2e48e06`. One whole-branch review (`sdlc-final-reviewer`, opus): `Verdict: ready`, no critical or important finding; every acceptance line met and proven.
+- Its first minor finding was fixed anyway (`378c666`): an id that `review record` printed could become unknown when a simultaneous duplicate with an earlier time took its place, and one assertion of the multi-process test depended on timing. `dropRepeats` and `readLedger` now return `aliases` (dropped id to kept id) and `review resolve` accepts an alias. The rule which copy is kept did not change.
+- Left as they are: an empty line after a torn tail found by two writers at once is reported as unreadable; a corrected origin counts as a second regression (a note for the pilot, #68); `repeatedCategories` in `src/core/ledger.ts` and three more helpers are not used yet; a ledger too large for one string was not probed.
+
 ## Next
-- `sdlc gate run --task 59`, the whole-branch review (`sdlc-final-reviewer`), then the pull request (`Scope: final`, `Targets: npm`) and `sdlc merge`.
-- After the merge: #63 (lessons) and #67 (optimization) are Ready and build on this ledger.
+- Gate and a scoped re-review on the new head, then the pull request (`Scope: final`, `Targets: npm`) and `sdlc merge`.
+- After the merge: #63 (lessons) and #67 (optimization) are Ready and build on this ledger. A consumer that looks up a printed id uses `aliases` of `readLedger`.
