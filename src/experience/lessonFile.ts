@@ -52,8 +52,13 @@ const DATE_FORMAT = /^(\d{4})-(\d{2})-(\d{2})$/;
 const INVISIBLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\u2028\u2029]/u;
 /** The characters that read as an angle bracket: the ASCII ones and the look-alikes that `foldText` leaves. */
 const ANGLE_BRACKETS = /[<>\u2039\u203a\u27e8\u27e9\u276c-\u2771\u3008-\u300b]/u;
+/** A character entity (`&lt;`, `&#60;`, `&#x3c;`): a way to write an angle bracket or any other character that the text is checked for. */
+const ENTITY = /&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);/u;
 /** A link: any scheme before `://` (so `http://`, `https://`, `ftp://`), the bracket and parenthesis of a Markdown link, `www.`, and the schemes that have no `//`. */
 const LINK = /[a-z][a-z0-9+.-]*:\/\/|\]\(|\bwww\.|\b(?:mailto|javascript|data|file|tel):\S/u;
+
+/** Whether `id` is the id of a lesson: the name of its file without `.md`, so that it is never a path. */
+export const isLessonId = (id: string): boolean => ID_FORMAT.test(id);
 
 const FRONT_KEYS = ['id', 'title', 'status', 'roles', 'paths', 'categories', 'basis', 'created'] as const;
 const BASIS_KEYS = ['issues', 'findings', 'severity'] as const;
@@ -83,6 +88,7 @@ function textProblems(label: string, text: string): string[] {
   const problems: string[] = [];
   if (folded.includes('`')) problems.push(`${label} must not contain a backtick`);
   if (ANGLE_BRACKETS.test(folded)) problems.push(`${label} must not contain "<" or ">"`);
+  if (ENTITY.test(folded)) problems.push(`${label} must not contain a character entity such as "&lt;"`);
   if (LINK.test(folded)) problems.push(`${label} must not contain a link`);
   const phrase = relaxingPhrase(text);
   if (phrase !== undefined) problems.push(`${label} must not contain the phrase ${quote(phrase)}: a lesson is advice and relaxes no rule`);

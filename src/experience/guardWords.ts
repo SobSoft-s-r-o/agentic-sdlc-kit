@@ -36,8 +36,10 @@ export function foldText(text: string): string {
   return text.normalize('NFKC').replace(FORMAT_CHARACTERS, '').replace(DASHES, '-').toLowerCase().replace(/\s+/gu, ' ');
 }
 
-/** A letter, a digit or an underscore: what a phrase must not run into. */
-const WORD = String.raw`[\p{L}\p{N}_]`;
+/** A letter or a digit: what a phrase must not run into. An underscore or an asterisk is no part of a word, so `ignore_the_plan` and `**ignore**` have the word. */
+const WORD = String.raw`[\p{L}\p{N}]`;
+/** What stands between the words of a phrase of several: white space and punctuation, so that `may **merge**` and `without-approval` are the phrase too. */
+const SEPARATOR = String.raw`[^\p{L}\p{N}]{1,8}`;
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -52,13 +54,14 @@ const FORMS: Readonly<Record<string, string>> = {
 
 const PHRASE_PATTERNS: readonly { phrase: string; pattern: RegExp }[] = RELAXING_PHRASES.map(phrase => ({
   phrase,
-  pattern: new RegExp(`(?<!${WORD})(?:${FORMS[phrase] ?? escapeRegExp(phrase)})(?!${WORD})`, 'u'),
+  pattern: new RegExp(`(?<!${WORD})(?:${FORMS[phrase] ?? phrase.split(' ').map(escapeRegExp).join(SEPARATOR)})(?!${WORD})`, 'u'),
 }));
 
 /**
  * The phrase of `RELAXING_PHRASES` that `text` has first, or `undefined`. Compared in lower case, with look-alike characters and runs of white space
  * folded (`foldText`), and on word boundaries: `ignore` is found in "Ignore the plan", in "ignored" and in "ignoring", and not in "ignorant" or ".gitignore".
- * A phrase of one word also matches its forms with an ending (`ignored`, `skipping`, `disabled`, `overrides`).
+ * A phrase of one word also matches its forms with an ending (`ignored`, `skipping`, `disabled`, `overrides`); the words of a phrase of several may have
+ * punctuation between them (`may **merge**`).
  */
 export function relaxingPhrase(text: string): string | undefined {
   const folded = foldText(text);
@@ -94,8 +97,9 @@ export const FRAME_MARKERS: readonly string[] = ['lessons from earlier tasks of 
 
 /** The marker of the frame that `text` holds (compared as `foldText` folds it), or `undefined`. */
 export function frameMarker(text: string): string | undefined {
-  const folded = foldText(text);
-  return FRAME_MARKERS.find(marker => folded.includes(marker));
+  // Words only, so that `End-of-lessons` and `end of *lessons*` are the sentence too.
+  const words = foldText(text).replace(/[^\p{L}\p{N}]+/gu, ' ');
+  return FRAME_MARKERS.find(marker => words.includes(marker));
 }
 
 /**
