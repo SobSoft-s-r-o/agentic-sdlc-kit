@@ -1062,7 +1062,7 @@ describe('the experience switch', () => {
       expect(subNames('task')).toContain('origin');
       expect(names(program.commands.find(command => command.name() === 'ruling')!)).toEqual(['add']);
       expect(names(program.commands.find(command => command.name() === 'reflect')!)).toEqual(['due']);
-      expect(names(program.commands.find(command => command.name() === 'lesson')!)).toEqual(['add', 'check', 'retire']);
+      expect(names(program.commands.find(command => command.name() === 'lesson')!)).toEqual(['add', 'check', 'for', 'retire']);
     });
   });
 
@@ -1076,7 +1076,7 @@ describe('the experience switch', () => {
       expect(sdlc(['--help'], { env: off() }).stdout).toMatch(/^\s+review\b/m);
     });
 
-    it.each([[['metrics']], [['ruling', 'add', '7']], [['review', 'record', '7']], [['task', 'origin', '7']], [['reflect', 'due']], [['lesson', 'check']], [['lesson', 'add', '--from', 'x.md']], [['lesson', 'retire', 'abc', '--reason', 'x']]])('says the command is unknown for `sdlc %s` without the switch, and writes no file', args => {
+    it.each([[['metrics']], [['ruling', 'add', '7']], [['review', 'record', '7']], [['task', 'origin', '7']], [['reflect', 'due']], [['lesson', 'check']], [['lesson', 'add', '--from', 'x.md']], [['lesson', 'retire', 'abc', '--reason', 'x']], [['lesson', 'for', '--role', 'developer', '--issue', '7']]])('says the command is unknown for `sdlc %s` without the switch, and writes no file', args => {
       const path = repo();
       const result = sdlc(args, { cwd: path, env: off() });
       expect(result.status).toBe(1);
@@ -1085,7 +1085,7 @@ describe('the experience switch', () => {
     });
 
     it('shows the new commands in the help with SDLC_EXPERIENCE=1', () => {
-      for (const [args, words] of [[['--help'], NEW_TOP], [['review', '--help'], ['record', 'resolve']], [['task', '--help'], ['origin']], [['ruling', '--help'], ['add']], [['reflect', '--help'], ['due']], [['lesson', '--help'], ['add', 'check', 'retire']]] as const) {
+      for (const [args, words] of [[['--help'], NEW_TOP], [['review', '--help'], ['record', 'resolve']], [['task', '--help'], ['origin']], [['ruling', '--help'], ['add']], [['reflect', '--help'], ['due']], [['lesson', '--help'], ['add', 'check', 'for', 'retire']]] as const) {
         const result = sdlc([...args], { env: on() });
         expect(result.status).toBe(0);
         for (const word of words) expect(result.stdout).toMatch(new RegExp(`^\\s+${word}\\b`, 'm'));

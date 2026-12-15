@@ -1,12 +1,14 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import type { Command } from 'commander';
 import { loadConfig } from '../config/schema.js';
-import { LIMITS, oneLine, type LedgerRecord } from '../core/ledger.js';
-import { readLedger } from '../experience/ledgerStore.js';
-import { basisProblems, isLessonId, LESSONS_DIR, parseLesson, renderLesson, type Lesson } from '../experience/lessonFile.js';
+import { buildServed, LIMITS, oneLine, pathProblem, type LedgerRecord } from '../core/ledger.js';
+import { appendRecords, readLedger } from '../experience/ledgerStore.js';
+import { basisProblems, isLessonId, LESSON_ROLES, LESSONS_DIR, parseLesson, renderLesson, type Lesson } from '../experience/lessonFile.js';
+import { renderBlock, selectLessons } from '../experience/lessonSelect.js';
 import { reflectionReasons } from '../experience/reflect.js';
 import { parseIssueNumber } from './context.js';
 import type { ExperienceContext } from './experience.js';
@@ -19,6 +21,10 @@ const CONFIG_FILE = 'sdlc.config.yaml';
 /** What a lesson file is read up to: a lesson at its limits is under 11,000 characters. */
 const MAX_FILE_BYTES = 65_536;
 const GIT_TIMEOUT_MS = 10_000;
+/** The most that one git command may print, in bytes: the list of the files of a task, or of the lessons of a branch. */
+const MAX_GIT_OUTPUT = 8 * 1024 * 1024;
+/** The most lesson files that are read from the default branch; the rest are not, and are reported. */
+export const MAX_LESSON_FILES = 200;
 /** How many record ids of a reason are printed; `--json` has all of them. */
 const SHOWN_RECORDS = 10;
 const MAX_LABEL = 200;
@@ -29,11 +35,12 @@ interface Printed {
   text: string;
 }
 
-/** Runs one command and prints what it gives. A failure is thrown, as the experience commands do; with `--json` it is printed as `{"error": ...}` and sets the exit code. */
+/** Runs one command and prints what it gives; no text is no line. A failure is thrown, as the experience commands do; with `--json` it is printed as `{"error": ...}` and sets the exit code. */
 async function respond(context: ExperienceContext, options: { json?: boolean }, work: () => Promise<Printed>): Promise<void> {
   try {
     const { data, text } = await work();
-    context.out(options.json ? JSON.stringify(data, null, 2) : text);
+    if (options.json) context.out(JSON.stringify(data, null, 2));
+    else if (text !== '') context.out(text);
   } catch (error) {
     if (options.json !== true) throw error;
     process.exitCode = 1;
@@ -47,9 +54,17 @@ const quote = (value: string): string => JSON.stringify(label(value, 60));
 
 /** What `git` printed with the arguments, and its exit status. It is run without a shell and reads only. */
 function git(cwd: string, args: string[]): { status: number | null; stdout: string } {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: GIT_TIMEOUT_MS, maxBuffer: MAX_GIT_OUTPUT, stdio: ['ignore', 'pipe', 'ignore'] });
   if (result.error !== undefined) throw new Error('cannot run git');
   return { status: result.status, stdout: result.stdout };
+}
+
+/** What `git` printed as bytes, with at most `maxBuffer` of them: `tooLarge` when it wanted to print more (the command is then stopped). */
+function gitBytes(cwd: string, args: string[], maxBuffer: number): { status: number | null; stdout: Buffer; tooLarge: boolean } {
+  const result = spawnSync('git', args, { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer, stdio: ['ignore', 'pipe', 'ignore'] });
+  const tooLarge = (result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOBUFS';
+  if (result.error !== undefined && !tooLarge) throw new Error('cannot run git');
+  return { status: result.status, stdout: tooLarge ? Buffer.alloc(0) : result.stdout, tooLarge };
 }
 
 /** The top of the working tree that `cwd` is in: the lessons of a task are in its worktree, not in the main checkout that has the ledger. */
@@ -247,9 +262,142 @@ async function retireLesson(context: ExperienceContext, id: string, options: { r
   return [`retired ${path}`, `reason: ${reason}`, PULL_REQUEST].join('\n');
 }
 
+// --- the lessons of the default branch, and lesson for ---------------------------------------------
+
+/** What `readMergedLessons` read: the lessons, the files that were not lessons, and whether the remote-tracking ref was missing. */
+export interface MergedLessons {
+  /** Every lesson that passes `parseLesson`, the retired ones too, by id. */
+  lessons: Lesson[];
+  /**
+   * The files that are none: the path in the repository and why. The reasons of `parseLesson` quote up to 60 characters of the file, so a command that prints them
+   * would put lesson text on a screen: `lesson for` prints the path only.
+   */
+  skipped: { file: string; problems: string[] }[];
+  /** There is no `refs/remotes/origin/<default branch>` in this repository: nothing could be read. */
+  missingRef: boolean;
+}
+
 /**
- * Registers `reflect due`, and `lesson check`, `lesson add` and `lesson retire`. They read the local ledger and the files of the working tree and write only
- * the one lesson file of `add` and `retire`: no tracker, no network, no git command that writes. The CLI registers them only with `SDLC_EXPERIENCE=1`,
+ * The lesson files of `refs/remotes/origin/<defaultBranch>:.sdlc/lessons/`, read with `git ls-tree` and `git show` and with nothing else: not the working tree, not the index,
+ * not any other ref, so that a lesson is only ever what the owner merged. Only regular files count (a link, a directory, a file that is not named for a lesson id is skipped), at
+ * most `MAX_LESSON_FILES` of them are looked at, each at most 65,536 bytes of UTF-8. Git is run without a shell, with the name of a file only after it has been checked to be an id.
+ */
+export async function readMergedLessons(cwd: string, defaultBranch: string): Promise<MergedLessons> {
+  const ref = `refs/remotes/origin/${defaultBranch}`;
+  if (git(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).status !== 0) return { lessons: [], skipped: [], missingRef: true };
+  const listing = gitBytes(cwd, ['ls-tree', '--full-tree', '-z', `${ref}:${LESSONS_DIR}`], MAX_GIT_OUTPUT);
+  if (listing.tooLarge) throw new Error(`cannot read ${LESSONS_DIR} of origin/${defaultBranch}: the directory is too large`);
+  // No such directory on the branch is no lessons.
+  if (listing.status !== 0) return { lessons: [], skipped: [], missingRef: false };
+
+  const entries = listing.stdout
+    .toString('utf8')
+    .split('\0')
+    .flatMap(entry => {
+      // `<mode> <type> <object>` and a tab, then the name.
+      const tab = entry.indexOf('\t');
+      const [mode, type] = entry.slice(0, tab).split(' ');
+      const name = entry.slice(tab + 1);
+      return tab > 0 && name.endsWith('.md') ? [{ mode, type, name }] : [];
+    });
+  const lessons: Lesson[] = [];
+  const skipped: MergedLessons['skipped'] = [];
+  for (const { mode, type, name } of entries.slice(0, MAX_LESSON_FILES)) {
+    const file = `${LESSONS_DIR}/${name}`;
+    const skip = (...problems: string[]): void => void skipped.push({ file, problems });
+    if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) {
+      skip('it is not a regular file');
+    } else if (!isLessonId(name.slice(0, -3))) {
+      skip('the file name is not a lesson id and .md');
+    } else {
+      const blob = gitBytes(cwd, ['show', '--no-textconv', `${ref}:${file}`], MAX_FILE_BYTES);
+      let content: string | undefined;
+      try {
+        content = blob.tooLarge || blob.status !== 0 ? undefined : new TextDecoder('utf-8', { fatal: true }).decode(blob.stdout);
+      } catch {
+        skip('the file is not valid UTF-8');
+        continue;
+      }
+      if (content === undefined) {
+        skip(blob.tooLarge ? `the file is larger than ${MAX_FILE_BYTES} bytes` : 'the file cannot be read');
+        continue;
+      }
+      const parsed = parseLesson(name, content);
+      if (parsed.lesson === undefined) skip(...parsed.problems);
+      else lessons.push(parsed.lesson);
+    }
+  }
+  if (entries.length > MAX_LESSON_FILES) skipped.push({ file: LESSONS_DIR, problems: [`there are more than ${MAX_LESSON_FILES} files; the rest are not read`] });
+  return { lessons: lessons.sort((a, b) => compareText(a.id, b.id)), skipped, missingRef: false };
+}
+
+/** The lessons of the default branch of the project that `cwd` is in: the branch is the one of the configuration, and the lessons are `readMergedLessons` of it. */
+export async function mergedLessonsOf(cwd: string): Promise<MergedLessons & { branch: string }> {
+  const workTree = workingTree(cwd);
+  const branch = defaultBranch(workTree);
+  return { ...(await readMergedLessons(workTree, branch)), branch };
+}
+
+/** A role as the lesson files name it, exactly. */
+function parseRole(value: string): string {
+  const role = LESSON_ROLES.find(known => known === value.trim());
+  if (role === undefined) throw new Error(`Invalid role ${quote(value)} (expected one of: ${LESSON_ROLES.join(', ')})`);
+  return role;
+}
+
+/** The files the task changed on its branch since it was cut from `ref`: `git diff --name-only --no-renames <merge base>...HEAD`. `undefined` when `HEAD` and `ref` have no common commit. */
+function taskFiles(workTree: string, ref: string): string[] | undefined {
+  const base = git(workTree, ['merge-base', ref, 'HEAD']);
+  const commit = base.stdout.trim();
+  if (base.status !== 0 || !/^[0-9a-f]{40,64}$/.test(commit)) return undefined;
+  const diff = git(workTree, ['diff', '--name-only', '--no-renames', '-z', `${commit}...HEAD`, '--']);
+  if (diff.status !== 0) throw new Error('cannot list the files that the task changed');
+  return diff.stdout.split('\0').filter(name => name !== '');
+}
+
+async function serveLessons(context: ExperienceContext, options: { role: string; issue: string; files?: string[] }): Promise<Printed> {
+  const role = parseRole(options.role);
+  const issue = parseIssueNumber(options.issue);
+  const named = (options.files ?? []).map(file => {
+    const problem = pathProblem(file);
+    if (problem !== undefined) throw new Error(`Invalid --files entry ${quote(file)}: ${problem}`);
+    return file;
+  });
+  const workTree = workingTree(context.cwd);
+  const root = context.repoRoot();
+  if (root === undefined) throw new Error(NEEDS_REPOSITORY);
+  const warn = context.err ?? ((text: string): void => void process.stderr.write(`${text}\n`));
+  const branch = defaultBranch(workTree);
+  const ref = `refs/remotes/origin/${branch}`;
+  const merged = await readMergedLessons(workTree, branch);
+  if (merged.missingRef) warn(`warning: there is no origin/${branch} here, so no lesson is served; run "git fetch origin"`);
+  // What is said of a file is its path: the reasons quote the file, and a lesson is only ever shown in the block.
+  for (const { file } of merged.skipped) {
+    warn(file === LESSONS_DIR ? `warning: ${label(file)} on origin/${branch} has more than ${MAX_LESSON_FILES} files; the rest are not read` : `warning: skipped ${label(file)} on origin/${branch}: it does not pass "sdlc lesson check"`);
+  }
+
+  let files = named;
+  if (!merged.missingRef) {
+    const changed = taskFiles(workTree, ref);
+    if (changed === undefined) warn(`warning: HEAD and origin/${branch} have no common commit, so the files of the task are only those of --files`);
+    files = [...(changed ?? []), ...named];
+  }
+  const categories = [...new Set((await readLedger(root)).records.flatMap(record => (record.type === 'finding' && record.issue === issue && record.category !== undefined ? [record.category] : [])))];
+  const { text, served } = renderBlock(selectLessons({ lessons: merged.lessons, role, files, categories }));
+
+  let digest: string | null = null;
+  let recorded = false;
+  if (served.length > 0) {
+    digest = createHash('sha256').update(text).digest('hex');
+    const { written } = await appendRecords(root, [buildServed({ issue, at: context.now(), role, lessons: served.map(found => found.id), digest })]);
+    recorded = written.length > 0;
+  }
+  return { data: { role, issue, lessons: served.map(found => found.id), digest, text, recorded, missingRef: merged.missingRef, skipped: merged.skipped.map(entry => label(entry.file)) }, text };
+}
+
+/**
+ * Registers `reflect due`, and `lesson check`, `lesson add`, `lesson retire` and `lesson for`. They read the local ledger and the files of the working tree and write only
+ * the one lesson file of `add` and `retire` and the `served` record of `for`: no tracker, no network, no git command that writes. The CLI registers them only with `SDLC_EXPERIENCE=1`,
  * through `registerExperienceCommands`.
  */
 export function registerLessonCommands(program: Command, context: ExperienceContext): void {
@@ -279,6 +427,17 @@ export function registerLessonCommands(program: Command, context: ExperienceCont
     .requiredOption('--from <draft>', 'the draft, a lesson file named <id>.md')
     .action(async (options: { from: string }) => {
       context.out(await addLesson(context, options));
+    });
+
+  lesson
+    .command('for')
+    .description('Print the lessons of the default branch that fit a role and a task, in a fixed frame, and record that they were served')
+    .requiredOption('--role <role>', 'the role the lessons are for, such as developer or reviewer')
+    .requiredOption('--issue <n>', 'the task')
+    .option('--files <paths...>', 'more files of the task than its commits changed, relative to the repository root')
+    .option('--json', 'print machine-readable JSON')
+    .action(async (options: { role: string; issue: string; files?: string[]; json?: boolean }) => {
+      await respond(context, options, () => serveLessons(context, options));
     });
 
   lesson

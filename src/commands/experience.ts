@@ -21,11 +21,11 @@ import {
   type OriginRecord,
 } from '../core/ledger.js';
 import { appendRecords, readLedger, type LedgerRead } from '../experience/ledgerStore.js';
-import { computeMetrics, type Metrics, type SourceMetrics, type TaskMetrics } from '../experience/metrics.js';
+import { computeMetrics, lessonMetrics, type LessonMetrics, type Metrics, type SourceMetrics, type TaskMetrics } from '../experience/metrics.js';
 import { reflectionReasons } from '../experience/reflect.js';
 import { parseChoice, parseIssueNumber } from './context.js';
 import { errorAsJson } from './errors.js';
-import { registerLessonCommands } from './lesson.js';
+import { mergedLessonsOf, registerLessonCommands } from './lesson.js';
 
 /** What the experience commands need: no tracker and no network, only a place for the ledger, the clock and somewhere to print. */
 export interface ExperienceContext {
@@ -35,6 +35,8 @@ export interface ExperienceContext {
   out: (text: string) => void;
   /** Where the command runs: findings files are read from here, and `--head` is the commit here. */
   cwd: string;
+  /** Where a warning goes, a line at a time: the error stream when it is not given. */
+  err?: (text: string) => void;
 }
 
 const NEEDS_REPOSITORY = 'the ledger needs a git repository';
@@ -306,8 +308,16 @@ function taskTable(heading: string, task: TaskMetrics, withOrigins: boolean): st
   return lines;
 }
 
-/** What `sdlc metrics` prints: a table per task, one for the total, the categories that came back, and what could not be read. */
-export function formatMetrics(metrics: Metrics, ledger: Pick<LedgerRead, 'skipped' | 'repeats'>, only?: number): string {
+/** The lessons of `metrics`: a row for each lesson that was served, or why there is none to show. */
+interface ShownLessons {
+  rows: LessonMetrics[];
+  note?: string;
+}
+
+const taskList = (issues: readonly number[]): string => issues.map(issue => `#${issue}`).join(', ');
+
+/** What `sdlc metrics` prints: a table per task, one for the total, the categories that came back, the lessons that were served, and what could not be read. */
+export function formatMetrics(metrics: Metrics, ledger: Pick<LedgerRead, 'skipped' | 'repeats'>, only?: number, lessons?: ShownLessons): string {
   const blocks: string[][] = [];
   if (metrics.tasks.length === 0) {
     blocks.push([only === undefined ? 'no records' : `no records for #${only}`]);
@@ -316,7 +326,14 @@ export function formatMetrics(metrics: Metrics, ledger: Pick<LedgerRead, 'skippe
     if (only === undefined) blocks.push(taskTable('total', metrics.total, false));
   }
   if (metrics.repeatedCategories.length > 0) {
-    blocks.push(['repeated categories:', ...metrics.repeatedCategories.map(({ category, issues }) => `  ${category}: ${issues.map(issue => `#${issue}`).join(', ')}`)]);
+    blocks.push(['repeated categories:', ...metrics.repeatedCategories.map(({ category, issues }) => `  ${category}: ${taskList(issues)}`)]);
+  }
+  if (lessons !== undefined) {
+    blocks.push(
+      lessons.note === undefined
+        ? ['lessons served:', ...lessons.rows.map(row => `  ${row.id}: served to ${taskList(row.servedTo)}; category came back in ${row.cameBack.length === 0 ? 'no task' : taskList(row.cameBack)}`)]
+        : [`lessons served: ${lessons.note}`],
+    );
   }
   const notes: string[] = [];
   if (ledger.skipped.length > 0) {
@@ -329,6 +346,22 @@ export function formatMetrics(metrics: Metrics, ledger: Pick<LedgerRead, 'skippe
   return blocks.map(block => block.join('\n')).join('\n\n');
 }
 
+/**
+ * Where each lesson that was served went and where its category came back, for the records in `scope`; `undefined` when `scope` holds no `served` record. The lessons are read from
+ * the default branch as `lesson for` reads them; when they cannot be, the note says why and the rest of `metrics` is printed as it is.
+ */
+async function lessonsOf(context: ExperienceContext, scope: readonly LedgerRecord[]): Promise<ShownLessons | undefined> {
+  if (!scope.some(record => record.type === 'served')) return undefined;
+  try {
+    const merged = await mergedLessonsOf(context.cwd);
+    if (merged.missingRef) return { rows: [], note: `not shown, there is no origin/${merged.branch} here, so the lessons cannot be read; run "git fetch origin"` };
+    const rows = lessonMetrics(scope, merged.lessons);
+    return rows.length === 0 ? { rows, note: `none of the lessons served is on origin/${merged.branch} now` } : { rows };
+  } catch (error) {
+    return { rows: [], note: `not shown, the lessons cannot be read: ${oneLine(error instanceof Error ? error.message : String(error), 200)}` };
+  }
+}
+
 async function showMetrics(context: ExperienceContext, options: { issue?: string }): Promise<Printed> {
   const root = ledgerRoot(context);
   const only = options.issue === undefined ? undefined : parseIssueNumber(options.issue);
@@ -336,7 +369,9 @@ async function showMetrics(context: ExperienceContext, options: { issue?: string
   // One task: its table, with the origin it was recorded with and the ones that name it as the cause, and no table of any other task. The categories
   // that came back are a thing between tasks, so they are found in the whole ledger and only the ones that involve this task are kept.
   const metrics = computeMetrics(ledger.records, only);
-  return { data: { ...metrics, skipped: ledger.skipped, repeats: ledger.repeats }, text: formatMetrics(metrics, ledger, only) };
+  const lessons = await lessonsOf(context, only === undefined ? ledger.records : ledger.records.filter(record => record.issue === only));
+  const shown = lessons === undefined ? {} : { lessons: lessons.rows, ...(lessons.note === undefined ? {} : { lessonsNote: lessons.note }) };
+  return { data: { ...metrics, skipped: ledger.skipped, repeats: ledger.repeats, ...shown }, text: formatMetrics(metrics, ledger, only, lessons) };
 }
 
 /** The command called `name` of `program`, or a new one when it is not there. */

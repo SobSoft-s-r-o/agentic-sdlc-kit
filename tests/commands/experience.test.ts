@@ -790,7 +790,7 @@ describe('registration', () => {
     expect(names(program.commands.find(command => command.name() === 'task')!)).toEqual(expect.arrayContaining(['new', 'pull', 'origin']));
     expect(names(program.commands.find(command => command.name() === 'ruling')!)).toEqual(['add']);
     expect(names(program.commands.find(command => command.name() === 'reflect')!)).toEqual(['due']);
-    expect(names(program.commands.find(command => command.name() === 'lesson')!)).toEqual(['check', 'add', 'retire']);
+    expect(names(program.commands.find(command => command.name() === 'lesson')!)).toEqual(['check', 'add', 'for', 'retire']);
   });
 
   it('makes review and task when they were not registered', () => {
