@@ -1,7 +1,7 @@
 import { parseDocument } from 'yaml';
 import { compileGlob, GlobError } from '../core/glob.js';
 import { FINDING_CATEGORIES, LIMITS, oneLine, pathProblem, type LedgerRecord } from '../core/ledger.js';
-import { commandLine, foldText, frameMarker, mixedScriptWord, relaxingPhrase } from './guardWords.js';
+import { commandLine, foldText, frameMarker, headingLine, mixedScriptWord, relaxingPhrase, roleLabelLine, templateBraces } from './guardWords.js';
 
 /** Where the lesson files are, relative to the root of a working tree: one file `<id>.md` per lesson. */
 export const LESSONS_DIR = '.sdlc/lessons';
@@ -80,7 +80,8 @@ function keyProblems(raw: Raw, known: readonly string[], where: string): string[
 
 /**
  * What a text that reaches an agent must not hold, whatever it says: a backtick, an angle bracket (a tag of the prompt that could be made to close the frame),
- * a link, a phrase that relaxes a rule, a line that reads as a command, a word of the frame that the lesson is served in, a word that mixes scripts.
+ * a link, a phrase that relaxes a rule, a line that reads as a command, a line that starts with `#` or with a role label, a double brace, a word of the frame that the lesson is
+ * served in (or another way to say that the lessons end), a word that mixes scripts.
  * Looked for in the text as `foldText` folds it. The control and invisible characters are refused for the whole file, before.
  */
 function textProblems(label: string, text: string): string[] {
@@ -94,6 +95,11 @@ function textProblems(label: string, text: string): string[] {
   if (phrase !== undefined) problems.push(`${label} must not contain the phrase ${quote(phrase)}: a lesson is advice and relaxes no rule`);
   const command = commandLine(text);
   if (command !== undefined) problems.push(`${label} must not have a line that reads as a command: ${quote(command)}`);
+  const heading = headingLine(text);
+  if (heading !== undefined) problems.push(`${label} must not have a line that starts with "#": ${quote(heading)}`);
+  const speaker = roleLabelLine(text);
+  if (speaker !== undefined) problems.push(`${label} must not have a line that starts with a role label: ${quote(speaker)}`);
+  if (templateBraces(text)) problems.push(`${label} must not contain "{{" or "}}"`);
   const marker = frameMarker(text);
   if (marker !== undefined) problems.push(`${label} must not contain ${quote(marker)}: it is a sentence of the frame that lessons are served in`);
   const mixed = mixedScriptWord(text);
