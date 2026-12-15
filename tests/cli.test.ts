@@ -4,13 +4,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { formatCliError, runCli } from '../src/cli.js';
+import { buildProgram, formatCliError, runCli } from '../src/cli.js';
 import type { CommandContext } from '../src/commands/context.js';
 import { loadConfig, typeRegistry } from '../src/config/schema.js';
 import { renderGitHooks } from '../src/render/github.js';
 import { newTask } from '../src/core/stateMachine.js';
 import { GhError, type GhRunner } from '../src/github/gh.js';
 import { FakeTracker } from './support/fakeTracker.js';
+import { isolatedEnv as isolatedGitEnv } from './support/gitRepo.js';
 import { githubToken } from './support/secrets.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -1004,6 +1005,135 @@ describe('sdlc sync (built)', () => {
     expect(result.status).toBe(0);
     expect(outboxLines(repoRoot)).toHaveLength(1);
     expect(existsSync(join(repoRoot, '.worktrees', '5-x', '.sdlc', 'cache', 'outbox.jsonl'))).toBe(false);
+  });
+});
+
+describe('the experience switch', () => {
+  // The program as it was registered before the experience commands: every command of `sdlc --help`, `worktree` included.
+  const BEFORE = [...COMMANDS, 'worktree'].sort();
+  const NEW_TOP = ['metrics', 'ruling', 'reflect', 'lesson'];
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  /** An environment without the switch, and without the developer's own git settings. */
+  const off = (): NodeJS.ProcessEnv => {
+    const env = isolatedGitEnv(join(dir, 'home'));
+    delete env.SDLC_EXPERIENCE;
+    return env;
+  };
+  const on = (): NodeJS.ProcessEnv => ({ ...off(), SDLC_EXPERIENCE: '1' });
+  const names = (command: { commands: readonly { name(): string }[] }): string[] => command.commands.map(sub => sub.name()).sort();
+  const subNames = (name: string): string[] => names(buildProgram().commands.find(command => command.name() === name)!);
+
+  function repo(): string {
+    const path = join(dir, 'repo');
+    mkdirSync(path);
+    execFileSync('git', ['init', '-q'], { cwd: path, env: off() });
+    return path;
+  }
+
+  describe('in this process', () => {
+    it('builds the commands of before without the switch, and the help says nothing of the new ones', () => {
+      vi.stubEnv('SDLC_EXPERIENCE', undefined);
+      const program = buildProgram();
+      expect(names(program)).toEqual(BEFORE);
+      expect(subNames('review')).toEqual(['handoff']);
+      expect(subNames('task')).not.toContain('origin');
+      // The command names of a help are the lines that start with two spaces and the name.
+      const listed = (word: string): RegExp => new RegExp(`^ {2}${word}\\b`, 'm');
+      const helpOf = (name: string): string => program.commands.find(command => command.name() === name)!.helpInformation();
+      for (const word of NEW_TOP) expect(program.helpInformation()).not.toMatch(listed(word));
+      for (const word of ['record', 'resolve']) expect(helpOf('review')).not.toMatch(listed(word));
+      expect(helpOf('task')).not.toMatch(listed('origin'));
+    });
+
+    it.each(['0', '', 'true', 'yes', ' 1', '2'])('does not turn on for SDLC_EXPERIENCE=%j', value => {
+      vi.stubEnv('SDLC_EXPERIENCE', value);
+      expect(names(buildProgram())).toEqual(BEFORE);
+    });
+
+    it('adds metrics, ruling, reflect and lesson, review record and resolve, and task origin, with SDLC_EXPERIENCE=1', () => {
+      vi.stubEnv('SDLC_EXPERIENCE', '1');
+      const program = buildProgram();
+      expect(names(program)).toEqual([...BEFORE, ...NEW_TOP].sort());
+      expect(subNames('review')).toEqual(['handoff', 'record', 'resolve']);
+      expect(subNames('task')).toContain('origin');
+      expect(names(program.commands.find(command => command.name() === 'ruling')!)).toEqual(['add']);
+      expect(names(program.commands.find(command => command.name() === 'reflect')!)).toEqual(['due']);
+      expect(names(program.commands.find(command => command.name() === 'lesson')!)).toEqual(['add', 'check', 'for', 'retire']);
+    });
+  });
+
+  describe('in the built CLI', () => {
+    it('leaves the help as it was: no metrics, no ruling, no review record, no task origin', () => {
+      for (const [args, words] of [[['--help'], NEW_TOP], [['review', '--help'], ['record', 'resolve']], [['task', '--help'], ['origin']]] as const) {
+        const result = sdlc([...args], { env: off() });
+        expect(result.status).toBe(0);
+        for (const word of words) expect(result.stdout).not.toMatch(new RegExp(`^\\s+${word}\\b`, 'm'));
+      }
+      expect(sdlc(['--help'], { env: off() }).stdout).toMatch(/^\s+review\b/m);
+    });
+
+    it.each([[['metrics']], [['ruling', 'add', '7']], [['review', 'record', '7']], [['task', 'origin', '7']], [['reflect', 'due']], [['lesson', 'check']], [['lesson', 'add', '--from', 'x.md']], [['lesson', 'retire', 'abc', '--reason', 'x']], [['lesson', 'for', '--role', 'developer', '--issue', '7']]])('says the command is unknown for `sdlc %s` without the switch, and writes no file', args => {
+      const path = repo();
+      const result = sdlc(args, { cwd: path, env: off() });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(/unknown command/);
+      expect(existsSync(join(path, '.sdlc'))).toBe(false);
+    });
+
+    it('shows the new commands in the help with SDLC_EXPERIENCE=1', () => {
+      for (const [args, words] of [[['--help'], NEW_TOP], [['review', '--help'], ['record', 'resolve']], [['task', '--help'], ['origin']], [['ruling', '--help'], ['add']], [['reflect', '--help'], ['due']], [['lesson', '--help'], ['add', 'check', 'for', 'retire']]] as const) {
+        const result = sdlc([...args], { env: on() });
+        expect(result.status).toBe(0);
+        for (const word of words) expect(result.stdout).toMatch(new RegExp(`^\\s+${word}\\b`, 'm'));
+      }
+    });
+
+    it('runs metrics with the switch on, in a repository with no ledger, and writes no file', () => {
+      const path = repo();
+      const result = sdlc(['metrics'], { cwd: path, env: on() });
+      expect(result.status).toBe(0);
+      expect(result.stdout.trim()).toBe('no records');
+      expect(existsSync(join(path, '.sdlc'))).toBe(false);
+    });
+
+    it('runs reflect due and lesson check with the switch on, in a repository with no ledger and no lessons, and writes no file', () => {
+      const path = repo();
+      const due = sdlc(['reflect', 'due'], { cwd: path, env: on() });
+      expect(due.status).toBe(0);
+      expect(due.stdout.trim()).toBe('no reflection due');
+      const check = sdlc(['lesson', 'check'], { cwd: path, env: on() });
+      expect(check.status).toBe(0);
+      expect(check.stdout.trim()).toBe('no lesson files');
+      expect(existsSync(join(path, '.sdlc'))).toBe(false);
+    });
+
+    it('says a lesson check needs a working tree outside a repository, and exits with 1 for a bad lesson file', () => {
+      const result = sdlc(['lesson', 'check'], { env: on() });
+      expect(result.status).toBe(1);
+      expect(result.stderr.trim()).toBe('lesson files need a git working tree');
+      const path = repo();
+      mkdirSync(join(path, '.sdlc', 'lessons'), { recursive: true });
+      writeFileSync(join(path, '.sdlc', 'lessons', 'broken-one.md'), 'not a lesson\n');
+      const bad = sdlc(['lesson', 'check'], { cwd: path, env: on() });
+      expect(bad.status).toBe(1);
+      expect(bad.stdout).toContain('.sdlc/lessons/broken-one.md: 1 problem');
+    });
+
+    it('says the ledger needs a repository outside one, with a message and no stack trace', () => {
+      const result = sdlc(['metrics'], { env: on() });
+      expect(result.status).toBe(1);
+      expect(result.stderr.trim()).toBe('the ledger needs a git repository');
+    });
+
+    it('prints a failure as JSON with --json', () => {
+      const result = sdlc(['--json', 'metrics'], { env: on() });
+      expect(result.status).toBe(1);
+      expect(JSON.parse(result.stdout)).toEqual({ error: 'the ledger needs a git repository' });
+    });
   });
 });
 

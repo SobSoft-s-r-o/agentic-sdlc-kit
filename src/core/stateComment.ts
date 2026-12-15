@@ -40,6 +40,17 @@ function isGateRecord(value: unknown): boolean {
   );
 }
 
+function isRevokedEvidence(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const entry = value as Record<string, unknown>;
+  return (
+    (entry.kind === 'review' || entry.kind === 'security') &&
+    typeof entry.head === 'string' &&
+    typeof entry.at === 'string' &&
+    typeof entry.reason === 'string'
+  );
+}
+
 function isBlockedPeriod(value: unknown): boolean {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const period = value as Record<string, unknown>;
@@ -71,7 +82,7 @@ export function renderStateComment(state: TaskState): string {
  * the marker (an ordinary comment); throws `StateCommentError` when it does but the state is
  * unusable: no JSON fence, malformed JSON, an unsupported schema, or a missing or mistyped
  * `issue`, `status`, `phase`, `type`, `updatedAt`, `targets`, `pendingTargets`, `prs`,
- * `evidence` or `stages`, or a mistyped optional `typeChanges`, `gaps`, `lastUnsafeGapAt`, `gates`, `doneAt`, `blocked` or
+ * `evidence` or `stages`, or a mistyped optional `typeChanges`, `gaps`, `revoked`, `lastUnsafeGapAt`, `gates`, `doneAt`, `blocked` or
  * `blockedMs` (the error names the field).
  */
 export function parseStateComment(body: string): TaskState | null {
@@ -122,6 +133,16 @@ export function parseStateComment(body: string): TaskState | null {
     if (!candidate.gaps.every(isGap)) {
       throw new StateCommentError(
         'state comment has invalid "gaps": every entry needs string at, rule, text and harness, and boolean blocked',
+      );
+    }
+  }
+  if (candidate.revoked !== undefined) {
+    if (!Array.isArray(candidate.revoked)) {
+      throw new StateCommentError('state comment has invalid "revoked": expected an array');
+    }
+    if (!candidate.revoked.every(isRevokedEvidence)) {
+      throw new StateCommentError(
+        'state comment has invalid "revoked": every entry needs a kind of review or security, and string head, at and reason',
       );
     }
   }

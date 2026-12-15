@@ -46,6 +46,17 @@ export interface EvidenceRecord {
   head?: string;
 }
 
+/**
+ * A `Verdict: changes` on one commit: review or security evidence of that kind for that commit was removed, and it
+ * can never be recorded for it again. `head` is the sha as the revocation gave it; it is compared without regard to case.
+ */
+export interface RevokedEvidence {
+  kind: HeadEvidenceKind;
+  head: string;
+  at: string;
+  reason: string;
+}
+
 /** How GitHub merges a pull request. */
 export type MergeMethod = 'merge' | 'squash' | 'rebase';
 
@@ -260,6 +271,11 @@ export interface TaskState {
   prs: PrRecord[];
   stages: Partial<Record<Phase, StageRecord>>;
   evidence: EvidenceRecord[];
+  /**
+   * Commits whose review or security evidence was revoked, oldest first; new evidence of that kind for such a commit is
+   * refused. Absent in state written before it existed: it reads as nothing revoked.
+   */
+  revoked?: RevokedEvidence[];
   outcome?: 'completed' | 'cancelled';
   cancelReason?: string;
   /** The owner action that ended the task: set by `accepted`, `confirmed_ran`, `cancelled`. */
@@ -304,6 +320,7 @@ export type TaskEvent =
     }
   | { kind: 'stage_approved'; phase: Phase; approval: Approval }
   | { kind: 'evidence_added'; evidenceKind: EvidenceKind; ref: string; head?: string }
+  | { kind: 'evidence_revoked'; evidenceKind: HeadEvidenceKind; head: string; reason: string }
   | { kind: 'review_handoff'; pr: number; scope: 'partial' | 'final'; targets: string[] }
   | { kind: 'auto_merge_enabled'; pr: number; head: string }
   | {
