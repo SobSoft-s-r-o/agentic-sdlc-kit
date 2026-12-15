@@ -51,7 +51,7 @@ const extensionOf = (path: string): string => {
 };
 
 /** A test file by its name (`.test.`, `.spec.`, `_test.` in it, or `test_` at its start) or by where it is (any directory called `tests` or `__tests__`). */
-function isTestFile(path: string): boolean {
+export function isTestFile(path: string): boolean {
   const segments = path.split('/');
   const name = segments[segments.length - 1] ?? '';
   return name.includes('.test.') || name.includes('.spec.') || name.includes('_test.') || name.startsWith('test_') || segments.slice(0, -1).some(segment => segment === 'tests' || segment === '__tests__');

@@ -25,6 +25,7 @@ import { computeMetrics, lessonMetrics, type LessonMetrics, type Metrics, type S
 import { reflectionReasons } from '../experience/reflect.js';
 import { parseChoice, parseIssueNumber } from './context.js';
 import { errorAsJson } from './errors.js';
+import { registerImproveCommands } from './improve.js';
 import { mergedLessonsOf, registerLessonCommands } from './lesson.js';
 
 /** What the experience commands need: no tracker and no network, only a place for the ledger, the clock and somewhere to print. */
@@ -453,4 +454,5 @@ export function registerExperienceCommands(program: Command, context: Experience
     });
 
   registerLessonCommands(program, context);
+  registerImproveCommands(program, context);
 }

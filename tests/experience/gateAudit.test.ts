@@ -167,6 +167,10 @@ describe('auditGates: disabled-test', () => {
     expect(added({ file: 'src/a.ts', line: 1, text: 'program.skip()' }, { file: 'README.md', line: 2, text: 'use .only here' }, { file: 'tests/a.test.ts', line: 4, text: 'it("will skip the only case", () => {' })).toEqual([]);
   });
 
+  it.each(['afterAll(() => process.exit(1));', 'compilerOptions.skipLibCheck = true;', 'const onlyOwner = owner.onlyOwnerCan();', 'reexit(x); xitem(y); xdescribes(z);'])('does not take %j for a test that is switched off: the name has to end, or to start, where the runner\'s does', text => {
+    expect(added({ file: 'tests/a.test.ts', line: 1, text })).toEqual([]);
+  });
+
   it('puts the lines of one file in the order of their line numbers, not of their text', () => {
     const found = added({ file: 'tests/a.test.ts', line: 12, text: 'it.only("b")' }, { file: 'tests/a.test.ts', line: 9, text: 'it.only("a")' });
     expect(found.map(each => each.text)).toEqual(['line 9 adds ".only"', 'line 12 adds ".only"']);
