@@ -73,6 +73,8 @@ const writeLedger = (text: string): void => {
 };
 const fileText = (): string => readFileSync(file, 'utf8');
 const fileLines = (): string[] => fileText().split('\n').slice(0, -1);
+/** The lines of the file that hold something: a writer that raced another can leave an empty line between two batches, which holds no record. */
+const recordLines = (): string[] => fileLines().filter(line => line !== '');
 const asLines = (records: readonly LedgerRecord[]): string => records.map(record => `${JSON.stringify(record)}\n`).join('');
 const isJson = (text: string): boolean => {
   try {
@@ -171,7 +173,7 @@ describe('readLedger', () => {
     expect(ledger.skipped).toEqual([]);
   });
 
-  it('skips a line of valid JSON that is no record, an empty line and a line of 2 MB, says which and reads the rest', async () => {
+  it('skips a line of valid JSON that is no record and a line of 2 MB, says which and reads the rest, and passes over the empty lines in between', async () => {
     const [first, second] = [batch(1), batch(2)];
     const lines = [
       ...first.map(record => JSON.stringify(record)),
@@ -189,12 +191,10 @@ describe('readLedger', () => {
     expect(records).toEqual(mergeRecords([...first, ...second]));
     expect(skipped).toEqual([
       { line: 4, problem: 'v must be 1' },
-      { line: 5, problem: 'the line is empty' },
       { line: 6, problem: expect.stringMatching(/^the line is longer than \d+ characters$/) },
       { line: 7, problem: expect.stringMatching(/^the line is longer than \d+ characters$/) },
       { line: 8, problem: 'a record must be an object' },
       { line: 9, problem: 'a record must be an object' },
-      { line: 10, problem: 'the line is empty' },
     ]);
   });
 
@@ -221,14 +221,60 @@ describe('readLedger', () => {
     expect(skipped.every(entry => entry.problem.length < 200 && !/[\r\n]/.test(entry.problem))).toBe(true);
   });
 
-  it('numbers the lines of the file, counting the ones it skipped', async () => {
+  it('numbers the lines of the file, counting the empty ones it passed over', async () => {
     const [review] = batch(1);
     writeLedger(`\n\n${JSON.stringify(review)}\n{\n`);
-    expect((await readLedger(root)).skipped).toEqual([
-      { line: 1, problem: 'the line is empty' },
-      { line: 2, problem: 'the line is empty' },
-      { line: 4, problem: 'the line is not JSON' },
-    ]);
+    expect((await readLedger(root)).skipped).toEqual([{ line: 4, problem: 'the line is not JSON' }]);
+  });
+
+  describe('an empty line', () => {
+    // What two writers leave when the second one sees the tail of the first one's write in flight, takes it for a torn line and starts with a line feed.
+    it('between two batches holds no record and is no problem: everything is read, nothing is skipped', async () => {
+      const [first, second] = [batch(1), batch(2)];
+      writeLedger(`${asLines(first)}\n${asLines(second)}`);
+      const ledger = await readLedger(root);
+      expect(ledger.records).toEqual(mergeRecords([...first, ...second]));
+      expect(ledger.skipped).toEqual([]);
+      expect(ledger.repeats).toBe(0);
+    });
+
+    it('is also a line of nothing but white space, at the start, in the middle and at the end', async () => {
+      const [first, second] = [batch(1), batch(2)];
+      writeLedger(`  \n${asLines(first)}\t\n\r\n${asLines(second)}\n \n`);
+      const ledger = await readLedger(root);
+      expect(ledger.records).toEqual(mergeRecords([...first, ...second]));
+      expect(ledger.skipped).toEqual([]);
+    });
+
+    it('does not hide a line that has something else, and the lines after empty ones keep their numbers', async () => {
+      const [first, second] = [batch(1), batch(2)];
+      writeLedger(`${asLines(first)}\n\n{"v":1,"id":"rev-\n \n${asLines(second)}x\n`);
+      const ledger = await readLedger(root);
+      expect(ledger.records).toEqual(mergeRecords([...first, ...second]));
+      expect(ledger.skipped).toEqual([
+        { line: 6, problem: 'the line is not JSON' },
+        { line: 11, problem: 'the line is not JSON' },
+      ]);
+    });
+
+    it('does not make the next append add another line feed: the file ends with one', async () => {
+      const [first, second, third] = [batch(1), batch(2), batch(3)];
+      const raced = `${asLines(first)}\n${asLines(second)}`;
+      writeLedger(raced);
+      expect(await appendRecords(root, third)).toEqual({ written: third, repeated: [] });
+      expect(fileText()).toBe(`${raced}${asLines(third)}`);
+      const ledger = await readLedger(root);
+      expect(ledger.records).toEqual(mergeRecords([...first, ...second, ...third]));
+      expect(ledger.skipped).toEqual([]);
+    });
+
+    it('does not make a record that is there already be written again', async () => {
+      const [first, second] = [batch(1), batch(2)];
+      writeLedger(`${asLines(first)}\n${asLines(second)}`);
+      const before = fileText();
+      expect(await appendRecords(root, first)).toEqual({ written: [], repeated: first });
+      expect(fileText()).toBe(before);
+    });
   });
 
   it('does not let a __proto__ key of a line into a record', async () => {
@@ -316,7 +362,8 @@ describe('appendRecords', () => {
       expect(ledger.repeats).toBe(0);
       expect(ofType(ledger.records, 'review')).toHaveLength(200);
       expect(ofType(ledger.records, 'finding')).toHaveLength(400);
-      const lines = fileLines();
+      // An empty line can stand between two batches (see "an empty line"): it holds no record, so it is not counted.
+      const lines = recordLines();
       expect(lines).toHaveLength(600);
       expect(lines.every(isJson)).toBe(true);
       expect(new Set(lines).size).toBe(600);
@@ -324,10 +371,12 @@ describe('appendRecords', () => {
 
     it('writes each batch as one block: a review is followed by its own findings, whatever the others do', async () => {
       await Promise.all(Array.from({ length: 100 }, (_, n) => appendRecords(root, batch(n))));
-      const lines = fileLines().map(line => JSON.parse(line) as LedgerRecord);
-      expect(lines).toHaveLength(300);
+      // The lines as they are in the file: an empty line may stand before a batch, never inside one.
+      const raw = fileLines();
+      const lines = raw.map(line => (line === '' ? undefined : (JSON.parse(line) as LedgerRecord)));
+      expect(lines.filter(record => record !== undefined)).toHaveLength(300);
       lines.forEach((record, index) => {
-        if (record.type !== 'review') return;
+        if (record?.type !== 'review') return;
         const [one, two] = [lines[index + 1], lines[index + 2]];
         expect([one?.type, two?.type]).toEqual(['finding', 'finding']);
         expect([(one as { review: string }).review, (two as { review: string }).review]).toEqual([record.id, record.id]);
@@ -357,8 +406,8 @@ describe('appendRecords', () => {
       expect(ledger.repeats).toBe(0);
       expect(ofType(ledger.records, 'review')).toHaveLength(processes * each);
       expect(ofType(ledger.records, 'finding')).toHaveLength(processes * each * 2);
-      expect(fileLines().every(isJson)).toBe(true);
-      expect(fileLines()).toHaveLength(processes * each * 3);
+      expect(recordLines().every(isJson)).toBe(true);
+      expect(recordLines()).toHaveLength(processes * each * 3);
     }, 60_000);
 
     it('reads one review once when several calls append the same one together', async () => {

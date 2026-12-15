@@ -561,6 +561,19 @@ describe('metrics', () => {
     expect(JSON.parse(json!).tasks.find((task: { issue: number }) => task.issue === 7).live).toMatchObject({ reviews: 1, findings: { total: 2 } });
   });
 
+  it('reports no unreadable line for an empty line between two batches, as two racing writers leave it', async () => {
+    const first = buildReview({ issue: 7, at: '2026-12-14T10:00:00.000Z', head: HEAD, kind: 'task', step: 's1', verdict: 'changes', findings: TWO as NewFinding[] });
+    const second = buildReview({ issue: 7, at: '2026-12-14T10:05:00.000Z', head: HEAD, kind: 'task', step: 's2', verdict: 'changes', findings: TWO as NewFinding[] });
+    const lines = (built: { review: LedgerRecord; findings: LedgerRecord[] }): string => [built.review, ...built.findings].map(record => `${JSON.stringify(record)}\n`).join('');
+    mkdirSync(join(root, '.sdlc', 'cache'), { recursive: true });
+    writeFileSync(ledgerPath, `${lines(first)}\n${lines(second)}`);
+    const [text] = await sdlc(['metrics']);
+    expect(text).not.toMatch(/skipped|unreadable|empty/);
+    expect(text).toMatch(/^reviews\s+2\s+0$/m);
+    const [json] = await sdlc(['metrics', '--json']);
+    expect(JSON.parse(json!)).toMatchObject({ skipped: [], repeats: 0, total: { live: { reviews: 2, findings: { total: 4 } } } });
+  });
+
   it('prints stored text only through quotes, on one line', async () => {
     await sdlc(['task', 'origin', '12', '--caused-by', '7', '--reason', 'a "quoted" reason']);
     const [text] = await sdlc(['metrics']);

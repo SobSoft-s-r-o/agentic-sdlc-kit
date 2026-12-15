@@ -42,6 +42,11 @@ describe.skipIf(process.platform === 'win32')('the ledger written by several pro
   const sdlc = async (cwd: string, args: string[]): Promise<string> => (await run(process.execPath, [cliPath, ...args], { cwd, env, encoding: 'utf8' })).stdout;
 
   const ledgerLines = (): string[] => readFileSync(join(main, '.sdlc', 'cache', 'ledger.jsonl'), 'utf8').split('\n');
+  /**
+   * The lines that hold a record. A process that finds the tail of another's write in flight takes it for a torn line and starts with a line feed, which
+   * leaves an empty line between two batches (see `appendRecords`): no record is lost or torn, but the number of all lines depends on the timing.
+   */
+  const recordLines = (): string[] => ledgerLines().filter(line => line !== '');
 
   beforeEach(() => {
     base = realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-concurrent-')));
@@ -81,9 +86,8 @@ describe.skipIf(process.platform === 'win32')('the ledger written by several pro
     const reviews = PROCESSES * REVIEWS_PER_PROCESS;
     const findings = reviews * FINDINGS_PER_REVIEW;
     for (const path of worktrees) expect(existsSync(join(path, '.sdlc'))).toBe(false);
-    const lines = ledgerLines();
-    expect(lines.at(-1)).toBe('');
-    const records = lines.slice(0, -1);
+    expect(ledgerLines().at(-1)).toBe('');
+    const records = recordLines();
     expect(records).toHaveLength(reviews + findings);
     for (const line of records) expect(() => JSON.parse(line)).not.toThrow();
 
@@ -108,7 +112,7 @@ describe.skipIf(process.platform === 'win32')('the ledger written by several pro
     expect(metrics.total.live.reviews).toBe(1);
     expect(metrics.total.live.findings.total).toBe(FINDINGS_PER_REVIEW);
     expect(metrics.skipped).toEqual([]);
-    for (const line of ledgerLines().slice(0, -1)) expect(() => JSON.parse(line)).not.toThrow();
+    for (const line of recordLines()) expect(() => JSON.parse(line)).not.toThrow();
 
     // Which copy the ledger keeps depends on the timing: A racing duplicate with an earlier time takes the place of the one that printed its ids.
     // So what is asserted is that whatever either process printed still works: every printed finding id is accepted and closes the finding it stands for.
@@ -121,7 +125,7 @@ describe.skipIf(process.platform === 'win32')('the ledger written by several pro
     const after = JSON.parse(await sdlc(main, ['metrics', '--json'])) as typeof metrics;
     expect(after.tasks.find(task => task.issue === 9)!.live.openFindings).toBe(0);
     // Each finding is resolved once, however many ids it was printed under.
-    const stored = ledgerLines().slice(0, -1).map(line => JSON.parse(line) as { type: string; finding?: string });
+    const stored = recordLines().map(line => JSON.parse(line) as { type: string; finding?: string });
     const resolutions = stored.filter(record => record.type === 'resolution');
     expect(resolutions).toHaveLength(FINDINGS_PER_REVIEW);
     expect(new Set(resolutions.map(record => record.finding)).size).toBe(FINDINGS_PER_REVIEW);

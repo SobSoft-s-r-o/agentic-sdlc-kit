@@ -39,7 +39,10 @@ async function loadText(path: string): Promise<string | undefined> {
   }
 }
 
-/** The ledger a text holds. A line that is no record is skipped and reported with its number, and never throws. */
+/**
+ * The ledger a text holds. A line that is no record is skipped and reported with its number, and never throws. A line of nothing but white space holds
+ * no record and is no problem: it is passed over without a report (see `appendRecords` for how one comes to be there), and the lines after it keep their numbers.
+ */
 function parseLedger(text: string | undefined): LedgerRead {
   const lines = text === undefined || text === '' ? [] : text.split('\n');
   // A text that ends with a line feed ends with an empty piece, which is no line.
@@ -49,7 +52,7 @@ function parseLedger(text: string | undefined): LedgerRead {
   lines.forEach((line, index) => {
     const skip = (problem: string): void => void skipped.push({ line: index + 1, problem });
     if (line.length > MAX_LINE) return skip(`the line is longer than ${MAX_LINE} characters`);
-    if (line.trim() === '') return skip('the line is empty');
+    if (line.trim() === '') return;
     let value: unknown;
     try {
       value = JSON.parse(line);
@@ -77,7 +80,10 @@ export async function readLedger(root: string): Promise<LedgerRead> {
  * twice in `records`, is not written and comes back in `repeated` (the ones that are there twice first); a review that is repeated takes its findings with it.
  * What is left is written as one string of lines with one write call on a file opened for append, so that two writers never get into each other's lines
  * and a batch is not torn apart by another. A file that does not end with a line feed (an earlier write was cut short) gets one first, so that the torn line stays
- * alone on its line, and the reader skips it. Rejects with a `LedgerError` that names the path when the file cannot be read or written; nothing is then written.
+ * alone on its line, and the reader skips it. That is decided from a read that takes no lock, and a write of another process that is in flight can show
+ * its tail without a line feed (a buffered write that crosses a page boundary becomes visible in pieces): the line feed is then written after that process
+ * has finished its line, and the file has an empty line between the two batches. No record is lost and none is torn; the reader passes over empty lines.
+ * Rejects with a `LedgerError` that names the path when the file cannot be read or written; nothing is then written.
  */
 export async function appendRecords(root: string, records: readonly LedgerRecord[]): Promise<{ written: LedgerRecord[]; repeated: LedgerRecord[] }> {
   const path = cachePath(root, LEDGER_FILE);
