@@ -14,7 +14,14 @@ Plan: `docs/superpowers/plans/2026-12-14-learning-loop-improve.md` (revision 2).
 - Developer's checks at `cc569a5`: typecheck clean, build clean, `npm test` 8633 of 8635. The two failures are the registration assertions of `tests/commands/experience.test.ts`, see below.
 
 ## Plan revision 2
-`tests/commands/experience.test.ts` pins the exact list of top-level commands that `registerExperienceCommands` adds; revision 1 left the file out of the touch list. It was not touched. Revision 2 adds it to the touch list and waits for the owner's approval; after it the two expected lists get `gate`, `improve` and `experiment`.
+`tests/commands/experience.test.ts` pins the exact list of top-level commands that `registerExperienceCommands` adds; revision 1 left the file out of the touch list. The owner approved revision 2, which adds it; the two expected lists now hold `gate`, `improve` and `experiment` (`565a572`).
+
+## Review and fix wave
+The whole-branch review at `784e0db` ended with `Verdict: changes`: two important and three minor findings. Fixed:
+- A changed role text may only add plain lines: no heading (also by an underline), rule, HTML tag or comment, code block, quotation, role label, template braces or copy of a current line (`683e52a`, `0b1c1e3`).
+- A run is told to read only its directory; the help claims a blind comparison only when the run has no access to the clone (`b6530e6`).
+- Dead branch of the audit loop removed (`57e046d`); `decide` pins the results and the answers by their digests (`ad98170`); `submit` takes no more extra submissions than the margin (`a750e8a`).
+- Known limits: two `submit` calls at the same moment can both pass the margin (both show in `decide`); an autolink in angle brackets outside backticks is refused as a tag.
 
 ## Decisions
 - The owner's remark 1: a known problem counts as caught only when a reported finding is in the same file at overlapping or adjacent lines and the stored answer of a blind judge says it is the same defect. A category takes no part.
@@ -27,4 +34,4 @@ Plan: `docs/superpowers/plans/2026-12-14-learning-loop-improve.md` (revision 2).
 - From #63, for the member that wires lessons in (#64): `renderLesson` writes the id unquoted (an id such as `123` or `true` fails the check after `lesson add`); the residual passes of the lesson text check; use only the stdout of `sdlc lesson for`.
 
 ## Next
-- The owner's approval of plan revision 2; the two expected lists; `sdlc gate run --task 67`; one whole-branch review with a security lens; pull request (`Scope: final`, `Targets: npm`); `sdlc merge`.
+- `sdlc gate run --task 67`; the reviewer checks the new head; pull request (`Scope: final`, `Targets: npm`); `sdlc merge`.
