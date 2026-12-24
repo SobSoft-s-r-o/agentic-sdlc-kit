@@ -990,6 +990,23 @@ describe('experiment', () => {
       expect(lines()).toHaveLength(2);
     });
 
+    it('takes as many submissions that are not counted as the margin of the plan, and refuses the next one', async () => {
+      const [first, second, third] = planned();
+      await submit(first!);
+      await submit(second!);
+      await submit(first!, [], 1);
+      await submit(second!, [], 2);
+      const stored = lines();
+      expect(stored).toHaveLength(4);
+      for (const run of [first!, second!]) {
+        const error = await submit(run, [], 3).then(() => undefined, (caught: Error) => caught);
+        expect(error?.message).toBe('the experiment has 2 submissions that are not counted already, which is the margin of the plan: no more are taken');
+      }
+      expect(lines()).toEqual(stored);
+      // A run with no result yet is still taken.
+      expect(await submit(third!)).toBe('counted');
+    });
+
     it('prints the answer as JSON with --json', async () => {
       const [run] = planned();
       const file = put('findings.json', '[]');

@@ -528,6 +528,10 @@ async function makePacket(context: ExperienceContext, id: string, options: { run
   return { data: { directory, note: BLIND_ONLY }, text: `${directory}\n${BLIND_ONLY}` };
 }
 
+/**
+ * Stores the findings of one run. The first result of a run is the counted one. A further one is kept as an extra, and of those the experiment takes as many as the margin of its plan
+ * (`EXPERIMENT_LIMITS.margin`, 2) in all: the next is refused and nothing is written. The count is read before the write, so two calls at the same moment can pass it together.
+ */
 async function submitRun(context: ExperienceContext, id: string, options: { run: string; findings: string; tokens: string }): Promise<Printed> {
   const root = cacheRoot(context);
   const tokens = parseWhole(options.tokens, 'tokens');
@@ -542,6 +546,10 @@ async function submitRun(context: ExperienceContext, id: string, options: { run:
     const read = entry as ReportedFinding;
     return { file: read.file, lines: [read.lines[0], read.lines[1]], text: read.text };
   });
+  const before = await readRuns(root, id);
+  if (before.extra.length >= EXPERIMENT_LIMITS.margin && before.counted.some(result => result.run === run.id)) {
+    throw new Error(`the experiment has ${before.extra.length} submissions that are not counted already, which is the margin of the plan: no more are taken`);
+  }
   const { counted } = await appendRun(root, id, { run: run.id, tokens, findings }, context.now());
   return { data: { run: run.id, counted }, text: counted ? 'counted' : 'kept as an extra submission, not counted' };
 }
