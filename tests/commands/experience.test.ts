@@ -774,7 +774,7 @@ describe('a ledger that cannot be used', () => {
 });
 
 describe('registration', () => {
-  it('adds record and resolve to review, origin to task, and ruling, metrics, reflect and lesson at the top, and keeps the commands that were there', () => {
+  it('adds record and resolve to review, origin to task, and ruling, metrics, reflect, lesson, gate, improve and experiment at the top, and keeps the commands that were there', () => {
     const program = new Command();
     registerReviewCommand(program, () => {
       throw new Error('no tracker');
@@ -785,18 +785,21 @@ describe('registration', () => {
     const before = program.commands.map(command => command.name());
     registerExperienceCommands(program, { repoRoot: () => root, now, out: () => undefined, cwd: work });
     const names = (command: Command): string[] => command.commands.map(sub => sub.name());
-    expect(program.commands.map(command => command.name())).toEqual([...before, 'ruling', 'metrics', 'reflect', 'lesson']);
+    expect(program.commands.map(command => command.name())).toEqual([...before, 'ruling', 'metrics', 'reflect', 'lesson', 'gate', 'improve', 'experiment']);
     expect(names(program.commands.find(command => command.name() === 'review')!)).toEqual(['handoff', 'record', 'resolve']);
     expect(names(program.commands.find(command => command.name() === 'task')!)).toEqual(expect.arrayContaining(['new', 'pull', 'origin']));
     expect(names(program.commands.find(command => command.name() === 'ruling')!)).toEqual(['add']);
     expect(names(program.commands.find(command => command.name() === 'reflect')!)).toEqual(['due']);
     expect(names(program.commands.find(command => command.name() === 'lesson')!)).toEqual(['check', 'add', 'for', 'retire']);
+    expect(names(program.commands.find(command => command.name() === 'gate')!)).toEqual(['audit']);
+    expect(names(program.commands.find(command => command.name() === 'improve')!)).toEqual(['scan']);
+    expect(names(program.commands.find(command => command.name() === 'experiment')!)).toEqual(['init', 'packet', 'submit', 'judge', 'decide']);
   });
 
   it('makes review and task when they were not registered', () => {
     const program = new Command();
     registerExperienceCommands(program, { repoRoot: () => root, now, out: () => undefined, cwd: work });
-    expect(program.commands.map(command => command.name()).sort()).toEqual(['lesson', 'metrics', 'reflect', 'review', 'ruling', 'task']);
+    expect(program.commands.map(command => command.name()).sort()).toEqual(['experiment', 'gate', 'improve', 'lesson', 'metrics', 'reflect', 'review', 'ruling', 'task']);
   });
 });
 
