@@ -423,11 +423,18 @@ export async function appendRun(root: string, id: string, result: RunResult, at:
  * not JSON, not a valid result, or of a run that is not planned). An empty line is passed over. No file is no results.
  */
 export async function readRuns(root: string, id: string): Promise<{ counted: RunResult[]; extra: RunResult[]; skipped: number }> {
+  const { counted, extra, skipped } = await readRunsWithDigest(root, id);
+  return { counted, extra, skipped };
+}
+
+/** `readRuns`, with the SHA-256 of the bytes of the file that the results were read from. `frozen.json` covers no result, so this is what pins them. */
+export async function readRunsWithDigest(root: string, id: string): Promise<{ counted: RunResult[]; extra: RunResult[]; skipped: number; digest: string }> {
   const frozen = await loadFrozen(root, id);
   const dir = await experimentDirectory(root, id);
-  const { entries, skipped } = parseRuns((await runsBytes(dir)).toString('utf8'), new Set(frozen.runs.map(planned => planned.id)));
+  const bytes = await runsBytes(dir);
+  const { entries, skipped } = parseRuns(bytes.toString('utf8'), new Set(frozen.runs.map(planned => planned.id)));
   const { counted, extra } = splitEntries(entries);
-  return { counted: counted.map(entry => entry.result), extra: extra.map(entry => entry.result), skipped };
+  return { counted: counted.map(entry => entry.result), extra: extra.map(entry => entry.result), skipped, digest: sha256(bytes) };
 }
 
 // --- the answers and the decision ----------------------------------------------------------------------
@@ -457,26 +464,34 @@ export function readAnswerList(value: unknown): { answers: Answer[] } | { proble
 /** What is said when the answers of the experiment `id` are stored already. */
 export const answersStoredMessage = (id: string): string => `the answers of the experiment ${quote(id)} are stored already: they are stored once`;
 
-/** Stores the answers of the judge as `judge.json`, once: the file is made with the exclusive-create flag, and a second call is refused. */
-export async function saveAnswers(root: string, id: string, answers: readonly Answer[]): Promise<void> {
+/** Stores the answers of the judge as `judge.json`, once: the file is made with the exclusive-create flag, and a second call is refused. Gives the SHA-256 of the file that was written. */
+export async function saveAnswers(root: string, id: string, answers: readonly Answer[]): Promise<string> {
   const dir = await experimentDirectory(root, id);
   const read = readAnswerList(answers);
   if ('problem' in read) throw new ExperimentError(read.problem);
-  await writeNew(dir, JUDGE_FILE, `${JSON.stringify({ v: 1, answers: read.answers }, null, 2)}\n`, answersStoredMessage(id));
+  const text = `${JSON.stringify({ v: 1, answers: read.answers }, null, 2)}\n`;
+  await writeNew(dir, JUDGE_FILE, text, answersStoredMessage(id));
+  return sha256(text);
 }
 
 /** The answers that were stored, or `undefined` when there are none yet. A file that is not what `saveAnswers` writes is an `ExperimentError`. */
 export async function readAnswers(root: string, id: string): Promise<Answer[] | undefined> {
+  return (await readAnswersWithDigest(root, id))?.answers;
+}
+
+/** `readAnswers`, with the SHA-256 of the bytes of `judge.json` that the answers were read from. */
+export async function readAnswersWithDigest(root: string, id: string): Promise<{ answers: Answer[]; digest: string } | undefined> {
   const dir = await experimentDirectory(root, id);
   try {
     await lstat(join(dir, JUDGE_FILE));
   } catch (error) {
     if (isMissing(error)) return undefined;
   }
-  const value = parseJson(await readRegularFile(join(dir, JUDGE_FILE), STORE_LIMITS.small, JUDGE_FILE), JUDGE_FILE);
+  const bytes = await readRegularFile(join(dir, JUDGE_FILE), STORE_LIMITS.small, JUDGE_FILE);
+  const value = parseJson(bytes, JUDGE_FILE);
   const read = isRaw(value) && own(value, 'v') === 1 ? readAnswerList(own(value, 'answers')) : { problem: 'is not what was written' };
   if ('problem' in read) throw new ExperimentError(`${JUDGE_FILE} is not valid: ${read.problem}`);
-  return read.answers;
+  return { answers: read.answers, digest: sha256(bytes) };
 }
 
 /**

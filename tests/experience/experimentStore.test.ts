@@ -29,6 +29,8 @@ import {
   readAnswers,
   readRegularFile,
   readRuns,
+  readAnswersWithDigest,
+  readRunsWithDigest,
   saveAnswers,
   saveDecision,
   STORE_LIMITS,
@@ -460,6 +462,23 @@ describe('appendRun and readRuns', () => {
       expect(read.skipped).toBe(0);
       expect(new Set([...read.counted, ...read.extra].map(result => result.tokens)).size).toBe(24);
     }, 60_000);
+  });
+});
+
+describe('the digests of the results and of the answers', () => {
+  const of = (name: string): string => createHash('sha256').update(readFileSync(join(root, '.sdlc', 'cache', 'experiments', 'review-depth', name))).digest('hex');
+
+  it('are the SHA-256 of the bytes that were read, and of the answers that were stored', async () => {
+    const { runs } = await freeze(root, { planText: planText(), variant: VARIANT, current: CURRENT, at });
+    expect((await readRunsWithDigest(root, 'review-depth')).digest).toBe(createHash('sha256').update('').digest('hex'));
+    expect(await readAnswersWithDigest(root, 'review-depth')).toBeUndefined();
+    await appendRun(root, 'review-depth', { run: runs[0]!.id, tokens: 1, findings: [] }, at);
+    const read = await readRunsWithDigest(root, 'review-depth');
+    expect(read.digest).toBe(of('runs.jsonl'));
+    expect(read.counted).toHaveLength(1);
+    const stored = await saveAnswers(root, 'review-depth', [{ pair: 'p-0123abcd', same: true, reason: 'The same.' }]);
+    expect(stored).toBe(of('judge.json'));
+    expect(await readAnswersWithDigest(root, 'review-depth')).toEqual({ answers: [{ pair: 'p-0123abcd', same: true, reason: 'The same.' }], digest: stored });
   });
 });
 

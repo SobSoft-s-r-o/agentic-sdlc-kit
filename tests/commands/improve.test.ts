@@ -542,6 +542,8 @@ describe('experiment', () => {
   const SLUGS = ['one', 'two', 'three', 'four'] as const;
   const SENTENCE = 'These added lines are a proposal that no check has read for meaning; adopting them is a pull request on the role file, and whoever merges it reads each added line for a rule it narrows.';
   const POST = 'post this digest on the task before the first run';
+  const POST_ANSWERS = 'post this digest on the task before the decision';
+  const sha = (name: string): string => createHash('sha256').update(readFileSync(join(expDir(), name))).digest('hex');
   const ONLY_HERE = 'Read only the files of this directory; do not read the repository, its .sdlc directory or any other file.';
   const BLIND = 'Start the run with that directory only and without access to the clone: the comparison is blind only then.';
   /** The directory that `packet` or `judge` printed: the first line, with the line about blindness after it. */
@@ -1156,7 +1158,7 @@ describe('experiment', () => {
       it('stores the answers once, as the answers of those pairs, and says how many', async () => {
         const { entries, dir } = await packetOf();
         rmSync(dir, { recursive: true });
-        expect(await call(JSON.stringify(entries.map(entry => answer(entry))))).toEqual(['stored 15 answers']);
+        expect(await call(JSON.stringify(entries.map(entry => answer(entry))))).toEqual([`stored 15 answers\nanswers digest: ${sha('judge.json')}\n${POST_ANSWERS}`]);
         expect((JSON.parse(readFileSync(join(expDir(), 'judge.json'), 'utf8')) as { answers: unknown[] }).answers).toHaveLength(15);
       });
 
@@ -1164,7 +1166,7 @@ describe('experiment', () => {
         const { entries, dir } = await packetOf();
         rmSync(dir, { recursive: true });
         // Another process, another call: the pairs are read from the stored results, not from a file of the packet.
-        expect(await call(JSON.stringify(entries.map(entry => answer(entry, { same: false }))))).toEqual(['stored 15 answers']);
+        expect(await call(JSON.stringify(entries.map(entry => answer(entry, { same: false }))))).toEqual([`stored 15 answers\nanswers digest: ${sha('judge.json')}\n${POST_ANSWERS}`]);
       });
 
       it('refuses a second --answers, and a plain judge after it, and the first file is unchanged', async () => {
@@ -1226,8 +1228,9 @@ describe('experiment', () => {
       expect(stored.totals).toEqual({ current: { caught: 4, unmatched: 0, tokens: 4000 }, variant: { caught: 8, unmatched: 1, tokens: 6000 } });
       expect(stored.rows).toHaveLength(10);
       const lines = text!.split('\n');
-      expect(lines.slice(0, 4)).toEqual([`experiment: ${ID}`, `digest: ${digest}`, `hypothesis: ${HYPOTHESIS}`, 'decision: adopt']);
-      expect(lines.slice(4, 4 + stored.reasons.length + 1)).toEqual(['reasons:', ...stored.reasons.map(reason => `  ${reason}`)]);
+      expect(stored).toMatchObject({ runsDigest: sha('runs.jsonl'), answersDigest: sha('judge.json') });
+      expect(lines.slice(0, 6)).toEqual([`experiment: ${ID}`, `digest: ${digest}`, `runs digest: ${sha('runs.jsonl')}`, `answers digest: ${sha('judge.json')}`, `hypothesis: ${HYPOTHESIS}`, 'decision: adopt']);
+      expect(lines.slice(6, 6 + stored.reasons.length + 1)).toEqual(['reasons:', ...stored.reasons.map(reason => `  ${reason}`)]);
       expect(lines).toContain('  current: caught 4, unmatched 0, tokens 4000');
       expect(lines).toContain('  variant: caught 8, unmatched 1, tokens 6000');
       expect(lines).toContain('  case-one current (first run): caught k1; missed k2; unmatched 0; tokens 1000');
@@ -1292,11 +1295,39 @@ describe('experiment', () => {
       const [run] = planned();
       expect(await submit(run!, [finding('src/one.ts', 40, 40, 'SAME-DEFECT something else, and more of it.')], 99_999)).toBe('kept as an extra submission, not counted');
       expect(await submit(run!, [], 7)).toBe('kept as an extra submission, not counted');
-      expect(await submit(planned()[3]!, [], 1)).toBe('kept as an extra submission, not counted');
+      // The stored decision was made from other bytes of the results, so it is not made again beside them.
+      await expect(sdlc(['experiment', 'decide', ID])).rejects.toThrow('differs from this one: it is not replaced');
+      rmSync(join(expDir(), 'decision.json'));
       const [after] = await sdlc(['experiment', 'decide', ID]);
-      const extra = after!.split('\n').find(line => line.startsWith('extra submissions:'));
-      expect(extra).toBe(`extra submissions: ${[`${run!.id} x2`, `${planned()[3]!.id} x1`].sort().join(', ')}`);
-      expect(after!.replace(/^extra submissions:.*$/m, 'extra submissions: none')).toBe(before);
+      expect(after!.split('\n').find(line => line.startsWith('extra submissions:'))).toBe(`extra submissions: ${run!.id} x2`);
+      const same = (text: string): string => text.replace(/^(extra submissions|runs digest):.*$/gm, '$1');
+      expect(same(after!)).toBe(same(before!));
+    });
+
+    it('lists the extra submissions of each run', async () => {
+      await prepared();
+      const [run, , , other] = planned();
+      await submit(run!, [], 7);
+      await submit(other!, [], 1);
+      const [text] = await sdlc(['experiment', 'decide', ID]);
+      expect(text!.split('\n')).toContain(`extra submissions: ${[`${run!.id} x1`, `${other!.id} x1`].sort().join(', ')}`);
+    });
+
+    it('refuses the next decide when the results or the answers were changed after one', async () => {
+      await prepared();
+      await sdlc(['experiment', 'decide', ID]);
+      const stored = readFileSync(join(expDir(), 'decision.json'));
+      const runs = readFileSync(join(expDir(), 'runs.jsonl'), 'utf8');
+      // The same results in other bytes: one empty line more.
+      writeFileSync(join(expDir(), 'runs.jsonl'), `${runs}\n`);
+      await expect(sdlc(['experiment', 'decide', ID])).rejects.toThrow('differs from this one: it is not replaced');
+      writeFileSync(join(expDir(), 'runs.jsonl'), runs);
+      expect(await sdlc(['experiment', 'decide', ID])).toHaveLength(1);
+      const answers = JSON.parse(readFileSync(join(expDir(), 'judge.json'), 'utf8')) as { answers: { reason: string }[] };
+      rmSync(join(expDir(), 'judge.json'));
+      await sdlc(['experiment', 'judge', ID, '--answers', put('answers.json', JSON.stringify(answers.answers.map(each => ({ ...each, reason: 'Another reason.' }))))]);
+      await expect(sdlc(['experiment', 'decide', ID])).rejects.toThrow('differs from this one: it is not replaced');
+      expect(readFileSync(join(expDir(), 'decision.json')).equals(stored)).toBe(true);
     });
 
     it('refuses while a planned run has no result, and when the judge has not answered', async () => {

@@ -15,8 +15,10 @@ import {
   loadFrozen,
   readAnswerList,
   readAnswers,
+  readAnswersWithDigest,
   readRegularFile,
   readRuns,
+  readRunsWithDigest,
   saveAnswers,
   saveDecision,
   STORE_LIMITS,
@@ -353,6 +355,7 @@ const MAX_DIFF = 2_097_152;
 /** How many problems of a plan or a variant a refusal lists. */
 const SHOWN_PROBLEMS = 20;
 const POST_DIGEST = 'post this digest on the task before the first run';
+const POST_ANSWERS = 'post this digest on the task before the decision';
 const NOTHING_TO_JUDGE = 'no finding is near a known problem, so there is nothing to judge: an empty list of answers is stored';
 /** Said by `decide` after the added lines: the lines are a proposal, and no check has read them for meaning. */
 const PROPOSAL_NOTE = 'These added lines are a proposal that no check has read for meaning; adopting them is a pull request on the role file, and whoever merges it reads each added line for a rule it narrows.';
@@ -566,8 +569,9 @@ async function judgeExperiment(context: ExperienceContext, id: string, options: 
     if ('problem' in read) throw new Error(read.problem);
     // The rule that reads the answers at the end is the one that checks them here, so that answers that are stored can always be decided on.
     decide(frozen.plan, counted, read.answers);
-    await saveAnswers(root, id, read.answers);
-    return { data: { stored: read.answers.length }, text: `stored ${read.answers.length} answer${read.answers.length === 1 ? '' : 's'}` };
+    const digest = await saveAnswers(root, id, read.answers);
+    const stored = `stored ${read.answers.length} answer${read.answers.length === 1 ? '' : 's'}`;
+    return { data: { stored: read.answers.length, answersDigest: digest, next: POST_ANSWERS }, text: [stored, `answers digest: ${digest}`, POST_ANSWERS].join('\n') };
   }
   if (pairs.length === 0) {
     await saveAnswers(root, id, []);
@@ -587,14 +591,16 @@ const armOf = (row: DecisionRow): string => (row.arm === 'variant' ? 'variant' :
 async function decideExperiment(context: ExperienceContext, id: string): Promise<Printed> {
   const root = cacheRoot(context);
   const frozen = await loadFrozen(root, id);
-  const { counted, extra, skipped } = await readRuns(root, id);
+  const { counted, extra, skipped, digest: runsDigest } = await readRunsWithDigest(root, id);
   const missing = missingRuns(frozen, counted);
   if (missing !== undefined) throw new Error(missing);
-  const answers = await readAnswers(root, id);
-  if (answers === undefined) throw new Error(`the judge has not answered: run "sdlc experiment judge ${id}" first`);
+  const judged = await readAnswersWithDigest(root, id);
+  if (judged === undefined) throw new Error(`the judge has not answered: run "sdlc experiment judge ${id}" first`);
+  const { answers, digest: answersDigest } = judged;
   const decision = decide(frozen.plan, counted, answers);
   const added = addedLines(frozen.current, frozen.variant);
-  const stored = { v: 1, id, digest: frozen.digest, decision: decision.decision, reasons: decision.reasons, totals: decision.totals, rows: decision.rows };
+  // The results and the answers as they were read: other bytes give another decision.json, which `saveDecision` does not put in place of this one.
+  const stored = { v: 1, id, digest: frozen.digest, runsDigest, answersDigest, decision: decision.decision, reasons: decision.reasons, totals: decision.totals, rows: decision.rows };
   await saveDecision(root, id, `${JSON.stringify(stored, null, 2)}\n`);
 
   const extras = new Map<string, number>();
@@ -604,6 +610,8 @@ async function decideExperiment(context: ExperienceContext, id: string): Promise
   const text = [
     `experiment: ${id}`,
     `digest: ${frozen.digest}`,
+    `runs digest: ${runsDigest}`,
+    `answers digest: ${answersDigest}`,
     `hypothesis: ${label(frozen.plan.hypothesis, MAX_TEXT)}`,
     `decision: ${decision.decision}`,
     'reasons:',
