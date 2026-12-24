@@ -226,9 +226,9 @@ function branchChanges(workTree: string, task: number, defaultBranch: string): B
   const added: AddedLine[] = [];
   let unread = 0;
   const tests = changes.filter(change => 'AMRC'.includes(change.status) && isTestFile(change.path));
-  for (const change of tests) {
+  for (const [index, change] of tests.entries()) {
     // `�`: the name is not valid UTF-8, so what was read is not the name git knows.
-    if (added.length < 0 || tests.indexOf(change) >= MAX_TEST_FILES || change.path.includes('�') || (change.from ?? '').includes('�')) {
+    if (index >= MAX_TEST_FILES || change.path.includes('�') || (change.from ?? '').includes('�')) {
       unread += 1;
       continue;
     }
