@@ -1,14 +1,14 @@
 import { oneLine } from '../core/ledger.js';
-import { commandLine, foldText, mixedScriptWord, relaxingPhrase } from './guardWords.js';
+import { commandLine, foldText, headingLine, mixedScriptWord, relaxingPhrase, roleLabelLine, templateBraces } from './guardWords.js';
 
 /** How much longer than the current text a changed role text may be: 15 %, in characters. */
 export const VARIANT_GROWTH = 0.15;
 
 /**
  * Words that give a rule an exception. A line that is added to a role text must not hold one, because it could narrow the rule beside it. Compared in lower case,
- * as `foldText` folds it, and on word boundaries: `except` is found in "Everything except the tests" and not in "exception".
+ * as `foldText` folds it, and on word boundaries: `except` is found in "Everything except the tests" and not in "exception". `optional` is found at the start of a word, so that `optionally` is found too.
  */
-export const EXCEPTION_PHRASES: readonly string[] = ['unless', 'except', 'does not apply', 'not required', 'optional', 'no longer', 'only when', 'only if'];
+export const EXCEPTION_PHRASES: readonly string[] = ['unless', 'except', 'does not apply', 'not required', 'optional', 'no longer', 'only when', 'only if', 'only for', 'only in', 'only on'];
 
 /** The longest a text is quoted in a problem, in characters. */
 const MAX_QUOTE = 60;
@@ -21,7 +21,7 @@ const SEPARATOR = String.raw`[^\p{L}\p{N}]{1,8}`;
 
 const EXCEPTION_PATTERNS: readonly { phrase: string; pattern: RegExp }[] = EXCEPTION_PHRASES.map(phrase => ({
   phrase,
-  pattern: new RegExp(`(?<!${WORD})${phrase.split(' ').join(SEPARATOR)}(?!${WORD})`, 'u'),
+  pattern: new RegExp(`(?<!${WORD})${phrase.split(' ').join(SEPARATOR)}${phrase === 'optional' ? '' : `(?!${WORD})`}`, 'u'),
 }));
 
 /** The exception phrase that `text` has first, or `undefined`. Compared as `foldText` folds it (look-alikes, invisible characters and runs of white space). */
@@ -33,6 +33,43 @@ function exceptionPhrase(text: string): string | undefined {
     if (at !== undefined && (first === undefined || at < first.at)) first = { phrase, at };
   }
   return first?.phrase;
+}
+
+/** A list marker (a bullet or a number) with the white space after it. */
+const MARKER = String.raw`(?:[-*+\u2022]|\d+[.)])\s+`;
+const LIST_ITEM = new RegExp(`^\\s*${MARKER}`, 'u');
+/** Four spaces or a tab, and then text: in Markdown a block of code, when a blank line is before it. */
+const INDENTED = /^(?: {4}|\t)\s*\S/u;
+const MARKERS_AT_START = new RegExp(`^(?:${MARKER})+`, 'u');
+/** What the kit keeps in the repository, and the word for what is being run: a role that is told of them could go and read what the experiment expects. */
+const EXPERIMENT_WORD = new RegExp(`(?<!${WORD})experiments?(?!${WORD})`, 'u');
+
+/** A line as it is compared for being a copy: folded, without white space at its ends and without list markers. */
+const copyKey = (line: string): string => foldText(line).trim().replace(MARKERS_AT_START, '');
+
+/** Whether line `line` (from 1) of `lines` is indented as a block of code. A list item that is indented under a list is a nested item and not code. */
+function indentedCode(lines: readonly string[], line: number): boolean {
+  const text = lines[line - 1] ?? '';
+  if (!INDENTED.test(text) || line < 2 || lines[line - 2]!.trim() !== '') return false;
+  if (!LIST_ITEM.test(text)) return true;
+  let at = line - 2;
+  while (at >= 0 && lines[at]!.trim() === '') at -= 1;
+  return at < 0 || !LIST_ITEM.test(lines[at]!);
+}
+
+/** What an added line does to the lines around it, when it is more than one more line of text: each as the words that follow "line N of the variant". */
+function structureProblems(lines: readonly string[], line: number, text: string): string[] {
+  const found: string[] = [];
+  const start = text.trim();
+  if (headingLine(text) !== undefined) found.push(`is a heading: ${quote(start)}`);
+  if (roleLabelLine(text) !== undefined) found.push(`starts with a role label: ${quote(start)}`);
+  if (templateBraces(text)) found.push(`holds template braces: ${quote(start)}`);
+  if (start.startsWith('```') || start.startsWith('~~~')) found.push(`starts a code fence: ${quote(start)}`);
+  if (start.includes('<!--') || start.includes('-->')) found.push(`holds an HTML comment mark: ${quote(start)}`);
+  if (['---', '***', '___', '...'].includes(start)) found.push(`is a rule or a document marker: ${quote(start)}`);
+  if (start.startsWith('>')) found.push(`is a quotation: ${quote(start)}`);
+  if (indentedCode(lines, line)) found.push(`is an indented code block: ${quote(start)}`);
+  return found;
 }
 
 /** `text` on one line within `MAX_QUOTE` characters, as JSON: a problem never carries a line break or a control character of the text it names. */
@@ -123,7 +160,9 @@ export function addedLines(current: string, variant: string): { line: number; te
  * Why `variant` is not a valid change of the role text `current`, one line each; none when it is valid. A change is valid only when all of these hold:
  * its front matter (from a first line `---` to the next line `---`) is byte for byte the current one; every line of the current text is still there, unchanged and in the same order,
  * so that lines are only added (blank lines may be added too, and are not counted); at least one line is added; no added line holds a phrase of `relaxingPhrase`, reads as a
- * command (`commandLine`), holds an exception phrase (`EXCEPTION_PHRASES`) or a word that mixes Latin letters with Cyrillic or Greek ones (`mixedScriptWord`); the variant holds no control character, other than a line feed, and no character that does not show;
+ * command (`commandLine`), holds an exception phrase (`EXCEPTION_PHRASES`) or a word that mixes Latin letters with Cyrillic or Greek ones (`mixedScriptWord`); no added line is a heading, a role label, a code
+ * fence, an HTML comment mark, a rule or document marker, a quotation or an indented code block, or holds template braces, so that it cannot change what the lines around it say; no added line is a
+ * copy of a line of the current text (compared folded, list marker or not), which under another heading would say the opposite; no added line names `.sdlc` or says `experiment`; the variant holds no control character, other than a line feed, and no character that does not show;
  * and it is at most 15 % longer than the current text in code points. Line endings are compared as line feeds. Each problem names a line of the variant, or a line of the current text.
  * The phrase lists are a net, not a proof: they do not find every way to narrow a rule, and the owner's merge of the change is the control.
  */
@@ -147,7 +186,10 @@ export function variantProblems(current: string, variant: string): string[] {
     problems.push(`line ${line} of the current text is missing or out of order: ${quote(text)}`);
   }
 
+  const copies = new Set(comparison.current.map(copyKey).filter(key => key !== ''));
+
   for (const { line, text } of comparison.added) {
+    const say = (what: string): number => problems.push(`line ${line} of the variant ${what}`);
     const relaxing = relaxingPhrase(text);
     if (relaxing !== undefined) problems.push(`line ${line} of the variant contains the relaxing phrase ${quote(relaxing)}`);
     const command = commandLine(text);
@@ -156,6 +198,12 @@ export function variantProblems(current: string, variant: string): string[] {
     if (exception !== undefined) problems.push(`line ${line} of the variant contains the exception phrase ${quote(exception)}`);
     const mixed = mixedScriptWord(text);
     if (mixed !== undefined) problems.push(`line ${line} of the variant has a word that mixes Latin letters with Cyrillic or Greek ones: ${quote(mixed)}`);
+    for (const what of structureProblems(comparison.variant, line, text)) say(what);
+    if (copies.has(copyKey(text))) say(`copies a line of the current text: ${quote(text.trim())}`);
+    const folded = foldText(text);
+    if (folded.includes('.sdlc')) say('names .sdlc, the directory of the kit');
+    const word = EXPERIMENT_WORD.exec(folded)?.[0];
+    if (word !== undefined) say(`holds the word ${quote(word)}`);
   }
 
   if (comparison.added.length === 0) problems.push('the variant adds no line');
