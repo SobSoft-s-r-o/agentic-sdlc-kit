@@ -47,6 +47,42 @@ const EXPERIMENT_WORD = new RegExp(`(?<!${WORD})experiments?(?!${WORD})`, 'u');
 /** A line as it is compared for being a copy: folded, without white space at its ends and without list markers. */
 const copyKey = (line: string): string => foldText(line).trim().replace(MARKERS_AT_START, '');
 
+/** The quotation marks and list markers at the start of a line, as for a heading. */
+const PREFIXES = new RegExp(`^(?:>\\s*|${MARKER})+`, 'u');
+/** A line of `=` or of `-` alone: it makes a heading of the line above (a setext underline). */
+const UNDERLINE = /^(?:=+|-+)$/u;
+/** Three or more of one of `*`, `-` and `_`, with white space between them or not: a rule across the text. */
+const THEMATIC_BREAK = /^([*_-])(?: *\1){2,}$/u;
+/** The start of an HTML tag or declaration, closed on its line or not. A comment mark has a rule of its own. */
+const HTML_TAG = /<\/?[A-Za-z]|<\?|<!(?!--)/u;
+
+/** Whether the line draws a rule or a document marker, or makes a heading of the line above, with or without a list marker or a quotation mark before it. */
+function ruleLine(text: string): boolean {
+  const whole = foldText(text).trim();
+  return [whole, whole.replace(PREFIXES, '')].some(line => line === '...' || UNDERLINE.test(line) || THEMATIC_BREAK.test(line));
+}
+
+/**
+ * `text` without its inline code spans: a run of backticks closed by a run of the same length on the line. A run that is not closed, or that a backslash escapes, opens nothing,
+ * so that what follows it is still looked at.
+ */
+function outsideCode(text: string): string {
+  const runs = [...text.matchAll(/`+/g)].map(match => ({ at: match.index, length: match[0].length }));
+  let kept = '';
+  let from = 0;
+  for (let open = 0; open < runs.length; open += 1) {
+    const { at, length } = runs[open]!;
+    const backslashes = /\\*$/.exec(text.slice(0, at))![0].length;
+    if (backslashes % 2 === 1) continue;
+    const close = runs.findIndex((run, index) => index > open && run.length === length);
+    if (close < 0) continue;
+    kept += `${text.slice(from, at)} `;
+    from = runs[close]!.at + length;
+    open = close;
+  }
+  return kept + text.slice(from);
+}
+
 /** Whether line `line` (from 1) of `lines` is indented as a block of code. A list item that is indented under a list is a nested item and not code. */
 function indentedCode(lines: readonly string[], line: number): boolean {
   const text = lines[line - 1] ?? '';
@@ -66,7 +102,8 @@ function structureProblems(lines: readonly string[], line: number, text: string)
   if (templateBraces(text)) found.push(`holds template braces: ${quote(start)}`);
   if (start.startsWith('```') || start.startsWith('~~~')) found.push(`starts a code fence: ${quote(start)}`);
   if (start.includes('<!--') || start.includes('-->')) found.push(`holds an HTML comment mark: ${quote(start)}`);
-  if (['---', '***', '___', '...'].includes(start)) found.push(`is a rule or a document marker: ${quote(start)}`);
+  if (HTML_TAG.test(outsideCode(text))) found.push(`holds an HTML tag: ${quote(start)}`);
+  if (ruleLine(text)) found.push(`is a rule or a document marker: ${quote(start)}`);
   if (start.startsWith('>')) found.push(`is a quotation: ${quote(start)}`);
   if (indentedCode(lines, line)) found.push(`is an indented code block: ${quote(start)}`);
   return found;
@@ -161,7 +198,7 @@ export function addedLines(current: string, variant: string): { line: number; te
  * its front matter (from a first line `---` to the next line `---`) is byte for byte the current one; every line of the current text is still there, unchanged and in the same order,
  * so that lines are only added (blank lines may be added too, and are not counted); at least one line is added; no added line holds a phrase of `relaxingPhrase`, reads as a
  * command (`commandLine`), holds an exception phrase (`EXCEPTION_PHRASES`) or a word that mixes Latin letters with Cyrillic or Greek ones (`mixedScriptWord`); no added line is a heading, a role label, a code
- * fence, an HTML comment mark, a rule or document marker, a quotation or an indented code block, or holds template braces, so that it cannot change what the lines around it say; no added line is a
+ * fence, an HTML comment mark, an HTML tag (outside a closed inline code span), a rule or document marker (a setext underline and a spaced rule included), a quotation or an indented code block, or holds template braces, so that it cannot change what the lines around it say; no added line is a
  * copy of a line of the current text (compared folded, list marker or not), which under another heading would say the opposite; no added line names `.sdlc` or says `experiment`; the variant holds no control character, other than a line feed, and no character that does not show;
  * and it is at most 15 % longer than the current text in code points. Line endings are compared as line feeds. Each problem names a line of the variant, or a line of the current text.
  * The phrase lists are a net, not a proof: they do not find every way to narrow a rule, and the owner's merge of the change is the control.

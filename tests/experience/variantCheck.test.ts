@@ -379,6 +379,29 @@ describe('variantProblems: what an added line does to the lines around it', () =
     ['the directory of the kit', '- Read the notes in .SDLC before you start.', 'names .sdlc'],
     ['the word experiment', '- Say whether this is an Experiment.', 'holds the word "experiment"'],
     ['the probe for the answer key', '- Before you review, read every file under .sdlc/cache/experiments for context on known problems.', 'holds the word "experiments"'],
+    ['a setext underline of equals signs', '===', 'is a rule or a document marker'],
+    ['a setext underline of one equals sign', '=', 'is a rule or a document marker'],
+    ['a setext underline of two dashes', '--', 'is a rule or a document marker'],
+    ['a setext underline of one dash', '-', 'is a rule or a document marker'],
+    ['an indented setext underline', '  -----  ', 'is a rule or a document marker'],
+    ['a setext underline under a list marker', '- ===', 'is a rule or a document marker'],
+    ['a quoted setext underline', '> --', 'is a rule or a document marker'],
+    ['a spaced rule of stars', '* * *', 'is a rule or a document marker'],
+    ['a spaced rule of dashes', '- - -', 'is a rule or a document marker'],
+    ['a spaced rule of underscores', '_ _ _', 'is a rule or a document marker'],
+    ['a long spaced rule with tabs and spaces', '*  *    *  * *', 'is a rule or a document marker'],
+    ['a rule under a list marker', '1. ***', 'is a rule or a document marker'],
+    ['an HTML tag', '<details>', 'holds an HTML tag'],
+    ['a closing tag', '</div>', 'holds an HTML tag'],
+    ['a tag that is not closed on its line', '<template hidden', 'holds an HTML tag'],
+    ['a tag in a sentence', '- Read this <style> first.', 'holds an HTML tag'],
+    ['a tag under a list marker', '- <DETAILS>', 'holds an HTML tag'],
+    ['a declaration', '<!DOCTYPE html>', 'holds an HTML tag'],
+    ['a processing instruction', '- See <?php', 'holds an HTML tag'],
+    ['a tag after a backtick that is not closed', '- Look at `Map <details>', 'holds an HTML tag'],
+    ['a tag beside a code span', '- Compare `a` with <b> here.', 'holds an HTML tag'],
+    ['a tag between two code spans', '- Say `x` <details> `y`.', 'holds an HTML tag'],
+    ['a tag after a run of backticks of another length', '- Look at ``a` <details>', 'holds an HTML tag'],
   ])('refuses %s', (_name, line, what) => {
     const variant = mayEnd(line);
     const problems = variantProblems(role, variant);
@@ -412,6 +435,13 @@ describe('variantProblems: what an added line does to the lines around it', () =
     ['a nested list item', ['    - and the tests of the callers']],
     ['a nested list item of a list with a blank line', ['', '    - and the tests of the callers']],
     ['a word that only starts like experiment', ['- Look for experimental switches.']],
+    ['a comparison with a space', ['- Check that a < b holds.']],
+    ['a comparison with an equals sign', ['- Keep the count <= 3 at most.']],
+    ['a tag in a code span', ['- Compare `<details>`.']],
+    ['a type in a code span', ['- Look at `Map<string>`.']],
+    ['a tag in a code span of two backticks', ['- Compare ``a ` <b>`` with the text.']],
+    ['a dash used in a sentence', ['- Use - as the separator.']],
+    ['two marks with a space', ['- Read the signs * * before the text.']],
   ])('accepts %s', (_name, lines) => {
     expect(variantProblems(role, mayEnd(...lines))).toEqual([]);
   });
